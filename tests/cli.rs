@@ -895,3 +895,77 @@ fn builds_and_links_an_omf_load_file() {
     assert!(stderr_of(&assert).contains("imported"));
     assert!(!missing.exists());
 }
+
+#[test]
+fn link_and_build_report_unreadable_inputs_and_write_the_asar_rom() {
+    let dir = Scratch::new("link-errors");
+    // An object that is not one, and one that is not there.
+    let junk = dir.file("junk.o", "not an object");
+    as65c816()
+        .arg("link")
+        .arg(&junk)
+        .arg("--omf")
+        .assert()
+        .code(2);
+    as65c816()
+        .arg("link")
+        .arg(dir.0.join("absent.o"))
+        .arg("--omf")
+        .assert()
+        .code(2);
+    // No layout: a usage error. A broken one: the same.
+    let source = dir.file("a.s", ".segment CODE\nnop\n");
+    as65c816()
+        .arg("build")
+        .arg(&source)
+        .arg("--object")
+        .assert()
+        .success();
+    as65c816()
+        .arg("link")
+        .arg(dir.0.join("a.o"))
+        .arg("--no-project")
+        .assert()
+        .code(2);
+    let broken = dir.file("broken.toml", "[[area");
+    as65c816()
+        .arg("link")
+        .arg(dir.0.join("a.o"))
+        .arg("--config")
+        .arg(&broken)
+        .assert()
+        .code(2);
+    // ca65-style sizing is a flag; asar's dialect writes its ROM next to the source.
+    as65c816()
+        .arg("build")
+        .arg(&source)
+        .arg("--ca65-sizing")
+        .assert()
+        .success();
+    let asar_source = dir.file("p.asm", "lorom\norg $008000\ndb 1,2,3\n");
+    as65c816()
+        .arg("build")
+        .arg(&asar_source)
+        .arg("--asar")
+        .assert()
+        .success();
+    let rom = std::fs::read(dir.0.join("p.bin")).unwrap();
+    assert_eq!(&rom[..3], [1, 2, 3]);
+    // An unwritable output of any of them is a failure, not a panic.
+    as65c816()
+        .arg("build")
+        .arg(&asar_source)
+        .arg("--asar")
+        .arg("-o")
+        .arg(dir.0.join("no/such/dir/p.bin"))
+        .assert()
+        .failure();
+    as65c816()
+        .arg("link")
+        .arg(dir.0.join("a.o"))
+        .arg("--omf")
+        .arg("-o")
+        .arg(dir.0.join("no/such/dir/a.s16"))
+        .assert()
+        .failure();
+}

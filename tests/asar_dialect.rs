@@ -1,0 +1,197 @@
+//! asar's dialect: what it accepts, and the mistakes it names. (asar's own test suite, run by
+//! `asar_corpus.rs`, is the big check; these are the small ones that need no checkout.)
+
+use as65c816::diag::{Diagnostics, Severity};
+use as65c816::source::MemoryLoader;
+use as65c816::{Options, assemble};
+
+/// Assemble in asar's dialect over a 32 KB ROM of zeros: the ROM, or the error messages.
+fn asar(source: &str) -> Result<Vec<u8>, Vec<String>> {
+    let mut loader = MemoryLoader::new();
+    loader.insert("t.asm", source.as_bytes());
+    let mut sink = Diagnostics::new();
+    let mut options = Options::default();
+    options.asar = true;
+    options.rom = Some(vec![0; 0x8000]);
+    let assembly = assemble("t.asm", &loader, &mut sink, &options);
+    let errors: Vec<String> = sink
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .map(|d| d.message.clone())
+        .collect();
+    if errors.is_empty() {
+        Ok(assembly.rom.expect("a rom"))
+    } else {
+        Err(errors)
+    }
+}
+
+fn bytes(source: &str, n: usize) -> Vec<u8> {
+    let mut rom =
+        asar(&format!("lorom\norg $008000\n{source}\n")).unwrap_or_else(|e| panic!("{e:?}"));
+    rom.truncate(n);
+    rom
+}
+
+fn refused(source: &str, fragment: &str) {
+    let errors = match asar(&format!("lorom\norg $008000\n{source}\n")) {
+        Ok(_) => panic!("accepted: {source}"),
+        Err(e) => e,
+    };
+    assert!(
+        errors.iter().any(|e| e.contains(fragment)),
+        "`{source}`: wanted `{fragment}` in {errors:?}"
+    );
+}
+
+#[test]
+fn mistakes_in_structure_are_named() {
+    refused("struct\nendstruct", "needs a name");
+    refused("struct a extends nothere\nendstruct", "no struct `nothere`");
+    refused("struct a\n lda #1\nendstruct", "only labels and `skip`");
+    refused("if 1\n db 1", "never closed");
+    refused("macro m()\n db 1", "never closed");
+    refused("while 0\n db 1", "never closed");
+    refused("else\n db 1\nendif", "without a matching `if`");
+    refused("elseif 1\n db 1\nendif", "without a matching `if`");
+    refused("endif", "without a matching `if`");
+    refused("!i = 0\nwhile 1\n !i #= !i+1\nendif", "65536 times");
+    refused("for x\n db 1\nendfor", "`for`");
+    refused("macro\nendmacro", "needs a name");
+    refused("macro r()\n %r()\nendmacro\n%r()", "64 deep");
+    refused("function f = 1", "parentheses");
+    refused("function f(a) 1", "function f(a, b)");
+    refused("%nope()", "unknown macro `nope`");
+}
+
+#[test]
+fn defines_have_several_assignments() {
+    // `:=` expands the right side now, `=` keeps it as text, `+=` adds to it, `?=` only if new.
+    assert_eq!(bytes("!a = 5\n!b := !a\n!a = 6\ndb !b, !a", 2), [5, 6]);
+    assert_eq!(bytes("!a = 1\n!a += 2\ndb !a", 1), [12]);
+    assert_eq!(bytes("!a = 1\n!a ?= 2\n!b ?= 3\ndb !a, !b", 2), [1, 3]);
+    assert_eq!(bytes("!a #= 2*3\ndb !a", 1), [6]);
+    assert_eq!(bytes("!a = 4\nundef \"a\"\n!a ?= 7\ndb !a", 1), [7]);
+}
+
+#[test]
+fn character_tables_can_be_cleared() {
+    assert_eq!(
+        bytes("'a' = $41\ndb 'a'\ncleartable\ndb 'a'", 2),
+        [0x41, 0x61]
+    );
+    assert_eq!(
+        bytes(
+            "'a' = $41\npushtable\n'a' = $42\ndb 'a'\npulltable\ndb 'a'",
+            2
+        ),
+        [0x42, 0x41]
+    );
+}
+
+#[test]
+fn the_optimizer_settings() {
+    let ok = |s: &str| {
+        assert!(
+            asar(&format!("lorom\norg $008000\n{s}\n lda $00\n")).is_ok(),
+            "{s}"
+        );
+    };
+    for setting in [
+        "optimize dp none",
+        "optimize dp ram",
+        "optimize dp always",
+        "optimize address default",
+        "optimize address ram",
+        "optimize address mirrors",
+        "dpbase $4300",
+        "bank auto",
+        "bank noassume",
+        "bank $7E",
+        "check bankcross off",
+        "check bankcross on",
+        "check bankcross full",
+        "check bankcross half",
+    ] {
+        ok(setting);
+    }
+}
+
+#[test]
+fn loops_and_conditions() {
+    assert_eq!(bytes("for i = 0..3\n db !i\nendfor", 3).len(), 3);
+    assert_eq!(
+        bytes(
+            "!x = 3\nif !x == 3\n db 1\nelseif !x == 4\n db 2\nelse\n db 3\nendif",
+            1
+        ),
+        [1]
+    );
+    assert_eq!(
+        bytes(
+            "!x = 4\nif !x == 3\n db 1\nelseif !x == 4\n db 2\nelse\n db 3\nendif",
+            1
+        ),
+        [2]
+    );
+    assert_eq!(
+        bytes(
+            "!x = 5\nif !x == 3\n db 1\nelseif !x == 4\n db 2\nelse\n db 3\nendif",
+            1
+        ),
+        [3]
+    );
+    assert_eq!(
+        bytes("!n = 3\nwhile !n > 0\n db !n\n !n #= !n-1\nendif", 3),
+        [3, 2, 1]
+    );
+}
+
+#[test]
+fn macros_with_arguments_and_variadics() {
+    assert_eq!(
+        bytes("macro two(a, b)\n db <a>, <b>\nendmacro\n%two(1, 2)", 2),
+        [1, 2]
+    );
+    assert_eq!(
+        bytes(
+            "macro all(...)\n db sizeof(...)\n db <...[0]>\nendmacro\n%all(7, 8, 9)",
+            2
+        ),
+        [3, 7]
+    );
+    // Local labels in each run of a macro are its own.
+    assert!(
+        asar("lorom\norg $008000\nmacro m()\n ?a: nop\n bra ?a\nendmacro\n%m()\n%m()\n").is_ok()
+    );
+}
+
+#[test]
+fn structs_and_their_sizes() {
+    let rom = bytes(
+        "struct pt $0000\n .x: skip 2\n .y: skip 2\nendstruct\ndw sizeof(pt), pt.y, pt.x",
+        6,
+    );
+    assert_eq!(rom, [4, 0, 2, 0, 0, 0]);
+}
+
+#[test]
+fn math_in_defines_is_done_in_floating_point() {
+    assert_eq!(bytes("!a #= (1.5+2.5)*2\ndb !a", 1), [8]);
+    assert_eq!(bytes("!a #= round(1.719, 2)*100\ndb !a", 1), [172]);
+    assert_eq!(bytes("!a #= floor(1.5)+ceil(1.2)\ndb !a", 1), [3]);
+    assert_eq!(bytes("!a #= round(2.5)\ndb !a", 1), [3]);
+    assert_eq!(bytes("db floor(1.5), ceil(1.2), round(1.5)", 3), [1, 2, 2]);
+    assert_eq!(bytes("db round(1.2345, 2)*100", 1), [123]);
+}
+
+#[test]
+fn directives_that_need_a_partner_or_a_file() {
+    refused("pullns", "without a `pushns`");
+    refused("pullbase", "without a `pushbase`");
+    refused("pullpc", "without a `pushpc`");
+    refused("namespace a b c", "namespace");
+    refused("db readfile1(\"missing.bin\", 0)", "cannot read");
+    assert!(asar("lorom\norg $008000\nnamespace nested on\nnamespace a\nnamespace b\nnamespace off\nnamespace off\n").is_ok());
+    assert!(asar("lorom\norg $008000\npushns\nnamespace a\npullns\n").is_ok());
+}

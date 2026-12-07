@@ -579,3 +579,315 @@ fn damaged_inputs_are_errors_not_panics() {
     };
     assert!(link_omf(&[object("lib.s", LIB)], &options).is_err());
 }
+
+// --- expressions built by hand, so that every way of relocating (or not) is reached ---
+
+use as65c816::expr::{BinOp, UnOp};
+use as65c816::object::{AddrSize, Ex, Export, Import, Reloc as ObjReloc, RelocKind, Section};
+
+fn sec(name: &str, len: usize, relocs: Vec<ObjReloc>) -> Section {
+    Section {
+        name: name.into(),
+        align: 1,
+        bytes: vec![0; len],
+        relocs,
+    }
+}
+
+fn reloc(offset: u32, size: u8, kind: RelocKind, value: Ex) -> ObjReloc {
+    ObjReloc {
+        offset,
+        size,
+        kind,
+        value,
+        at: String::new(),
+    }
+}
+
+fn one(len: usize, relocs: Vec<ObjReloc>) -> Object {
+    Object {
+        name: "h.s".into(),
+        sections: vec![sec("CODE", len, relocs), sec("OTHER", 4, vec![])],
+        exports: vec![],
+        imports: vec![],
+    }
+}
+
+fn un(op: UnOp, e: Ex) -> Ex {
+    Ex::Unary(op, Box::new(e))
+}
+
+fn bin(op: BinOp, a: Ex, b: Ex) -> Ex {
+    Ex::Binary(op, Box::new(a), Box::new(b))
+}
+
+fn here(offset: i64) -> Ex {
+    Ex::Section(0, offset)
+}
+
+/// The relocations that came out of one expression, or the errors.
+fn relocated(size: u8, value: Ex) -> Result<Vec<Reloc2>, Vec<String>> {
+    let object = one(8, vec![reloc(2, size, RelocKind::Value, value)]);
+    let file = link_omf(&[object], &OmfOptions::default())?;
+    Ok(read(&file)[0]
+        .relocs
+        .iter()
+        .map(|r| Reloc2(r.width, r.shift, r.value, r.seg))
+        .collect())
+}
+
+#[derive(Debug, PartialEq)]
+struct Reloc2(usize, i8, usize, usize);
+
+#[test]
+fn an_address_can_be_shifted_masked_and_offset() {
+    let sec = here(3);
+    assert_eq!(relocated(2, sec.clone()).unwrap(), [Reloc2(2, 0, 3, 0)]);
+    assert_eq!(
+        relocated(2, un(UnOp::Plus, sec.clone())).unwrap(),
+        [Reloc2(2, 0, 3, 0)]
+    );
+    assert_eq!(
+        relocated(1, un(UnOp::Low, sec.clone())).unwrap(),
+        [Reloc2(1, 0, 3, 0)]
+    );
+    assert_eq!(
+        relocated(1, un(UnOp::High, sec.clone())).unwrap(),
+        [Reloc2(1, -8, 3, 0)]
+    );
+    assert_eq!(
+        relocated(1, un(UnOp::Bank, sec.clone())).unwrap(),
+        [Reloc2(1, -16, 3, 0)]
+    );
+    // A bank byte in two bytes loses nothing.
+    assert_eq!(
+        relocated(2, un(UnOp::Bank, sec.clone())).unwrap(),
+        [Reloc2(2, -16, 3, 0)]
+    );
+    assert_eq!(
+        relocated(2, bin(BinOp::Shr, sec.clone(), Ex::Num(8))).unwrap(),
+        [Reloc2(2, -8, 3, 0)]
+    );
+    assert_eq!(
+        relocated(3, bin(BinOp::Shl, sec.clone(), Ex::Num(1))).unwrap(),
+        [Reloc2(3, 1, 3, 0)]
+    );
+    assert_eq!(
+        relocated(2, bin(BinOp::And, sec.clone(), Ex::Num(0xFFFF))).unwrap(),
+        [Reloc2(2, 0, 3, 0)]
+    );
+    assert_eq!(
+        relocated(1, bin(BinOp::And, Ex::Num(0xFF), sec.clone())).unwrap(),
+        [Reloc2(1, 0, 3, 0)]
+    );
+    assert_eq!(
+        relocated(3, bin(BinOp::And, sec.clone(), Ex::Num(0xFF_FFFF))).unwrap(),
+        [Reloc2(3, 0, 3, 0)]
+    );
+    // Two masks: the narrower one counts.
+    let both = bin(BinOp::And, un(UnOp::Low, sec.clone()), Ex::Num(0xFFFF));
+    assert_eq!(relocated(1, both).unwrap(), [Reloc2(1, 0, 3, 0)]);
+    assert_eq!(
+        relocated(2, bin(BinOp::Add, Ex::Num(4), sec.clone())).unwrap(),
+        [Reloc2(2, 0, 7, 0)]
+    );
+    assert_eq!(
+        relocated(2, bin(BinOp::Sub, sec.clone(), Ex::Num(2))).unwrap(),
+        [Reloc2(2, 0, 1, 0)]
+    );
+    // Numbers on both sides are folded, and so are two addresses of one segment.
+    assert_eq!(
+        relocated(
+            2,
+            bin(BinOp::Add, here(1), bin(BinOp::Add, Ex::Num(1), Ex::Num(1)))
+        )
+        .unwrap(),
+        [Reloc2(2, 0, 3, 0)]
+    );
+    assert!(
+        relocated(1, bin(BinOp::Sub, here(5), here(2)))
+            .unwrap()
+            .is_empty()
+    );
+    assert!(relocated(1, un(UnOp::Neg, Ex::Num(5))).unwrap().is_empty());
+}
+
+#[test]
+fn expressions_that_cannot_be_relocated_are_refused() {
+    let sec = here(3);
+    let refused = |size, e| {
+        let errors = relocated(size, e).unwrap_err();
+        assert!(
+            errors[0].contains("cannot be relocated")
+                || errors[0].contains("outside")
+                || errors[0].contains("too far"),
+            "{errors:?}"
+        );
+    };
+    refused(2, un(UnOp::Neg, sec.clone()));
+    refused(2, un(UnOp::Not, sec.clone()));
+    refused(2, bin(BinOp::Add, sec.clone(), here(1)));
+    refused(2, bin(BinOp::Sub, Ex::Num(9), sec.clone()));
+    refused(2, bin(BinOp::Mul, sec.clone(), Ex::Num(2)));
+    refused(2, bin(BinOp::And, sec.clone(), Ex::Num(0xF0)));
+    // Shifted, then offset or cut again: not a thing a loader does.
+    refused(1, un(UnOp::High, un(UnOp::Low, sec.clone())));
+    refused(
+        2,
+        bin(
+            BinOp::Add,
+            bin(BinOp::Shr, sec.clone(), Ex::Num(8)),
+            Ex::Num(1),
+        ),
+    );
+    refused(1, bin(BinOp::Shr, sec.clone(), Ex::Num(25)));
+    // A low byte is not two bytes.
+    refused(2, un(UnOp::Low, sec.clone()));
+    // Before the start of the segment.
+    refused(2, bin(BinOp::Sub, sec.clone(), Ex::Num(5)));
+    // Shifted past what the field holds.
+    let mut far = sec.clone();
+    for _ in 0..6 {
+        far = bin(BinOp::Shr, far, Ex::Num(24));
+    }
+    refused(1, far);
+    // Another segment's address minus this one's.
+    refused(2, bin(BinOp::Sub, Ex::Section(1, 0), sec));
+}
+
+#[test]
+fn numbers_are_range_checked_like_the_linker_does() {
+    let check = |size, kind, value: i64| {
+        let object = one(8, vec![reloc(2, size, kind, Ex::Num(value))]);
+        link_omf(&[object], &OmfOptions::default())
+    };
+    assert!(check(1, RelocKind::Value, 255).is_ok());
+    assert!(check(1, RelocKind::Value, -128).is_ok());
+    assert!(check(1, RelocKind::Value, 256).unwrap_err()[0].contains("does not fit"));
+    assert!(check(2, RelocKind::Address, 0x12_3456).is_ok());
+    assert!(check(2, RelocKind::Address, -1).unwrap_err()[0].contains("does not fit"));
+    assert!(check(1, RelocKind::Branch, 127).is_ok());
+    assert!(check(1, RelocKind::Branch, 128).unwrap_err()[0].contains("bytes away"));
+    // A name with no line says where it is in the object.
+    assert!(check(1, RelocKind::Value, 999).unwrap_err()[0].contains("h.s (CODE +2)"));
+}
+
+#[test]
+fn a_branch_to_an_address_in_another_segment_is_refused() {
+    let object = one(8, vec![reloc(2, 1, RelocKind::Branch, Ex::Section(1, 0))]);
+    let errors = link_omf(&[object], &OmfOptions::default()).unwrap_err();
+    assert!(errors[0].contains("another segment"), "{errors:?}");
+}
+
+#[test]
+fn names_that_clash_or_chase_each_other_are_errors() {
+    let export = |name: &str, value: Ex| Export {
+        name: name.into(),
+        value,
+        size: AddrSize::Absolute,
+    };
+    let mut a = one(8, vec![]);
+    a.exports = vec![export("x", here(0))];
+    let mut b = one(8, vec![]);
+    b.name = "other.s".into();
+    b.exports = vec![export("x", here(1))];
+    let errors = link_omf(&[a, b], &OmfOptions::default()).unwrap_err();
+    assert!(errors[0].contains("also exported"), "{errors:?}");
+
+    let mut cycle = one(8, vec![]);
+    cycle.exports = vec![
+        export("p", Ex::Sym("q".into())),
+        export("q", Ex::Sym("p".into())),
+    ];
+    let errors = link_omf(&[cycle], &OmfOptions::default()).unwrap_err();
+    assert!(errors[0].contains("cannot work out"), "{errors:?}");
+
+    // One that is defined in terms of another, in either order.
+    let mut chain = one(
+        8,
+        vec![reloc(0, 2, RelocKind::Value, Ex::Sym("later".into()))],
+    );
+    chain.exports = vec![
+        export("later", Ex::Sym("base".into())),
+        export("base", here(6)),
+    ];
+    chain.imports = vec![Import {
+        name: "later".into(),
+        size: AddrSize::Absolute,
+    }];
+    let file = link_omf(&[chain], &OmfOptions::default()).unwrap();
+    assert_eq!(read(&file)[0].relocs[0].value, 6);
+
+    let mut number = one(8, vec![]);
+    number.exports = vec![export("n", Ex::Num(5))];
+    let options = OmfOptions {
+        entry: Some("n".into()),
+        ..Default::default()
+    };
+    assert!(link_omf(&[number], &options).unwrap_err()[0].contains("not an address"));
+}
+
+#[test]
+fn a_segment_must_fit_a_bank_and_a_loader_alignment() {
+    let big = one(0x1_0001, vec![]);
+    assert!(link_omf(&[big], &OmfOptions::default()).unwrap_err()[0].contains("bank"));
+    let mut odd = one(8, vec![]);
+    odd.sections[0].align = 3;
+    assert!(link_omf(&[odd], &OmfOptions::default()).unwrap_err()[0].contains("alignment"));
+    let mut huge = one(8, vec![]);
+    huge.sections[0].align = 0x2_0000;
+    assert!(link_omf(&[huge], &OmfOptions::default()).is_err());
+}
+
+#[test]
+fn offsets_past_what_a_short_record_holds_use_the_long_one() {
+    // A reference to $12345 bytes into a segment (another one, bigger than a bank would hold) is
+    // too big for cRELOC and SUPER: it is written long.
+    let object = one(
+        8,
+        vec![reloc(2, 3, RelocKind::Value, Ex::Section(0, 0x12345))],
+    );
+    for compress in [Compress::Compact, Compress::Super] {
+        let options = OmfOptions {
+            compress,
+            ..Default::default()
+        };
+        let segs = read(&link_omf(std::slice::from_ref(&object), &options).unwrap());
+        assert_eq!(segs[0].records, [0xF2, 0xE2, 0x00]);
+        assert_eq!(segs[0].relocs[0].value, 0x12345);
+    }
+    // And to another segment.
+    let object = one(
+        8,
+        vec![reloc(2, 3, RelocKind::Value, Ex::Section(1, 0x12345))],
+    );
+    let options = OmfOptions {
+        compress: Compress::Compact,
+        ..Default::default()
+    };
+    let segs = read(&link_omf(&[object], &options).unwrap());
+    assert_eq!(segs[0].records, [0xF2, 0xE3, 0x00]);
+}
+
+#[test]
+fn every_segment_option_is_read() {
+    for (text, kind) in [
+        ("A=jump-table", 2u16),
+        ("A=pathname", 4),
+        ("A=code", 0),
+        ("A=init", 0x10),
+    ] {
+        let (_, spec) = SegmentSpec::parse(text).unwrap();
+        let options = OmfOptions {
+            segments: [("CODE".to_string(), spec)].into(),
+            ..Default::default()
+        };
+        let object = one(8, vec![]);
+        let segs = read(&link_omf(&[object], &options).unwrap());
+        assert_eq!(segs[0].kind, kind, "{text}");
+    }
+    let (_, spec) = SegmentSpec::parse("A=align=none,align=page").unwrap();
+    assert_eq!(spec.align, Some(0x100));
+    let (_, spec) = SegmentSpec::parse("A=align=none").unwrap();
+    assert_eq!(spec.align, Some(0));
+}

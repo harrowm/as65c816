@@ -258,6 +258,101 @@ mod tests {
         assert_eq!(Mapper::LoRom.to_pc(0x100_0000), None);
     }
 
+    const MAPS: [Mapper; 8] = [
+        Mapper::LoRom,
+        Mapper::HiRom,
+        Mapper::ExLoRom,
+        Mapper::ExHiRom,
+        Mapper::SfxRom,
+        Mapper::Sa1Rom([0, 1, 2, 3]),
+        Mapper::Sa1Rom([3, 2, 1, 0]),
+        Mapper::BigSa1Rom,
+    ];
+
+    #[test]
+    fn a_file_offset_maps_to_an_address_that_maps_back() {
+        for map in MAPS {
+            let mut seen = 0;
+            for pc in (0..0x80_0000i64).step_by(0x1_2345) {
+                // (asar's own ExLoROM puts the top of a big file where its map has SRAM: that
+                // is a hole in the map, kept as it is.)
+                if let Some(address) = map.to_snes(pc)
+                    && let Some(back) = map.to_pc(address)
+                {
+                    assert_eq!(back, pc as usize, "{map:?} {pc:#x}");
+                    seen += 1;
+                }
+            }
+            assert!(seen > 10, "{map:?} maps nothing");
+        }
+    }
+
+    #[test]
+    fn every_address_is_in_one_place_or_none() {
+        for map in MAPS {
+            let mut mapped = 0;
+            for address in (0..0x100_0000i64).step_by(0x2_1357) {
+                if let Some(pc) = map.to_pc(address) {
+                    // Another address may show the same byte (a mirror), but to_snes must be
+                    // one that maps to it.
+                    let back = map.to_snes(pc as i64).expect("an offset in the file");
+                    assert_eq!(map.to_pc(back), Some(pc), "{map:?} {address:#x}");
+                    mapped += 1;
+                }
+            }
+            assert!(mapped > 10, "{map:?}");
+        }
+        // Beyond what the map holds.
+        assert_eq!(Mapper::LoRom.to_snes(0x40_0000), None);
+        assert_eq!(Mapper::HiRom.to_snes(0x40_0000), None);
+        assert_eq!(Mapper::ExLoRom.to_snes(0x80_0000), None);
+        assert_eq!(Mapper::ExHiRom.to_snes(0x80_0000), None);
+        assert_eq!(Mapper::SfxRom.to_snes(0x20_0000), None);
+        assert_eq!(Mapper::BigSa1Rom.to_snes(0x80_0000), None);
+        assert_eq!(Mapper::NoRom.to_snes(-1), None);
+        // WRAM and the I/O half of each bank are not ROM.
+        for map in [
+            Mapper::LoRom,
+            Mapper::HiRom,
+            Mapper::ExLoRom,
+            Mapper::ExHiRom,
+        ] {
+            assert_eq!(map.to_pc(0x7E_8000), None, "{map:?}");
+            assert_eq!(map.to_pc(0x00_0000), None, "{map:?}");
+        }
+        assert_eq!(Mapper::Sa1Rom([0, 1, 2, 3]).to_pc(0x00_0000), None);
+        assert_eq!(Mapper::Sa1Rom([0, 1, 2, 3]).to_pc(0x50_0000), None);
+        assert_eq!(Mapper::BigSa1Rom.to_pc(0x00_0000), None);
+        assert_eq!(Mapper::BigSa1Rom.to_pc(0x40_0000), None);
+        assert_eq!(Mapper::SfxRom.to_pc(0x60_8000), None);
+    }
+
+    #[test]
+    fn the_rom_functions() {
+        let mut rom = vec![0u8; 0x10000];
+        rom[0] = 0x11;
+        rom[1] = 0x22;
+        rom[2] = 0x33;
+        rom[3] = 0x44;
+        let call = |name: &str, args: &[i64]| function(Mapper::LoRom, &rom, name, args);
+        assert_eq!(call("snestopc", &[0x8000]), Some(Ok(0)));
+        assert_eq!(call("snestopc", &[0]), Some(Ok(-1)));
+        assert_eq!(call("pctosnes", &[0]), Some(Ok(0x80_8000)));
+        assert_eq!(call("pctosnes", &[-5]), Some(Ok(-1)));
+        assert_eq!(call("read1", &[0x8000]), Some(Ok(0x11)));
+        assert_eq!(call("read2", &[0x8000]), Some(Ok(0x2211)));
+        assert_eq!(call("read3", &[0x8000]), Some(Ok(0x33_2211)));
+        assert_eq!(call("read4", &[0x8000]), Some(Ok(0x4433_2211)));
+        assert_eq!(call("read2", &[0x8000, 9]), Some(Ok(0x2211)));
+        assert_eq!(call("read2", &[0, 9]), Some(Ok(9)));
+        assert!(matches!(call("read1", &[0]), Some(Err(_))));
+        assert_eq!(call("canread1", &[0x8000]), Some(Ok(1)));
+        assert_eq!(call("canread3", &[0x0]), Some(Ok(0)));
+        assert_eq!(call("canread", &[0x8000, 4]), Some(Ok(1)));
+        assert_eq!(call("canread", &[0x8000, 0x20000]), Some(Ok(0)));
+        assert_eq!(call("nothing", &[1]), None);
+    }
+
     #[test]
     fn the_directive_names() {
         assert_eq!(Mapper::from_directive("exhirom"), Some(Mapper::ExHiRom));
