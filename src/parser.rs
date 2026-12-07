@@ -92,6 +92,9 @@ const ASAR_DIRECTIVES: &[&str] = &[
     "freedata",
     "prot",
     "autoclean",
+    "autoclean_jml",
+    "autoclean_jsl",
+    "autoclean_dl",
     "table",
     "cleartable",
     "function",
@@ -389,7 +392,6 @@ impl<'a> Parser<'a> {
                 "freespace",
                 "freecode",
                 "freedata",
-                "autoclean",
             ]
             .iter()
             .any(|n| self.tokens[self.pos].text.eq_ignore_ascii_case(n));

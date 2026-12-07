@@ -99,6 +99,21 @@ fn define_name(text: &str) -> Option<(&str, &str)> {
 }
 
 /// The first word of a statement, lower-cased, and the rest.
+/// `autoclean JML label` becomes a directive of its own.
+fn rewrite_free_space(stmt: &str) -> Option<String> {
+    let (word, rest) = keyword(stmt);
+    match word.as_str() {
+        "autoclean" | "autoclear" => {
+            let mut parts = rest.split_whitespace();
+            let (op, label) = (parts.next()?, parts.next()?);
+            let op = op.to_ascii_lowercase();
+            let op = op.trim_end_matches(".l");
+            matches!(op, "jml" | "jsl" | "dl").then(|| format!("autoclean_{op} {label}"))
+        }
+        _ => None,
+    }
+}
+
 fn keyword(stmt: &str) -> (String, &str) {
     let end = stmt
         .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
@@ -559,6 +574,14 @@ impl Lowerer<'_> {
         }
         if let Some(call) = raw.strip_prefix('%') {
             self.asar_call(ctx, call, line, current, depth);
+            return;
+        }
+        let rewritten = rewrite_free_space(raw);
+        let raw = rewritten.as_deref().unwrap_or(raw);
+        if raw.contains('\n') {
+            for part in raw.split('\n') {
+                self.asar_statement(ctx, part, line, current, depth + 1);
+            }
             return;
         }
         let (word, rest) = keyword(raw);

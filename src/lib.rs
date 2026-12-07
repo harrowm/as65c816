@@ -24,6 +24,7 @@ pub mod disasm;
 pub mod encode;
 pub mod expr;
 pub mod format;
+pub mod freespace;
 pub mod ihex;
 pub mod layout;
 pub mod lexer;

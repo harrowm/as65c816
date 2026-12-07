@@ -28,15 +28,20 @@ struct Expect {
     errors: bool,
     /// `` ;`+ ``: the test patches a ROM that already has content.
     patch: bool,
+    /// `#2`: assemble this many times, each patching the last one's ROM.
+    runs: usize,
 }
 
 fn header(text: &str) -> Expect {
     let mut bytes = BTreeMap::new();
-    let (mut errors, mut patch) = (false, false);
+    let (mut errors, mut patch, mut runs) = (false, false, 1);
     let mut pos = 0usize;
     for line in text.lines() {
         if let Some(rest) = line.strip_prefix(";`") {
             for word in rest.split_whitespace() {
+                if let Some(n) = word.strip_prefix('#').and_then(|n| n.parse().ok()) {
+                    runs = n;
+                }
                 if word.starts_with("errE") {
                     errors = true;
                 }
@@ -63,6 +68,7 @@ fn header(text: &str) -> Expect {
         bytes,
         errors,
         patch,
+        runs,
     }
 }
 
@@ -77,12 +83,25 @@ fn run(path: &Path, dummy: &[u8]) -> Result<(), String> {
     if expect.patch {
         options.rom = Some(dummy.to_vec());
     }
-    let assembly = assemble(
+    let mut assembly = assemble(
         path.to_str().unwrap(),
         &FsLoader::default(),
         &mut sink,
         &options,
     );
+    for _ in 1..expect.runs {
+        if !assembly.succeeded() {
+            break;
+        }
+        options.rom = assembly.rom.take();
+        sink = Diagnostics::new();
+        assembly = assemble(
+            path.to_str().unwrap(),
+            &FsLoader::default(),
+            &mut sink,
+            &options,
+        );
+    }
     if expect.errors {
         return if assembly.succeeded() {
             Err("assembled, but should have been an error".into())
@@ -99,6 +118,11 @@ fn run(path: &Path, dummy: &[u8]) -> Result<(), String> {
         return Err(format!("error: {first}"));
     }
     let rom = assembly.rom.unwrap_or_default();
+    if let Some(at) =
+        std::env::var_os("ASAR_DUMP").and_then(|v| usize::from_str_radix(v.to_str()?, 16).ok())
+    {
+        eprintln!("{:02X?}", rom.get(at..at + 32));
+    }
     // The ROM must be what the header says, as far as the header goes (asar's own rule).
     let mut want = if expect.patch {
         dummy.to_vec()
@@ -150,6 +174,11 @@ fn asar_test_suite() {
     let (mut passed, mut regressions, mut fresh) = (BTreeSet::new(), Vec::new(), Vec::new());
     for path in &names {
         let name = path.file_name().unwrap().to_string_lossy().to_string();
+        if let Some(only) = std::env::var_os("ASAR_ONLY")
+            && !name.contains(only.to_str().unwrap_or(""))
+        {
+            continue;
+        }
         match run(path, &dummy) {
             Ok(()) => {
                 if !required.contains(&name) {

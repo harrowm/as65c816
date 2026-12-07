@@ -30,6 +30,8 @@ pub(crate) struct ParseCache {
     parsed: HashMap<String, Parse>,
     /// Read asar's dialect.
     pub asar: bool,
+    /// asar: the ROM being patched, for `read1()` and the like while reading.
+    pub rom: Option<std::rc::Rc<[u8]>>,
 }
 
 impl ParseCache {
@@ -195,6 +197,18 @@ pub(crate) enum Item {
     Base(Expr),
     /// asar's `pushpc` / `pullpc`: remember the position, and go back to it.
     BaseOff,
+    /// asar's `freespace`/`freecode`/`freedata`: the code that follows goes where the ROM has room.
+    FreeSpace {
+        code: bool,
+        align: bool,
+    },
+    /// `autoclean JML label` (opcode 0x5C), `JSL` (0x22) or `dl` (none): free the block the old
+    /// ROM pointed to, and point at the new one.
+    AutoClean(Option<u8>, Expr),
+    /// `prot a, b`: the blocks that go with this one.
+    Prot(Vec<Expr>),
+    /// `autoclean address`: free the block at that address.
+    FreeAt(Expr),
     PushPc,
     PullPc,
     /// asar's `lorom`, `hirom`, ...: how addresses map to the ROM file.
@@ -278,6 +292,7 @@ pub(crate) fn lower(
         ns_list: Vec::new(),
         ns_nested: false,
         ns_saved: Vec::new(),
+        mapper: crate::rom::Mapper::default(),
         sublabels: Vec::new(),
     };
     if lowerer.cache.asar {
@@ -458,6 +473,8 @@ struct Lowerer<'a> {
     ns_list: Vec<String>,
     ns_nested: bool,
     ns_saved: Vec<(Vec<String>, bool)>,
+    /// asar: the memory map as far as reading has got.
+    mapper: crate::rom::Mapper,
     sublabels: Vec<String>,
 }
 
@@ -1040,11 +1057,14 @@ impl Lowerer<'_> {
 
     fn known_value(&mut self, expr: &Expr, loc: Loc) -> Option<i64> {
         let pc = self.read_time_pc(expr, loc);
+        let rom = self.cache.rom.clone().unwrap_or_else(|| Vec::new().into());
+        let mapper = self.mapper;
+        let funcs = move |name: &str, args: &[i64]| crate::rom::function(mapper, &rom, name, args);
         let env = Env {
             symbols: &self.consts,
             pc,
             lenient: false,
-            funcs: None,
+            funcs: Some(&funcs),
         };
         match expr.eval(&env, &mut false) {
             Ok(v) => Some(v),
@@ -1672,7 +1692,11 @@ impl Lowerer<'_> {
         // How many arguments each directive takes.
         let (min, max) = match name.as_str() {
             ".org" | ".include" | ".segment" | ".error" | ".base" | ".pad" | ".fill" => (1, 1),
-            ".namespace" | ".pushns" | ".pullns" => (0, usize::MAX),
+            ".namespace" | ".pushns" | ".pullns" | ".freespace" | ".freecode" | ".freedata" => {
+                (0, usize::MAX)
+            }
+            ".prot" => (1, usize::MAX),
+            ".autoclean" | ".autoclean_jml" | ".autoclean_jsl" | ".autoclean_dl" => (1, 1),
             ".fillbyte" | ".fillword" | ".filllong" | ".filldword" | ".padbyte" | ".padword"
             | ".padlong" | ".paddword" => (1, 1),
             ".assert" => (1, usize::MAX),
@@ -1730,6 +1754,32 @@ impl Lowerer<'_> {
                 Some(Item::BaseOff)
             }
             ".base" => Some(Item::Base(self.expr(&args[0], loc)?)),
+            ".freespace" | ".freecode" | ".freedata" => {
+                let words: Vec<String> = node
+                    .children_with_tokens()
+                    .filter_map(|e| e.into_token())
+                    .filter(|t| {
+                        !t.kind().is_trivia()
+                            && t.kind() != SyntaxKind::Newline
+                            && t.kind() != SyntaxKind::Comma
+                    })
+                    .skip(1)
+                    .map(|t| t.text().to_ascii_lowercase())
+                    .collect();
+                let has = |w: &str| words.iter().any(|x| x == w);
+                Some(Item::FreeSpace {
+                    code: name == ".freecode" || has("ram"),
+                    align: has("align"),
+                })
+            }
+            ".prot" => {
+                let labels: Option<Vec<Expr>> = args.iter().map(|a| self.expr(a, loc)).collect();
+                Some(Item::Prot(labels?))
+            }
+            ".autoclean_jml" => Some(Item::AutoClean(Some(0x5C), self.expr(&args[0], loc)?)),
+            ".autoclean_jsl" => Some(Item::AutoClean(Some(0x22), self.expr(&args[0], loc)?)),
+            ".autoclean_dl" => Some(Item::AutoClean(None, self.expr(&args[0], loc)?)),
+            ".autoclean" => Some(Item::FreeAt(self.expr(&args[0], loc)?)),
             ".pushpc" | ".pushbase" => Some(Item::PushPc),
             ".pullpc" | ".pullbase" => Some(Item::PullPc),
             ".warnings" | ".check" | ".asar" | ".optimize" | ".warn" | ".print" => None,
@@ -1845,9 +1895,14 @@ impl Lowerer<'_> {
             }
             ".fastrom" => None,
             ".lorom" | ".hirom" | ".exlorom" | ".exhirom" | ".sa1rom" | ".sfxrom" | ".norom" => {
-                crate::rom::Mapper::from_directive(&name[1..]).map(Item::Mapper)
+                crate::rom::Mapper::from_directive(&name[1..])
+                    .inspect(|m| self.mapper = *m)
+                    .map(Item::Mapper)
             }
-            ".fullsa1rom" => Some(Item::Mapper(crate::rom::Mapper::BigSa1Rom)),
+            ".fullsa1rom" => {
+                self.mapper = crate::rom::Mapper::BigSa1Rom;
+                Some(Item::Mapper(self.mapper))
+            }
             ".db" | ".byte" | ".dw" | ".word" | ".dl" | ".long" | ".dd" | ".faraddr" => {
                 let width = match name.as_str() {
                     ".db" | ".byte" => 1,

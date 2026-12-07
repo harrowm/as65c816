@@ -29,10 +29,23 @@ use crate::source::SourceLoader;
 /// The passes after which we give up on a layout that will not settle.
 const MAX_PASSES: usize = 32;
 
+/// What `pushpc` saves: the address, the `base` shift, and the free space block being filled.
+type SavedPc = (i64, i64, Option<(usize, i64)>);
+
+/// What one pass learns about the free space for the next.
+#[derive(Clone, Default, PartialEq)]
+struct FreeState {
+    pos: Vec<i64>,
+    len: Vec<usize>,
+    rom: Option<Vec<u8>>,
+}
+
 /// The settings a pass needs besides the program.
 #[derive(Clone)]
 struct Config {
     rom: Option<std::rc::Rc<[u8]>>,
+    /// asar free space: where the blocks go, how long they were, and the ROM with them claimed.
+    free: FreeState,
     cpu: CpuLevel,
     width_hints: bool,
     bank_relative: bool,
@@ -134,6 +147,7 @@ pub fn assemble(
 ) -> Assembly {
     let mut probes: HashMap<usize, i64> = HashMap::new();
     let mut cache = ParseCache::new(options.asar);
+    cache.rom = options.rom.as_deref().map(Into::into);
     for round in 0..MAX_ROUNDS {
         let mut diagnostics = Diagnostics::new();
         let (mut result, found) = assemble_once(
@@ -203,7 +217,9 @@ fn assemble_once(
         object: options.object,
         asar: options.asar,
         rom: options.rom.as_deref().map(Into::into),
+        free: FreeState::default(),
     };
+    let mut config = config;
     let stmts = lowered.stmts;
     let mut floors = vec![0u8; stmts.len()];
     let mut symbols: HashMap<String, i64> = HashMap::new();
@@ -213,9 +229,28 @@ fn assemble_once(
     for _ in 0..MAX_PASSES {
         let bases = options.layout.as_ref().map(|l| l.bases(&sizes));
         let pass = Pass::run(&stmts, &symbols, &mut floors, config.clone(), false, bases);
-        settled = pass.symbols == symbols && !pass.grew && pass.sizes == sizes;
+        let mut free = FreeState {
+            pos: Vec::new(),
+            len: pass.free_len.clone(),
+            rom: None,
+        };
+        free.len.resize(pass.free_count, 0);
+        if pass.asar && pass.free_count + pass.free_events.len() > 0 {
+            let original = options.rom.as_deref().unwrap_or(&[]);
+            let plan = crate::freespace::plan(original, &pass.free_events, &free.len);
+            free.pos = plan.pos;
+            free.rom = Some(plan.rom);
+        }
+        let free_settled = free == config.free;
+        let moved = free.pos != config.free.pos;
+        config.free = free;
+        settled = free_settled && pass.symbols == symbols && !pass.grew && pass.sizes == sizes;
         symbols = pass.symbols;
         sizes = pass.sizes;
+        if moved {
+            // Code that moved may be nearer or farther than it was: sizes start again.
+            floors.iter_mut().for_each(|f| *f = 0);
+        }
         if settled {
             break;
         }
@@ -330,7 +365,16 @@ struct Pass<'a> {
     /// asar's `base`: how far the addresses the program sees are from where the bytes go. And
     /// the positions `pushpc` saved.
     shift: i64,
-    pc_stack: Vec<(i64, i64)>,
+    pc_stack: Vec<SavedPc>,
+    /// asar free space: the block being filled (its number and where its data starts), the
+    /// events to carry out on the ROM, and the length of each block.
+    free_in: FreeState,
+    in_block: Option<(usize, i64)>,
+    /// Where the last `prot` ended, so that another one carries on from it.
+    prot_end: Option<i64>,
+    free_events: Vec<(Mapper, crate::freespace::Event)>,
+    free_len: Vec<usize>,
+    free_count: usize,
     /// asar: the memory map, and the ROM being patched.
     mapper: Mapper,
     /// The ROM file as patched so far (only in the last pass), and as it was.
@@ -424,6 +468,7 @@ impl<'a> Pass<'a> {
             object,
             asar,
             rom,
+            free,
         } = config;
         let mut pass = Pass {
             cpu,
@@ -458,8 +503,18 @@ impl<'a> Pass<'a> {
             asar,
             shift: 0,
             pc_stack: Vec::new(),
+            free_in: free.clone(),
+            in_block: None,
+            prot_end: None,
+            free_events: Vec::new(),
+            free_len: Vec::new(),
+            free_count: 0,
             mapper: Mapper::default(),
-            rom: rom.as_ref().map(|r| r.to_vec()).unwrap_or_default(),
+            rom: free
+                .rom
+                .clone()
+                .or_else(|| rom.as_ref().map(|r| r.to_vec()))
+                .unwrap_or_default(),
             original: rom.unwrap_or_else(|| std::rc::Rc::from(Vec::new())),
             secs: Vec::new(),
             cur: 0,
@@ -476,6 +531,7 @@ impl<'a> Pass<'a> {
         for (index, stmt) in stmts.iter().enumerate() {
             pass.statement(index, stmt);
         }
+        pass.end_block();
         pass.leave_segment();
         pass.leave_absolute();
         if last {
@@ -600,42 +656,24 @@ impl<'a> Pass<'a> {
         }
     }
 
-    /// The byte of the ROM, as it was before this patch, at an address.
-    fn rom_byte(&self, address: i64) -> Option<u8> {
-        let pc = self.mapper.to_pc(address)?;
-        self.original.get(pc).copied()
-    }
-
     /// asar's functions that look at the ROM or the memory map.
     fn rom_function(&self, name: &str, args: &[i64]) -> Option<Result<i64, EvalError>> {
-        let read = |n: usize, base: i64| -> Option<i64> {
-            (0..n as i64).try_fold(0i64, |sum, i| {
-                Some(sum | i64::from(self.rom_byte((base + i) & 0xFF_FFFF)?) << (8 * i))
-            })
-        };
-        match (name, args) {
-            ("snestopc", [a]) => Some(Ok(self.mapper.to_pc(*a).map_or(-1, |p| p as i64))),
-            ("pctosnes", [a]) => Some(Ok(self.mapper.to_snes(*a).unwrap_or(-1))),
-            ("realbase", []) => Some(Ok(self.pc - self.shift)),
-            ("read1" | "read2" | "read3" | "read4", [a]) => {
-                let n = usize::from(name.as_bytes()[4] - b'0');
-                Some(read(n, *a).ok_or_else(|| {
-                    EvalError::Custom(format!("${a:06X} is outside the ROM, so it cannot be read"))
-                }))
-            }
-            ("read1" | "read2" | "read3" | "read4", [a, default]) => {
-                let n = usize::from(name.as_bytes()[4] - b'0');
-                Some(Ok(read(n, *a).unwrap_or(*default)))
-            }
-            ("canread1" | "canread2" | "canread3" | "canread4", [a]) => {
-                let n = usize::from(name.as_bytes()[7] - b'0');
-                Some(Ok(i64::from(read(n, *a).is_some())))
-            }
-            ("canread", [a, n]) => Some(Ok(i64::from(
-                (0..*n).all(|i| self.rom_byte(*a + i).is_some()),
-            ))),
-            _ => None,
+        if name == "realbase" && args.is_empty() {
+            return Some(Ok(self.pc - self.shift));
         }
+        if let ("datasize", [label]) = (name, args) {
+            // The distance to the next label above this one (there is none after the last).
+            let label = label & 0xFF_FFFF;
+            let next = self
+                .symbols
+                .values()
+                .map(|v| v & 0xFF_FFFF)
+                .filter(|v| *v > label)
+                .min()
+                .unwrap_or(0xFF_FFFF);
+            return Some(Ok(next - label));
+        }
+        crate::rom::function(self.mapper, &self.original, name, args)
     }
 
     /// The value of an expression, 0 if it cannot be worked out.
@@ -828,6 +866,16 @@ impl<'a> Pass<'a> {
         self.symbols.insert(name.to_string(), value);
     }
 
+    /// The free space block being filled ends here: that is how long it is.
+    fn end_block(&mut self) {
+        if let Some((id, start)) = self.in_block.take() {
+            if self.free_len.len() <= id {
+                self.free_len.resize(id + 1, 0);
+            }
+            self.free_len[id] = usize::try_from(self.pc - start).unwrap_or(0);
+        }
+    }
+
     /// Place bytes at the current address and move on.
     fn emit(&mut self, bytes: &[u8], loc: Loc) {
         let mut advance = bytes.len() as i64;
@@ -954,9 +1002,73 @@ impl<'a> Pass<'a> {
                 self.pc -= self.shift;
                 self.shift = 0;
             }
-            Item::PushPc => self.pc_stack.push((self.pc, self.shift)),
+            Item::FreeSpace { code, align } => {
+                self.end_block();
+                let id = self.free_count;
+                self.free_count += 1;
+                self.free_events.push((
+                    self.mapper,
+                    crate::freespace::Event::Alloc {
+                        code: *code,
+                        align: *align,
+                    },
+                ));
+                let pos = self.free_in.pos.get(id).copied().unwrap_or(0x8000);
+                if pos < 0 {
+                    if self.last {
+                        self.error("E0018", "there is no free space for this block", loc);
+                    }
+                    self.pc = 0x8000;
+                } else {
+                    self.pc = pos;
+                }
+                self.shift = 0;
+                self.in_block = Some((id, self.pc));
+            }
+            Item::Prot(labels) => {
+                if self.prot_end == Some(self.pc) {
+                    self.pc -= 5; // over the last one's STOP
+                }
+                self.emit(b"PROT", loc);
+                self.emit(&[(labels.len() * 3) as u8], loc);
+                for label in labels {
+                    let value = self.eval(label, loc).map_or(0, |(v, _)| v);
+                    self.emit(&(value as u32).to_le_bytes()[..3], loc);
+                }
+                self.emit(b"STOP\0", loc);
+                self.prot_end = Some(self.pc);
+            }
+            Item::AutoClean(op, target) => {
+                let Some((value, _)) = self.eval(target, loc) else {
+                    return;
+                };
+                self.free_events.push((
+                    self.mapper,
+                    crate::freespace::Event::Clean {
+                        at: self.pc - self.shift,
+                        op: *op,
+                    },
+                ));
+                if let Some(op) = op {
+                    self.emit(&[*op], loc);
+                }
+                self.emit(&(value as u32).to_le_bytes()[..3], loc);
+            }
+            Item::FreeAt(address) => {
+                if let Some((value, _)) = self.eval(address, loc) {
+                    self.free_events
+                        .push((self.mapper, crate::freespace::Event::Remove(value)));
+                }
+            }
+            Item::PushPc => {
+                self.pc_stack.push((self.pc, self.shift, self.in_block));
+                self.in_block = None;
+            }
             Item::PullPc => match self.pc_stack.pop() {
-                Some((pc, shift)) => (self.pc, self.shift) = (pc, shift),
+                Some((pc, shift, block)) => {
+                    self.end_block();
+                    (self.pc, self.shift, self.in_block) = (pc, shift, block);
+                }
                 None => self.error("E0003", "`pullpc` without a `pushpc`", loc),
             },
             Item::Pad(target, pattern) => {
@@ -985,6 +1097,7 @@ impl<'a> Pass<'a> {
                 }
             }
             Item::Org(expr) => {
+                self.end_block();
                 if let Some((value, _)) = self.eval(expr, loc) {
                     if (0..=0xFF_FFFF).contains(&value) {
                         self.pc = value;
@@ -1122,6 +1235,7 @@ impl<'a> Pass<'a> {
             bank_relative: self.bank_relative && expr.any_name(&|n| self.relocatable.contains(n)),
             fixed_class: self.address_class(expr),
             prefer_abs: self.asar && expr.literal_digits().is_none(),
+            code_bank: self.asar.then_some(self.pc >> 16),
         }
     }
 
@@ -1210,7 +1324,18 @@ impl<'a> Pass<'a> {
         let encoded = match encode(
             chosen.mnemonic,
             chosen.mode,
-            if reloc.is_some() { 0 } else { chosen.operand },
+            if reloc.is_some() {
+                0
+            } else if self.asar
+                && matches!(chosen.mode, Mode::ImmediateM | Mode::ImmediateX)
+                && let Operand::Immediate(expr) = &instr.operand
+                && expr.any_name(&|_| true)
+            {
+                // asar keeps the low 16 bits of a computed immediate.
+                chosen.operand & 0xFFFF
+            } else {
+                chosen.operand
+            },
             m8,
             x8,
         ) {
@@ -1528,6 +1653,8 @@ struct Hints {
     fixed_class: Option<u8>,
     /// asar gives a name (not a number written out) the absolute form, whatever its value.
     prefer_abs: bool,
+    /// asar: the bank the code is in; an address there needs only two bytes.
+    code_bank: Option<i64>,
 }
 
 /// Pick the smallest form in `list` that holds `value` (never below `floor`), promoting
@@ -1555,7 +1682,10 @@ fn sized(
         if force.is_some() { 0 } else { class }
     } else if !known || value <= 0xFF {
         0
-    } else if value <= 0xFFFF || (hints.bank_relative && force != Some(Force::Long)) {
+    } else if value <= 0xFFFF
+        || (hints.bank_relative && force != Some(Force::Long))
+        || (hints.prefer_abs && hints.code_bank == Some(value >> 16))
+    {
         1
     } else {
         2
@@ -1606,7 +1736,7 @@ fn sized(
             mnemonic,
             mode,
             // A bank-relative address in a 16-bit operand: the bank byte is dropped.
-            operand: if hints.bank_relative && class < 2 {
+            operand: if (hints.bank_relative || hints.code_bank.is_some()) && class < 2 {
                 value & 0xFFFF
             } else {
                 value

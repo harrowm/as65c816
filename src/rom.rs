@@ -1,5 +1,41 @@
 //! How SNES addresses map to offsets in a ROM file (asar's `lorom`, `hirom`, ...).
 
+/// asar's functions that look at the ROM (as it was before the patch) or the memory map.
+pub fn function(
+    mapper: Mapper,
+    rom: &[u8],
+    name: &str,
+    args: &[i64],
+) -> Option<Result<i64, crate::expr::EvalError>> {
+    use crate::expr::EvalError;
+    let byte = |address: i64| rom.get(mapper.to_pc(address)?).copied();
+    let read = |n: usize, base: i64| -> Option<i64> {
+        (0..n as i64).try_fold(0i64, |sum, i| {
+            Some(sum | i64::from(byte((base + i) & 0xFF_FFFF)?) << (8 * i))
+        })
+    };
+    match (name, args) {
+        ("snestopc", [a]) => Some(Ok(mapper.to_pc(*a).map_or(-1, |p| p as i64))),
+        ("pctosnes", [a]) => Some(Ok(mapper.to_snes(*a).unwrap_or(-1))),
+        ("read1" | "read2" | "read3" | "read4", [a]) => {
+            let n = usize::from(name.as_bytes()[4] - b'0');
+            Some(read(n, *a).ok_or_else(|| {
+                EvalError::Custom(format!("${a:06X} is outside the ROM, so it cannot be read"))
+            }))
+        }
+        ("read1" | "read2" | "read3" | "read4", [a, default]) => {
+            let n = usize::from(name.as_bytes()[4] - b'0');
+            Some(Ok(read(n, *a).unwrap_or(*default)))
+        }
+        ("canread1" | "canread2" | "canread3" | "canread4", [a]) => {
+            let n = usize::from(name.as_bytes()[7] - b'0');
+            Some(Ok(i64::from(read(n, *a).is_some())))
+        }
+        ("canread", [a, n]) => Some(Ok(i64::from((0..*n).all(|i| byte(*a + i).is_some())))),
+        _ => None,
+    }
+}
+
 /// A memory map.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Mapper {
