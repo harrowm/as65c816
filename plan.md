@@ -565,3 +565,5 @@ and the 64 KB limit per segment (OMF allows more with no bank limit).
   or SPC700 inline code. Eight tests in asar's own suite need them (`arch-spc700`, `arch-superfx`,
   `spcblock`, `spc-inline`, `spcsynonyms`, `db-spc`, `archswitch`, `opcodesize`); they are left out
   on purpose for now. SPC700 (the SNES audio CPU) is the more useful of the two.
+- **Windows: the language server reads POSIX `file://` URIs only** (`path_of_uri`); `tests/lsp.rs`
+  `an_included_file_is_assembled_from_the_projects_entry` is skipped there until drive paths are handled.

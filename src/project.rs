@@ -158,7 +158,8 @@ mod tests {
         .unwrap();
         assert_eq!(project.entry, Some(PathBuf::from("/p/src/main.s")));
         assert_eq!(project.cpu, Some(CpuLevel::Cmos65C02));
-        assert_eq!(project.include, ["/p/inc", "/p/lib"]);
+        let in_p = |name: &str| Path::new("/p").join(name).to_string_lossy().into_owned();
+        assert_eq!(project.include, [in_p("inc"), in_p("lib")]);
         assert_eq!(project.defines, [("A".into(), 1), ("B".into(), 2)]);
         let options = project.options();
         assert_eq!(options.cpu, CpuLevel::Cmos65C02);

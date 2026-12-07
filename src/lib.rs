@@ -38,6 +38,7 @@ pub mod omf;
 pub mod opcodes_ext;
 pub mod output;
 pub mod parser;
+#[cfg(feature = "config")]
 pub mod project;
 pub mod report;
 pub mod rom;

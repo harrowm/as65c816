@@ -87,7 +87,13 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-llvm-cov
+      - name: Fetch asar's test suite (most of the asar dialect is only exercised by it)
+        run: |
+          git clone https://github.com/RPGHacker/asar.git "$RUNNER_TEMP/asar"
+          git -C "$RUNNER_TEMP/asar" checkout 5fd539c
       - run: cargo llvm-cov --all-features --no-report --no-fail-fast
+        env:
+          ASAR_TESTS_DIR: ${{ runner.temp }}/asar
       - name: Check each module against its floor
         run: ./scripts/check_coverage.sh | tee coverage.txt
       - name: Summarise
