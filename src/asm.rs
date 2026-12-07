@@ -333,10 +333,11 @@ impl<'a> Pass<'a> {
                 continue;
             };
             for (flag, here, there) in [("M", t.widths.0, label.0), ("X", t.widths.1, label.1)] {
-                if let (Some(here), Some(there)) = (here, there) {
-                    if here != there {
-                        let bits = |b: bool| if b { "8" } else { "16" };
-                        self.diags.push(
+                if let (Some(here), Some(there)) = (here, there)
+                    && here != there
+                {
+                    let bits = |b: bool| if b { "8" } else { "16" };
+                    self.diags.push(
                             Diagnostic::warning(
                                 "W0001",
                                 format!(
@@ -346,7 +347,6 @@ impl<'a> Pass<'a> {
                             )
                             .with_span(t.loc.span()),
                         );
-                    }
                 }
             }
         }
@@ -596,19 +596,18 @@ impl<'a> Pass<'a> {
             index: None,
             ..
         } = &instr.operand
-        {
-            if matches!(
+            && matches!(
                 mnemonic,
                 BRA | BRL | BEQ | BNE | BCC | BCS | BMI | BPL | BVC | BVS | JMP | JML
-            ) {
-                let widths = self.widths();
-                self.transfers.push(Transfer {
-                    target: target.clone(),
-                    mnemonic,
-                    widths,
-                    loc,
-                });
-            }
+            )
+        {
+            let widths = self.widths();
+            self.transfers.push(Transfer {
+                target: target.clone(),
+                mnemonic,
+                widths,
+                loc,
+            });
         }
         if matches!(mnemonic, BRA | BRL | JMP | JML | RTS | RTL | RTI) {
             self.unreachable = true;
@@ -661,10 +660,11 @@ impl<'a> Pass<'a> {
             Operand::Plain { force, expr, index } => {
                 let force = force.or(instr.suffix);
                 if index.is_none() && force.is_none() {
-                    if let Expr::Name(name) = expr {
-                        if name.eq_ignore_ascii_case("a") && has(mn, Mode::Accumulator) {
-                            return chosen(Mode::Accumulator, 0, floor, true);
-                        }
+                    if let Expr::Name(name) = expr
+                        && name.eq_ignore_ascii_case("a")
+                        && has(mn, Mode::Accumulator)
+                    {
+                        return chosen(Mode::Accumulator, 0, floor, true);
                     }
                     if has(mn, Mode::Relative) || has(mn, Mode::RelativeLong) {
                         let (target, unresolved) = value_of(self, expr)?;
@@ -839,16 +839,16 @@ fn sized(
         Some(3..=4) => 1,
         Some(_) => 2,
     };
-    if let Some(force) = force {
-        if need > force.class() {
-            return fail(
-                "E0012",
-                format!(
-                    "${value:X} does not fit in a {}-byte operand",
-                    force.class() + 1
-                ),
-            );
-        }
+    if let Some(force) = force
+        && need > force.class()
+    {
+        return fail(
+            "E0012",
+            format!(
+                "${value:X} does not fit in a {}-byte operand",
+                force.class() + 1
+            ),
+        );
     }
     let attempt = |want: u8| {
         let find = |m: Mnemonic| {

@@ -436,14 +436,14 @@ impl Lowerer<'_> {
                 continue;
             }
 
-            if let (Some(name), Some(node)) = (directive, item.as_ref()) {
-                if matches!(
+            if let (Some(name), Some(node)) = (directive, item.as_ref())
+                && matches!(
                     name,
                     ".if" | ".ifdef" | ".ifndef" | ".elseif" | ".else" | ".endif"
-                ) {
-                    self.conditional(name, node, loc);
-                    continue;
-                }
+                )
+            {
+                self.conditional(name, node, loc);
+                continue;
             }
             if !self.active() {
                 continue;

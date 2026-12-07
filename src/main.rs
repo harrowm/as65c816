@@ -334,10 +334,10 @@ fn build(args: &BuildArgs) -> ExitCode {
             return code;
         }
     }
-    if let Some(path) = &args.listing {
-        if let Err(code) = write_file(path, listing(&assembly).as_bytes()) {
-            return code;
-        }
+    if let Some(path) = &args.listing
+        && let Err(code) = write_file(path, listing(&assembly).as_bytes())
+    {
+        return code;
     }
     ExitCode::SUCCESS
 }
@@ -397,10 +397,10 @@ fn fmt(args: &FmtArgs) -> ExitCode {
                 eprintln!("would reformat `{}`", path.display());
             }
         } else if args.write {
-            if formatted != text {
-                if let Err(code) = write_file(path, formatted.as_bytes()) {
-                    return code;
-                }
+            if formatted != text
+                && let Err(code) = write_file(path, formatted.as_bytes())
+            {
+                return code;
             }
         } else {
             print!("{formatted}");
