@@ -196,6 +196,8 @@ pub(crate) enum Item {
     /// asar's `pushpc` / `pullpc`: remember the position, and go back to it.
     PushPc,
     PullPc,
+    /// asar's `lorom`, `hirom`, ...: how addresses map to the ROM file.
+    Mapper(crate::rom::Mapper),
     /// asar's `pad`: fill (with a repeating pattern) until the address is reached.
     Pad(Expr, Vec<u8>),
     /// asar's `assert`: an error if the condition is false.
@@ -272,6 +274,10 @@ pub(crate) fn lower(
         fill_pattern: vec![0],
         pad_pattern: vec![0],
         once: HashSet::new(),
+        ns_list: Vec::new(),
+        ns_nested: false,
+        ns_saved: Vec::new(),
+        sublabels: Vec::new(),
     };
     if lowerer.cache.asar {
         // What asar defines for every program.
@@ -446,6 +452,12 @@ struct Lowerer<'a> {
     pad_pattern: Vec<u8>,
     /// Files that said `includeonce`.
     once: HashSet<String>,
+    /// asar's namespaces (`namespace a`, nested or not), those `pushns` saved, and the last label
+    /// at each depth of `.sub` labels.
+    ns_list: Vec<String>,
+    ns_nested: bool,
+    ns_saved: Vec<(Vec<String>, bool)>,
+    sublabels: Vec<String>,
 }
 
 fn is_expr(kind: SyntaxKind) -> bool {
@@ -555,6 +567,18 @@ impl Lowerer<'_> {
                 self.known.insert(name.clone());
                 Some(Item::Label(name))
             }
+            SyntaxKind::Label if self.cache.asar => {
+                let words: Vec<String> = node
+                    .children_with_tokens()
+                    .filter_map(|e| e.into_token())
+                    .filter(|t| matches!(t.kind(), SyntaxKind::Ident | SyntaxKind::DotIdent))
+                    .map(|t| t.text().to_string())
+                    .collect();
+                let global = words.len() > 1 && words[0].eq_ignore_ascii_case("global");
+                let name = self.asar_define_label(words.last()?, global);
+                self.known.insert(name.clone());
+                Some(Item::Label(name))
+            }
             SyntaxKind::Label => {
                 let name = first_significant(node)?.text().to_string();
                 if !name.starts_with('@') {
@@ -569,7 +593,12 @@ impl Lowerer<'_> {
                     .children_with_tokens()
                     .filter_map(|e| e.into_token())
                     .filter(|t| t.kind() != SyntaxKind::Whitespace);
-                let name = self.scoped(words.next()?.text());
+                let first = words.next()?;
+                let name = if self.cache.asar {
+                    self.asar_define_label(first.text(), false)
+                } else {
+                    self.scoped(first.text())
+                };
                 let op = words.next()?;
                 let mutable =
                     op.kind() == SyntaxKind::ColonEq || op.text().eq_ignore_ascii_case(".set");
@@ -620,6 +649,7 @@ impl Lowerer<'_> {
             symbols: &self.consts,
             pc: 0,
             lenient: false,
+            funcs: None,
         };
         // (`here = *` is an address: not something `.if` may see.)
         if !value.uses_pc()
@@ -997,6 +1027,7 @@ impl Lowerer<'_> {
             symbols: &self.consts,
             pc,
             lenient: false,
+            funcs: None,
         };
         match expr.eval(&env, &mut false) {
             Ok(v) => Some(v),
@@ -1123,6 +1154,7 @@ impl Lowerer<'_> {
             symbols: &self.consts,
             pc,
             lenient: false,
+            funcs: None,
         };
         match expr.eval(&env, &mut false) {
             Ok(value) => Some(value),
@@ -1589,6 +1621,7 @@ impl Lowerer<'_> {
         // How many arguments each directive takes.
         let (min, max) = match name.as_str() {
             ".org" | ".include" | ".segment" | ".error" | ".base" | ".pad" | ".fill" => (1, 1),
+            ".namespace" | ".pushns" | ".pullns" => (0, usize::MAX),
             ".fillbyte" | ".fillword" | ".filllong" | ".filldword" | ".padbyte" | ".padword"
             | ".padlong" | ".paddword" => (1, 1),
             ".assert" => (1, usize::MAX),
@@ -1603,8 +1636,9 @@ impl Lowerer<'_> {
             }
             // asar's memory map directives: they say how addresses map to the ROM file, which is
             // the business of whoever reads the image.
-            ".lorom" | ".hirom" | ".exlorom" | ".exhirom" | ".sa1rom" | ".sfxrom" | ".norom"
-            | ".fastrom" => (0, 0),
+            ".lorom" | ".hirom" | ".exlorom" | ".exhirom" | ".sfxrom" | ".norom" | ".fastrom"
+            | ".fullsa1rom" => (0, 0),
+            ".sa1rom" => (0, 4),
             _ if self.macros.contains_key(&name[1..]) => {
                 let args = args
                     .iter()
@@ -1639,6 +1673,46 @@ impl Lowerer<'_> {
             ".pushpc" | ".pushbase" => Some(Item::PushPc),
             ".pullpc" | ".pullbase" => Some(Item::PullPc),
             ".warnings" | ".check" | ".asar" | ".optimize" | ".warn" | ".print" => None,
+            ".pushns" => {
+                let saved = (std::mem::take(&mut self.ns_list), self.ns_nested);
+                self.ns_saved.push(saved);
+                self.ns_nested = false;
+                None
+            }
+            ".pullns" => {
+                match self.ns_saved.pop() {
+                    Some((list, nested)) => (self.ns_list, self.ns_nested) = (list, nested),
+                    None => self.error("E0003", "`pullns` without a `pushns`", Some(loc)),
+                }
+                None
+            }
+            ".namespace" => {
+                let words: Vec<String> = node
+                    .children_with_tokens()
+                    .filter_map(|e| e.into_token())
+                    .filter(|t| !t.kind().is_trivia() && t.kind() != SyntaxKind::Newline)
+                    .skip(1)
+                    .map(|t| t.text().trim_matches('"').to_string())
+                    .collect();
+                match words.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+                    [] | ["off"] => {
+                        if self.ns_nested {
+                            self.ns_list.pop();
+                        } else {
+                            self.ns_list.clear();
+                        }
+                    }
+                    ["nested", flag] => self.ns_nested = flag.eq_ignore_ascii_case("on"),
+                    [name] => {
+                        if !self.ns_nested {
+                            self.ns_list.clear();
+                        }
+                        self.ns_list.push((*name).to_string());
+                    }
+                    _ => self.error("E0003", "a `namespace` is `namespace name`, `namespace off` or `namespace nested on|off`", Some(loc)),
+                }
+                None
+            }
             ".fillbyte" | ".fillword" | ".filllong" | ".filldword" | ".padbyte" | ".padword"
             | ".padlong" | ".paddword" => {
                 let value = self.expr(&args[0], loc)?;
@@ -1709,8 +1783,11 @@ impl Lowerer<'_> {
                 };
                 Some(Item::Space { count, fill })
             }
-            ".lorom" | ".hirom" | ".exlorom" | ".exhirom" | ".sa1rom" | ".sfxrom" | ".norom"
-            | ".fastrom" => None,
+            ".fastrom" => None,
+            ".lorom" | ".hirom" | ".exlorom" | ".exhirom" | ".sa1rom" | ".sfxrom" | ".norom" => {
+                crate::rom::Mapper::from_directive(&name[1..]).map(Item::Mapper)
+            }
+            ".fullsa1rom" => Some(Item::Mapper(crate::rom::Mapper::BigSa1Rom)),
             ".db" | ".byte" | ".dw" | ".word" | ".dl" | ".long" | ".dd" | ".faraddr" => {
                 let width = match name.as_str() {
                     ".db" | ".byte" => 1,
@@ -1825,8 +1902,12 @@ impl Lowerer<'_> {
             _ => {
                 let texts: Vec<String> = args.iter().map(|a| a.text().to_string()).collect();
                 let Some(body) = self.asar_function_text(&name, &texts) else {
-                    self.error("E0002", format!("unknown function `{name}`"), Some(loc));
-                    return None;
+                    // Something the evaluator knows, or a mistake it will report.
+                    let args = args
+                        .iter()
+                        .map(|a| self.expr(a, loc))
+                        .collect::<Option<Vec<_>>>()?;
+                    return Some(Expr::Func(name, args));
                 };
                 let parsed = self.cache.parse(&format!("db {body}"));
                 let syntax = parsed.syntax();
@@ -1899,6 +1980,10 @@ impl Lowerer<'_> {
                     defined
                 };
                 Some(Expr::Name(format!("\u{1}{text}{n}")))
+            }
+            NameRef if self.cache.asar => {
+                let text = first_significant(node)?.text().to_string();
+                Some(Expr::Name(self.asar_ref(&text)))
             }
             NameRef => {
                 let name = self.scoped(first_significant(node)?.text());

@@ -15,7 +15,7 @@ enum Tok {
     Comment,
     #[regex(r"[A-Za-z_@][A-Za-z0-9_]*(::[A-Za-z_][A-Za-z0-9_]*)*")]
     Ident,
-    #[regex(r"\.[A-Za-z_][A-Za-z0-9_]*")]
+    #[regex(r"\.+[A-Za-z_][A-Za-z0-9_]*")]
     DotIdent,
     #[regex(r"\$[0-9A-Fa-f_]+|0[xX][0-9A-Fa-f_]+|%[01_]+|0[bB][01_]+|[0-9][0-9_]*")]
     Number,

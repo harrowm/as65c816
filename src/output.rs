@@ -83,6 +83,42 @@ impl Image {
         Ok(())
     }
 
+    /// Put `bytes` at `address`, replacing whatever was there (asar patches over what it wrote).
+    pub fn write(&mut self, address: u32, bytes: &[u8]) -> Result<(), PlaceError> {
+        let end = u64::from(address) + bytes.len() as u64;
+        let mut kept = Vec::new();
+        for s in std::mem::take(&mut self.segments) {
+            if s.end() <= u64::from(address) || u64::from(s.address) >= end {
+                kept.push(s);
+                continue;
+            }
+            if s.address < address {
+                let n = (address - s.address) as usize;
+                kept.push(Segment {
+                    address: s.address,
+                    bytes: s.bytes[..n].to_vec(),
+                });
+            }
+            if s.end() > end {
+                let n = (end - u64::from(s.address)) as usize;
+                kept.push(Segment {
+                    address: end as u32,
+                    bytes: s.bytes[n..].to_vec(),
+                });
+            }
+        }
+        kept.sort_by_key(|s| s.address);
+        self.segments = kept;
+        self.place(address, bytes)
+    }
+
+    /// The byte at `address`, if one was placed there.
+    pub fn byte_at(&self, address: u32) -> Option<u8> {
+        let i = self.segments.partition_point(|s| s.address <= address);
+        let s = &self.segments[i.checked_sub(1)?];
+        s.bytes.get((address - s.address) as usize).copied()
+    }
+
     pub fn segments(&self) -> &[Segment] {
         &self.segments
     }

@@ -39,6 +39,7 @@ impl Ex {
                 symbols: &symbols,
                 pc: 0,
                 lenient: false,
+                funcs: None,
             },
             &mut false,
         )

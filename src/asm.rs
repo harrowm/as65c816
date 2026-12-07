@@ -23,14 +23,16 @@ use crate::lower::{
 use crate::object::{AddrSize, Ex, Export, Import, Object, Reloc, RelocKind, Section};
 use crate::opcodes_ext::Force;
 use crate::output::Image;
+use crate::rom::Mapper;
 use crate::source::SourceLoader;
 
 /// The passes after which we give up on a layout that will not settle.
 const MAX_PASSES: usize = 32;
 
 /// The settings a pass needs besides the program.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Config {
+    rom: Option<std::rc::Rc<[u8]>>,
     cpu: CpuLevel,
     width_hints: bool,
     bank_relative: bool,
@@ -63,6 +65,8 @@ pub struct Options {
     pub object: bool,
     /// Read asar's dialect (see `parser::parse_with`). Default off.
     pub asar: bool,
+    /// asar's dialect patches a ROM: this is the file as it was, for `read1()` and the like.
+    pub rom: Option<Vec<u8>>,
 }
 
 impl Default for Options {
@@ -75,6 +79,7 @@ impl Default for Options {
             bank_relative_labels: false,
             object: false,
             asar: false,
+            rom: None,
         }
     }
 }
@@ -103,6 +108,8 @@ pub struct Assembly {
     pub errors: usize,
     /// With [`Options::object`]: what the linker needs (and `image` is empty).
     pub object: Option<Object>,
+    /// With [`Options::asar`]: the ROM file, patched (`image` is empty).
+    pub rom: Option<Vec<u8>>,
 }
 
 impl Assembly {
@@ -175,6 +182,7 @@ fn assemble_once(
         files: lowered.files,
         errors: lowered.errors,
         object: None,
+        rom: None,
     };
     if lowered.errors > 0 {
         return (result, None); // do not pile layout errors on top of syntax errors
@@ -194,6 +202,7 @@ fn assemble_once(
         bank_relative: options.bank_relative_labels,
         object: options.object,
         asar: options.asar,
+        rom: options.rom.as_deref().map(Into::into),
     };
     let stmts = lowered.stmts;
     let mut floors = vec![0u8; stmts.len()];
@@ -203,7 +212,7 @@ fn assemble_once(
     let mut settled = false;
     for _ in 0..MAX_PASSES {
         let bases = options.layout.as_ref().map(|l| l.bases(&sizes));
-        let pass = Pass::run(&stmts, &symbols, &mut floors, config, false, bases);
+        let pass = Pass::run(&stmts, &symbols, &mut floors, config.clone(), false, bases);
         settled = pass.symbols == symbols && !pass.grew && pass.sizes == sizes;
         symbols = pass.symbols;
         sizes = pass.sizes;
@@ -221,7 +230,7 @@ fn assemble_once(
     }
 
     let bases = options.layout.as_ref().map(|l| l.bases(&sizes));
-    let last = Pass::run(&stmts, &symbols, &mut floors, config, true, bases);
+    let mut last = Pass::run(&stmts, &symbols, &mut floors, config, true, bases);
     for problem in layout.check(&last.sizes) {
         sink.report(Diagnostic::error("E0022", problem));
         result.errors += 1;
@@ -248,6 +257,9 @@ fn assemble_once(
             object.sections[section].relocs[index].at = format!("{}:{line}", file.name);
         }
         result.object = Some(object);
+    }
+    if options.asar {
+        result.rom = Some(std::mem::take(&mut last.rom));
     }
     result.symbols = last.symbols.into_iter().collect();
     result.labels = last.labels;
@@ -319,6 +331,10 @@ struct Pass<'a> {
     /// the positions `pushpc` saved.
     shift: i64,
     pc_stack: Vec<(i64, i64)>,
+    /// asar: the memory map, and the ROM being patched.
+    mapper: Mapper,
+    /// The ROM file as patched so far (only in the last pass).
+    rom: Vec<u8>,
     secs: Vec<Section>,
     cur: usize,
     /// Which section each label is in.
@@ -406,6 +422,7 @@ impl<'a> Pass<'a> {
             bank_relative,
             object,
             asar,
+            rom,
         } = config;
         let mut pass = Pass {
             cpu,
@@ -440,6 +457,8 @@ impl<'a> Pass<'a> {
             asar,
             shift: 0,
             pc_stack: Vec::new(),
+            mapper: Mapper::default(),
+            rom: rom.map(|r| r.to_vec()).unwrap_or_default(),
             secs: Vec::new(),
             cur: 0,
             sec_of_label: HashMap::new(),
@@ -574,7 +593,56 @@ impl<'a> Pass<'a> {
             Expr::Binary(op, a, b) => {
                 Ex::Binary(*op, Box::new(self.to_ex(a)), Box::new(self.to_ex(b)))
             }
+            // Not something a linker could work out later.
+            Expr::Func(..) => Ex::Num(self.eval_quiet(expr)),
         }
+    }
+
+    /// The byte of the ROM, as patched so far, at an address.
+    fn rom_byte(&self, address: i64) -> Option<u8> {
+        let pc = self.mapper.to_pc(address)?;
+        self.rom.get(pc).copied()
+    }
+
+    /// asar's functions that look at the ROM or the memory map.
+    fn rom_function(&self, name: &str, args: &[i64]) -> Option<Result<i64, EvalError>> {
+        let read = |n: usize, base: i64| -> Option<i64> {
+            (0..n as i64).try_fold(0i64, |sum, i| {
+                Some(sum | i64::from(self.rom_byte((base + i) & 0xFF_FFFF)?) << (8 * i))
+            })
+        };
+        match (name, args) {
+            ("snestopc", [a]) => Some(Ok(self.mapper.to_pc(*a).map_or(-1, |p| p as i64))),
+            ("pctosnes", [a]) => Some(Ok(self.mapper.to_snes(*a).unwrap_or(-1))),
+            ("realbase", []) => Some(Ok(self.pc - self.shift)),
+            ("read1" | "read2" | "read3" | "read4", [a]) => {
+                let n = usize::from(name.as_bytes()[4] - b'0');
+                Some(Ok(read(n, *a).unwrap_or(-1)))
+            }
+            ("read1" | "read2" | "read3" | "read4", [a, default]) => {
+                let n = usize::from(name.as_bytes()[4] - b'0');
+                Some(Ok(read(n, *a).unwrap_or(*default)))
+            }
+            ("canread1" | "canread2" | "canread3" | "canread4", [a]) => {
+                let n = usize::from(name.as_bytes()[7] - b'0');
+                Some(Ok(i64::from(read(n, *a).is_some())))
+            }
+            ("canread", [a, n]) => Some(Ok(i64::from(
+                (0..*n).all(|i| self.rom_byte(*a + i).is_some()),
+            ))),
+            _ => None,
+        }
+    }
+
+    /// The value of an expression, 0 if it cannot be worked out.
+    fn eval_quiet(&self, expr: &Expr) -> i64 {
+        let env = Env {
+            symbols: &self.symbols,
+            pc: self.pc,
+            lenient: true,
+            funcs: None,
+        };
+        expr.eval(&env, &mut false).unwrap_or(0)
     }
 
     /// Leave a relocation for `value` at `offset` bytes from the current address.
@@ -722,10 +790,12 @@ impl<'a> Pass<'a> {
     /// Evaluate; `None` if it failed (and was reported). The flag says "uses an undefined symbol".
     fn eval(&mut self, expr: &Expr, loc: Loc) -> Option<(i64, bool)> {
         let mut unresolved = false;
+        let funcs = |name: &str, args: &[i64]| self.rom_function(name, args);
         let env = Env {
             symbols: &self.symbols,
             pc: self.pc,
             lenient: !self.last,
+            funcs: Some(&funcs),
         };
         match expr.eval(&env, &mut unresolved) {
             Ok(value) => Some((value, unresolved)),
@@ -758,6 +828,27 @@ impl<'a> Pass<'a> {
     fn emit(&mut self, bytes: &[u8], loc: Loc) {
         if self.object {
             self.secs[self.cur].bytes.extend_from_slice(bytes);
+        } else if self.last && self.asar {
+            // asar patches a ROM file: each byte goes where the memory map says.
+            for (i, byte) in bytes.iter().enumerate() {
+                let address = self.pc - self.shift + i as i64;
+                match self.mapper.to_pc(address) {
+                    Some(at) => {
+                        if self.rom.len() <= at {
+                            self.rom.resize(at + 1, 0);
+                        }
+                        self.rom[at] = *byte;
+                    }
+                    None => {
+                        self.error(
+                            "E0018",
+                            format!("${address:06X} is not in the ROM under this memory map"),
+                            loc,
+                        );
+                        break;
+                    }
+                }
+            }
         } else if self.last {
             // An address past u32 cannot be placed: `place` refuses it as out of range.
             let address = u32::try_from(self.pc - self.shift).unwrap_or(u32::MAX);
@@ -829,6 +920,7 @@ impl<'a> Pass<'a> {
                 "`.org` cannot be used inside a segment: the layout says where it goes",
                 loc,
             ),
+            Item::Mapper(mapper) => self.mapper = *mapper,
             Item::Base(expr) => {
                 if let Some((value, _)) = self.eval(expr, loc) {
                     self.shift += value - self.pc;

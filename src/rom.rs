@@ -1,0 +1,212 @@
+//! How SNES addresses map to offsets in a ROM file (asar's `lorom`, `hirom`, ...).
+
+/// A memory map.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Mapper {
+    #[default]
+    LoRom,
+    HiRom,
+    ExLoRom,
+    ExHiRom,
+    SfxRom,
+    /// SA-1 with the default bank assignment (the four 1 MiB blocks in order).
+    Sa1Rom,
+    /// SA-1 with the whole ROM mapped (`fullsa1rom`).
+    BigSa1Rom,
+    NoRom,
+}
+
+impl Mapper {
+    /// The map a directive such as `lorom` asks for.
+    pub fn from_directive(name: &str) -> Option<Mapper> {
+        Some(match name {
+            "lorom" => Mapper::LoRom,
+            "hirom" => Mapper::HiRom,
+            "exlorom" => Mapper::ExLoRom,
+            "exhirom" => Mapper::ExHiRom,
+            "sfxrom" => Mapper::SfxRom,
+            "sa1rom" => Mapper::Sa1Rom,
+            "fullsa1rom" => Mapper::BigSa1Rom,
+            "norom" => Mapper::NoRom,
+            _ => return None,
+        })
+    }
+
+    /// The ROM file offset of an address, if it is ROM at all.
+    pub fn to_pc(self, addr: i64) -> Option<usize> {
+        if !(0..=0xFF_FFFF).contains(&addr) {
+            return None;
+        }
+        let a = addr as usize;
+        match self {
+            Mapper::LoRom => {
+                if a & 0xFE_0000 == 0x7E_0000 || a & 0x40_8000 == 0 || a & 0x70_8000 == 0x70_0000 {
+                    return None;
+                }
+                Some((a & 0x7F_0000) >> 1 | (a & 0x7FFF))
+            }
+            Mapper::HiRom => {
+                if a & 0xFE_0000 == 0x7E_0000 || a & 0x40_8000 == 0 {
+                    return None;
+                }
+                Some(a & 0x3F_FFFF)
+            }
+            Mapper::ExLoRom => {
+                if a & 0xF0_0000 == 0x70_0000 || a & 0x40_8000 == 0 {
+                    return None;
+                }
+                let base = (a & 0x7F_0000) >> 1 | (a & 0x7FFF);
+                Some(if a & 0x80_0000 != 0 {
+                    base
+                } else {
+                    base + 0x40_0000
+                })
+            }
+            Mapper::ExHiRom => {
+                if a & 0xFE_0000 == 0x7E_0000 || a & 0x40_8000 == 0 {
+                    return None;
+                }
+                Some(if a & 0x80_0000 == 0 {
+                    a & 0x3F_FFFF | 0x40_0000
+                } else {
+                    a & 0x3F_FFFF
+                })
+            }
+            Mapper::SfxRom => {
+                if a & 0x60_0000 == 0x60_0000 || a & 0x40_8000 == 0 || a & 0x80_0000 != 0 {
+                    return None;
+                }
+                Some(if a & 0x40_0000 != 0 {
+                    a & 0x3F_FFFF
+                } else {
+                    (a & 0x7F_0000) >> 1 | (a & 0x7FFF)
+                })
+            }
+            Mapper::Sa1Rom => {
+                const BANKS: [usize; 8] = [0, 0x10_0000, 0, 0, 0x20_0000, 0x30_0000, 0, 0];
+                if a & 0x40_8000 == 0x00_8000 {
+                    return Some(
+                        BANKS[(a & 0xE0_0000) >> 21] | (a & 0x1F_0000) >> 1 | (a & 0x7FFF),
+                    );
+                }
+                if a & 0xC0_0000 == 0xC0_0000 {
+                    return Some(
+                        BANKS[(a & 0x10_0000) >> 20 | (a & 0x20_0000) >> 19] | (a & 0x0F_FFFF),
+                    );
+                }
+                None
+            }
+            Mapper::BigSa1Rom => {
+                if a & 0xC0_0000 == 0xC0_0000 {
+                    return Some(a & 0x3F_FFFF | 0x40_0000);
+                }
+                if a & 0xC0_0000 == 0 || a & 0xC0_0000 == 0x80_0000 {
+                    if a & 0x8000 == 0 {
+                        return None;
+                    }
+                    return Some((a & 0x80_0000) >> 2 | (a & 0x3F_0000) >> 1 | (a & 0x7FFF));
+                }
+                None
+            }
+            Mapper::NoRom => Some(a),
+        }
+    }
+
+    /// The address a ROM file offset appears at.
+    pub fn to_snes(self, pc: i64) -> Option<i64> {
+        if pc < 0 {
+            return None;
+        }
+        let a = pc;
+        Some(match self {
+            Mapper::LoRom => {
+                if a >= 0x40_0000 {
+                    return None;
+                }
+                ((a << 1) & 0x7F_0000 | a & 0x7FFF | 0x8000) | 0x80_0000
+            }
+            Mapper::HiRom => {
+                if a >= 0x40_0000 {
+                    return None;
+                }
+                a | 0xC0_0000
+            }
+            Mapper::ExLoRom => {
+                if a >= 0x80_0000 {
+                    return None;
+                }
+                if a & 0x40_0000 != 0 {
+                    let a = a - 0x40_0000;
+                    (a << 1) & 0x7F_0000 | a & 0x7FFF | 0x8000
+                } else {
+                    ((a << 1) & 0x7F_0000 | a & 0x7FFF | 0x8000) | 0x80_0000
+                }
+            }
+            Mapper::ExHiRom => {
+                if a >= 0x80_0000 {
+                    return None;
+                }
+                if a & 0x40_0000 != 0 { a } else { a | 0xC0_0000 }
+            }
+            Mapper::Sa1Rom => {
+                const BANKS: [i64; 8] = [0, 0x10_0000, 0, 0, 0x20_0000, 0x30_0000, 0, 0];
+                let i = BANKS.iter().position(|&b| b == a & 0x70_0000)?;
+                0x8000 | ((i as i64) << 21) | (a & 0x0F_8000) << 1 | a & 0x7FFF
+            }
+            Mapper::BigSa1Rom => {
+                if a >= 0x80_0000 {
+                    return None;
+                }
+                if a & 0x40_0000 == 0x40_0000 {
+                    a | 0xC0_0000
+                } else if a & 0x60_0000 == 0 {
+                    (a << 1) & 0x3F_0000 | 0x8000 | a & 0x7FFF
+                } else if a & 0x60_0000 == 0x20_0000 {
+                    0x80_0000 | (a << 1) & 0x3F_0000 | 0x8000 | a & 0x7FFF
+                } else {
+                    return None;
+                }
+            }
+            Mapper::SfxRom => {
+                if a >= 0x20_0000 {
+                    return None;
+                }
+                (a << 1) & 0x7F_0000 | a & 0x7FFF | 0x8000
+            }
+            Mapper::NoRom => a,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lorom_maps_banks_to_32k_pages() {
+        assert_eq!(Mapper::LoRom.to_pc(0x008000), Some(0));
+        assert_eq!(Mapper::LoRom.to_pc(0x018000), Some(0x8000));
+        assert_eq!(Mapper::LoRom.to_pc(0x7E8000), None); // WRAM
+        assert_eq!(Mapper::LoRom.to_pc(0x000000), None);
+        assert_eq!(Mapper::LoRom.to_snes(0), Some(0x80_8000));
+    }
+
+    #[test]
+    fn hirom_and_norom() {
+        assert_eq!(Mapper::HiRom.to_pc(0xC00005), Some(5));
+        assert_eq!(Mapper::HiRom.to_snes(5), Some(0xC00005));
+        assert_eq!(Mapper::NoRom.to_pc(6), Some(6));
+        assert_eq!(Mapper::LoRom.to_pc(-1), None);
+        assert_eq!(Mapper::LoRom.to_pc(0x100_0000), None);
+    }
+
+    #[test]
+    fn the_directive_names() {
+        assert_eq!(Mapper::from_directive("exhirom"), Some(Mapper::ExHiRom));
+        assert_eq!(
+            Mapper::from_directive("fullsa1rom"),
+            Some(Mapper::BigSa1Rom)
+        );
+        assert_eq!(Mapper::from_directive("snes"), None);
+    }
+}

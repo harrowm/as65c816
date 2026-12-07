@@ -66,6 +66,7 @@ const ASAR_DIRECTIVES: &[&str] = &[
     "exlorom",
     "exhirom",
     "sa1rom",
+    "fullsa1rom",
     "sfxrom",
     "norom",
     "fastrom",
@@ -117,6 +118,8 @@ const ASAR_DIRECTIVES: &[&str] = &[
     "superfx",
     "65816",
     "mapper",
+    "pushns",
+    "pullns",
 ];
 
 /// `asar` is the dialect of the asar assembler: a label needs its colon, so an instruction may
@@ -253,7 +256,27 @@ impl<'a> Parser<'a> {
             self.finish();
             self.skip_ws();
         }
-        if self.at(Ident) {
+        if self.asar && self.at(DotIdent) {
+            // `.sub` and `..deeper`: labels, with or without a colon.
+            self.label();
+            self.skip_ws();
+        } else if self.asar
+            && self.at(Ident)
+            && self.tokens[self.pos].text.eq_ignore_ascii_case("global")
+            && self.peek_second_non_ws() == Some(Ident)
+        {
+            // `global name:` is not in any namespace.
+            self.start(Label);
+            self.bump();
+            self.skip_ws();
+            self.bump();
+            self.skip_ws();
+            if self.at(Colon) {
+                self.bump();
+            }
+            self.finish();
+            self.skip_ws();
+        } else if self.at(Ident) {
             match self.peek_second_non_ws() {
                 Some(Colon) => self.label(),
                 Some(Eq | ColonEq) if column_zero => self.assign(),
@@ -358,16 +381,29 @@ impl<'a> Parser<'a> {
         self.start(Directive);
         let is_macro = self.tokens[self.pos].text.eq_ignore_ascii_case(".macro");
         let is_define = self.tokens[self.pos].text.eq_ignore_ascii_case(".define");
-        let is_linkage = [
-            ".export",
-            ".exportzp",
-            ".import",
-            ".importzp",
-            ".global",
-            ".globalzp",
-        ]
-        .iter()
-        .any(|n| self.tokens[self.pos].text.eq_ignore_ascii_case(n));
+        let is_raw = self.asar
+            && [
+                "namespace",
+                "struct",
+                "endstruct",
+                "freespace",
+                "freecode",
+                "freedata",
+                "autoclean",
+            ]
+            .iter()
+            .any(|n| self.tokens[self.pos].text.eq_ignore_ascii_case(n));
+        let is_linkage = is_raw
+            || [
+                ".export",
+                ".exportzp",
+                ".import",
+                ".importzp",
+                ".global",
+                ".globalzp",
+            ]
+            .iter()
+            .any(|n| self.tokens[self.pos].text.eq_ignore_ascii_case(n));
         self.bump(); // .name
         self.skip_ws();
         if is_define || is_linkage {
@@ -627,7 +663,7 @@ impl<'a> Parser<'a> {
                 self.expr_bp(PREFIX_BP);
                 self.finish();
             }
-            Some(Ident) => {
+            Some(Ident | DotIdent) => {
                 self.start_at(checkpoint, NameRef);
                 self.bump();
                 self.finish();

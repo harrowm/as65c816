@@ -140,6 +140,51 @@ impl Lowerer<'_> {
         out
     }
 
+    /// `namespace a` and `b` make labels named `a_b_`.
+    fn asar_prefix(&self) -> String {
+        self.ns_list.iter().map(|n| format!("{n}_")).collect()
+    }
+
+    /// The name a label definition is stored under. `.sub` labels (more dots go deeper) belong
+    /// to the label before them, and everything but a `global` is in the namespace.
+    pub(super) fn asar_define_label(&mut self, raw: &str, global: bool) -> String {
+        let dots = raw.chars().take_while(|c| *c == '.').count();
+        let name = &raw[dots..];
+        let base = match dots {
+            0 => name.to_string(),
+            _ => format!(
+                "{}_{name}",
+                self.sublabels.get(dots - 1).cloned().unwrap_or_default()
+            ),
+        };
+        self.sublabels.truncate(dots);
+        self.sublabels.push(base.clone());
+        if global {
+            base
+        } else {
+            format!("{}{base}", self.asar_prefix())
+        }
+    }
+
+    /// What a name in an expression may mean: in the namespace, else global.
+    pub(super) fn asar_ref(&self, raw: &str) -> String {
+        let dots = raw.chars().take_while(|c| *c == '.').count();
+        let name = &raw[dots..];
+        let base = match dots {
+            0 => name.to_string(),
+            _ => format!(
+                "{}_{name}",
+                self.sublabels.get(dots - 1).cloned().unwrap_or_default()
+            ),
+        };
+        let prefix = self.asar_prefix();
+        if prefix.is_empty() {
+            base
+        } else {
+            format!("{prefix}{base}\u{2}{base}")
+        }
+    }
+
     /// Read the file `id` (already loaded) in asar's dialect.
     pub(super) fn asar_file(&mut self, id: FileId, current: &str) {
         let text = self.files[id.0 as usize].text.clone();
@@ -502,6 +547,8 @@ impl Lowerer<'_> {
         }
         let (word, rest) = keyword(raw);
         match word.as_str() {
+            // Braces are only for the eye.
+            _ if raw == "{" || raw == "}" => return,
             "function" => return self.asar_function(rest, loc),
             // Settings and checks that change nothing in the bytes.
             "warnings" | "check" | "asar" | "optimize" | "warn" | "print" | "arch"

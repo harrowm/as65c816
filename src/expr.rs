@@ -50,10 +50,14 @@ pub enum Expr {
     Pc,
     Unary(UnOp, Box<Expr>),
     Binary(BinOp, Box<Expr>, Box<Expr>),
+    /// `name(args)`: a function of numbers (asar's `min`, `snestopc`, `read1`, ...).
+    Func(String, Vec<Expr>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum EvalError {
+    #[error("unknown function `{0}` (or wrong number of arguments)")]
+    UnknownFunction(String),
     #[error("undefined symbol `{0}`")]
     Undefined(String),
     #[error("division by zero")]
@@ -71,6 +75,53 @@ pub struct Env<'a> {
     /// While the layout is still settling, an undefined symbol is not an error: it is 0, and the
     /// result is flagged unresolved.
     pub lenient: bool,
+    /// Functions the caller provides (those that read the ROM): the value, or `None` if it has no
+    /// such function.
+    pub funcs: Option<&'a dyn Fn(&str, &[i64]) -> Option<Result<i64, EvalError>>>,
+}
+
+/// A name's value. A name may be several candidates joined by `\u{2}`, most specific first (asar's
+/// namespaces): the first that is defined wins.
+fn lookup(symbols: &HashMap<String, i64>, name: &str) -> Option<i64> {
+    if name.contains('\u{2}') {
+        name.split('\u{2}').find_map(|n| symbols.get(n).copied())
+    } else {
+        symbols.get(name).copied()
+    }
+}
+
+/// Functions of numbers alone.
+fn pure_function(name: &str, a: &[i64]) -> Option<Result<i64, EvalError>> {
+    let float = |f: fn(f64) -> f64| Some(Ok(f(a[0] as f64) as i64));
+    match (name, a.len()) {
+        ("min", 2) => Some(Ok(a[0].min(a[1]))),
+        ("max", 2) => Some(Ok(a[0].max(a[1]))),
+        ("clamp", 3) => Some(Ok(a[0].clamp(a[1].min(a[2]), a[1].max(a[2])))),
+        ("abs", 1) => Some(Ok(a[0].abs())),
+        ("not", 1) => Some(Ok(i64::from(a[0] == 0))),
+        ("select", 3) => Some(Ok(if a[0] != 0 { a[1] } else { a[2] })),
+        ("safediv", 3) => Some(Ok(if a[1] == 0 { a[2] } else { a[0] / a[1] })),
+        ("equal", 2) => Some(Ok(i64::from(a[0] == a[1]))),
+        ("notequal", 2) => Some(Ok(i64::from(a[0] != a[1]))),
+        ("less", 2) => Some(Ok(i64::from(a[0] < a[1]))),
+        ("lessequal", 2) => Some(Ok(i64::from(a[0] <= a[1]))),
+        ("greater", 2) => Some(Ok(i64::from(a[0] > a[1]))),
+        ("greaterequal", 2) => Some(Ok(i64::from(a[0] >= a[1]))),
+        ("and", 2) => Some(Ok(i64::from(a[0] != 0 && a[1] != 0))),
+        ("or", 2) => Some(Ok(i64::from(a[0] != 0 || a[1] != 0))),
+        ("nand", 2) => Some(Ok(i64::from(!(a[0] != 0 && a[1] != 0)))),
+        ("nor", 2) => Some(Ok(i64::from(!(a[0] != 0 || a[1] != 0)))),
+        ("xor", 2) => Some(Ok(i64::from((a[0] != 0) != (a[1] != 0)))),
+        ("sqrt", 1) => float(f64::sqrt),
+        ("floor", 1) => float(f64::floor),
+        ("ceil", 1) => float(f64::ceil),
+        ("round", 1) => float(f64::round),
+        ("round", 2) => {
+            let scale = 10f64.powi(a[1] as i32);
+            Some(Ok(((a[0] as f64 * scale).round() / scale) as i64))
+        }
+        _ => None,
+    }
 }
 
 impl Expr {
@@ -81,6 +132,7 @@ impl Expr {
             Expr::Num { .. } | Expr::Name(_) => false,
             Expr::Unary(_, e) => e.uses_pc(),
             Expr::Binary(_, a, b) => a.uses_pc() || b.uses_pc(),
+            Expr::Func(_, args) => args.iter().any(Expr::uses_pc),
         }
     }
 
@@ -91,6 +143,7 @@ impl Expr {
             Expr::Num { .. } | Expr::Pc => false,
             Expr::Unary(_, e) => e.any_name(f),
             Expr::Binary(_, a, b) => a.any_name(f) || b.any_name(f),
+            Expr::Func(_, args) => args.iter().any(|a| a.any_name(f)),
         }
     }
 
@@ -99,14 +152,27 @@ impl Expr {
         match self {
             Expr::Num { value, .. } => Ok(*value),
             Expr::Pc => Ok(env.pc),
-            Expr::Name(name) => match env.symbols.get(name) {
-                Some(&value) => Ok(value),
+            Expr::Name(name) => match lookup(env.symbols, name) {
+                Some(value) => Ok(value),
                 None if env.lenient => {
                     *unresolved = true;
                     Ok(0)
                 }
                 None => Err(EvalError::Undefined(name.clone())),
             },
+            Expr::Func(name, args) => {
+                let values = args
+                    .iter()
+                    .map(|a| a.eval(env, unresolved))
+                    .collect::<Result<Vec<_>, _>>()?;
+                if let Some(result) = pure_function(name, &values) {
+                    return result;
+                }
+                match env.funcs.and_then(|f| f(name, &values)) {
+                    Some(result) => result,
+                    None => Err(EvalError::UnknownFunction(name.clone())),
+                }
+            }
             Expr::Unary(op, operand) => {
                 let v = operand.eval(env, unresolved)?;
                 match op {
@@ -215,6 +281,7 @@ mod tests {
                 symbols: &symbols,
                 pc: 0x8000,
                 lenient: false,
+                funcs: None,
             },
             &mut false,
         )
@@ -292,6 +359,7 @@ mod tests {
             symbols: &symbols,
             pc: 0,
             lenient: true,
+            funcs: None,
         };
         let mut unresolved = false;
         let sum = Expr::Binary(BinOp::Add, Box::new(Expr::Name("later".into())), num(2));

@@ -26,17 +26,22 @@ struct Expect {
     /// ROM file offset -> byte.
     bytes: BTreeMap<usize, u8>,
     errors: bool,
+    /// `` ;`+ ``: the test patches a ROM that already has content.
+    patch: bool,
 }
 
 fn header(text: &str) -> Expect {
     let mut bytes = BTreeMap::new();
-    let mut errors = false;
+    let (mut errors, mut patch) = (false, false);
     let mut pos = 0usize;
     for line in text.lines() {
         if let Some(rest) = line.strip_prefix(";`") {
             for word in rest.split_whitespace() {
                 if word.starts_with("errE") {
                     errors = true;
+                }
+                if word == "+" && rest.starts_with('+') {
+                    patch = true;
                 }
                 let Ok(n) = usize::from_str_radix(word, 16) else {
                     continue;
@@ -54,39 +59,24 @@ fn header(text: &str) -> Expect {
             break;
         }
     }
-    Expect { bytes, errors }
-}
-
-#[derive(Clone, Copy)]
-enum Map {
-    Lo,
-    Hi,
-}
-
-/// The ROM file offset of a SNES address, as asar maps it.
-fn offset(map: Map, address: u32) -> Option<usize> {
-    let (bank, low) = ((address >> 16) as usize, (address & 0xFFFF) as usize);
-    match map {
-        Map::Lo => (low >= 0x8000 || (0x40..0x70).contains(&bank) || bank >= 0x70)
-            .then_some(((bank & 0x7F) << 15) | (low & 0x7FFF)),
-        Map::Hi => Some(((bank & 0x3F) << 16) | low),
+    Expect {
+        bytes,
+        errors,
+        patch,
     }
 }
 
 /// `Ok` if the test passes, else why not.
-fn run(path: &Path) -> Result<(), String> {
+fn run(path: &Path, dummy: &[u8]) -> Result<(), String> {
     let text = std::fs::read(path).map_err(|e| e.to_string())?;
     let text = String::from_utf8_lossy(&text);
     let expect = header(&text);
-    let lower = text.to_ascii_lowercase();
-    let map = if lower.lines().any(|l| l.trim().starts_with("hirom")) {
-        Map::Hi
-    } else {
-        Map::Lo
-    };
     let mut sink = Diagnostics::new();
     let mut options = Options::default();
     options.asar = true;
+    if expect.patch {
+        options.rom = Some(dummy.to_vec());
+    }
     let assembly = assemble(
         path.to_str().unwrap(),
         &FsLoader::default(),
@@ -108,20 +98,25 @@ fn run(path: &Path) -> Result<(), String> {
             .unwrap_or_default();
         return Err(format!("error: {first}"));
     }
-    let mut rom: BTreeMap<usize, u8> = BTreeMap::new();
-    for segment in assembly.image.segments() {
-        for (i, byte) in segment.bytes.iter().enumerate() {
-            if let Some(at) = offset(map, segment.address + i as u32) {
-                rom.insert(at, *byte);
-            }
+    let rom = assembly.rom.unwrap_or_default();
+    // The ROM must be what the header says, as far as the header goes (asar's own rule).
+    let mut want = if expect.patch {
+        dummy.to_vec()
+    } else {
+        Vec::new()
+    };
+    for (at, byte) in &expect.bytes {
+        if want.len() <= *at {
+            want.resize(at + 1, 0);
         }
+        want[*at] = *byte;
     }
-    for (at, want) in &expect.bytes {
-        let got = rom.get(at).copied();
-        if got != Some(*want) {
-            return Err(format!(
-                "byte at {at:#x}: expected {want:02X}, got {got:02X?}"
-            ));
+    for (i, w) in want.iter().enumerate() {
+        let got = rom.get(i).copied().unwrap_or(0);
+        // The checksum bytes of the header are asar's to fix up.
+        let checksum = (0x7FDC..=0x7FDF).contains(&i) && (*w == 0 || dummy.get(i) == Some(w));
+        if got != *w && !checksum {
+            return Err(format!("byte at {i:#x}: expected {w:02X}, got {got:02X}"));
         }
     }
     Ok(())
@@ -151,10 +146,11 @@ fn asar_test_suite() {
         .collect();
     names.sort();
     let verbose = std::env::var_os("ASAR_VERBOSE").is_some();
+    let dummy = std::fs::read(dir.join("../dummy_rom.sfc")).unwrap_or_default();
     let (mut passed, mut regressions, mut fresh) = (BTreeSet::new(), Vec::new(), Vec::new());
     for path in &names {
         let name = path.file_name().unwrap().to_string_lossy().to_string();
-        match run(path) {
+        match run(path, &dummy) {
             Ok(()) => {
                 if !required.contains(&name) {
                     fresh.push(name.clone());
