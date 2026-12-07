@@ -141,6 +141,29 @@ that the `entry` includes is assembled from the entry, so its symbols resolve an
 (a symbol's definition; an instruction's forms with opcodes and sizes; what a directive does) and completion.
 Names are resolved within the open file (not across files).
 
+## Separate compilation
+
+Large programs can be built a file at a time and joined later:
+
+```sh
+as65c816 build main.s --object     # main.o
+as65c816 build lib.s  --object     # lib.o
+as65c816 link main.o lib.o --config layout.toml -o game.bin
+```
+
+Names are shared with `.export name` / `.import name` (also `.global`, and `.exportzp` /
+`.importzp` for direct-page names). An import is sized by how it was declared: `.import name` is
+an absolute address, `.importzp` is direct page, `.import name: far` is a 24-bit address. Write
+`.export name: far` to say the same of an export. Each `.segment` becomes a section counted from
+0 (`ZEROPAGE` is direct page); the linker places them with the same layout file that `build
+--config` uses, joins sections of the same name in the order the objects are given, and works out
+branches, `<label`/`>label` and sums such as `end - start`. Anything that does not fit (a branch
+too far, a value too wide for its field) is an error that names the source line. A linked image
+is the same bytes as the whole program assembled at once. Not available in an object: `.org`
+(the layout decides), and block-move banks that are addresses. With `fill = true` areas in the
+layout, `link` writes a full ROM like ld65 does. `jsr` to a `far` import is refused (E0014), as
+`jsr` to a far label is.
+
 ## Output
 
 `--format bin` (default; gaps filled with `--fill`), `snes` (LoROM or HiROM, header and checksum

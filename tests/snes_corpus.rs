@@ -131,19 +131,7 @@ fn the_cpu_test_rom_matches_ca65_and_ld65() {
     assert!(assembly.succeeded(), "{messages:?}");
 
     // The file is the areas that are padded out, one after another.
-    let layout = lorom();
-    let mut mine = Vec::new();
-    for area in layout.areas.iter().filter(|a| a.fill) {
-        let mut bank = vec![0u8; area.size as usize];
-        for segment in assembly.image.segments() {
-            let (start, end) = (u64::from(area.start), u64::from(area.start + area.size));
-            if segment.address as u64 >= start && segment.end() <= end {
-                let at = (u64::from(segment.address) - start) as usize;
-                bank[at..at + segment.bytes.len()].copy_from_slice(&segment.bytes);
-            }
-        }
-        mine.extend(bank);
-    }
+    let mine = lorom().flatten(&assembly.image, 0).expect("filled areas");
     // For looking at a difference: `SNES_DUMP=/some/dir cargo test --test snes_corpus`.
     if let Some(out) = std::env::var_os("SNES_DUMP") {
         std::fs::write(Path::new(&out).join("mine.sfc"), &mine).unwrap();

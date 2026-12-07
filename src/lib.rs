@@ -27,10 +27,12 @@ pub mod format;
 pub mod ihex;
 pub mod layout;
 pub mod lexer;
+pub mod link;
 pub mod listing;
 pub mod lower;
 #[cfg(feature = "lsp")]
 pub mod lsp;
+pub mod object;
 pub mod opcodes_ext;
 pub mod output;
 pub mod parser;

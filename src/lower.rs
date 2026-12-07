@@ -16,6 +16,8 @@ use crate::source::SourceLoader;
 use crate::syntax::{SyntaxKind, SyntaxNode, SyntaxToken};
 use m65c816_isa::level::CpuLevel;
 use m65c816_isa::names;
+
+use crate::object::AddrSize;
 use m65c816_isa::opcodes::{Mnemonic, Mode};
 
 /// Text that has been parsed, so that reading it again (the next round, or the same macro text
@@ -149,8 +151,23 @@ pub(crate) enum WidthChange {
     I16,
 }
 
+/// What a `.export`, `.import` or `.global` says about its names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LinkKind {
+    Export,
+    Import,
+    /// An export if this file defines it, else an import.
+    Global,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Item {
+    /// `.export a, b: far`, `.importzp c`, ...: each name with its address size. Only an
+    /// object file makes use of them.
+    Link {
+        kind: LinkKind,
+        names: Vec<(String, AddrSize)>,
+    },
     Label(String),
     Assign(String, Expr),
     Org(Expr),
@@ -1382,6 +1399,73 @@ impl Lowerer<'_> {
 
     // --- directives ---
 
+    /// `.export a, b: far`: names, each with an optional `: zp`, `: abs` or `: far`.
+    fn link_directive(&mut self, node: &SyntaxNode, name: &str, loc: Loc) -> Option<Item> {
+        let (kind, default) = match name {
+            ".export" => (LinkKind::Export, AddrSize::Absolute),
+            ".exportzp" => (LinkKind::Export, AddrSize::Zero),
+            ".import" => (LinkKind::Import, AddrSize::Absolute),
+            ".importzp" => (LinkKind::Import, AddrSize::Zero),
+            ".global" => (LinkKind::Global, AddrSize::Absolute),
+            _ => (LinkKind::Global, AddrSize::Zero),
+        };
+        let mut names: Vec<(String, AddrSize)> = Vec::new();
+        let mut state = 0; // 0 expect a name, 1 after a name, 2 expect a size, 3 after a size
+        let tokens = node
+            .children_with_tokens()
+            .filter_map(NodeOrToken::into_token)
+            .filter(|t| t.kind() != SyntaxKind::Whitespace)
+            .skip(1); // the directive itself
+        for token in tokens {
+            match (state, token.kind()) {
+                (0, SyntaxKind::Ident) => {
+                    names.push((token.text().to_string(), default));
+                    state = 1;
+                }
+                (1, SyntaxKind::Colon) => state = 2,
+                (2, SyntaxKind::Ident) => {
+                    let size = match token.text().to_ascii_lowercase().as_str() {
+                        "zp" | "zeropage" | "direct" => AddrSize::Zero,
+                        "abs" | "absolute" | "near" => AddrSize::Absolute,
+                        "far" | "long" => AddrSize::Far,
+                        other => {
+                            self.error(
+                                "E0003",
+                                format!("`{other}` is not an address size (use zp, abs or far)"),
+                                Some(loc),
+                            );
+                            return None;
+                        }
+                    };
+                    if let Some(last) = names.last_mut() {
+                        last.1 = size;
+                    }
+                    state = 3;
+                }
+                (1 | 3, SyntaxKind::Comma) => state = 0,
+                _ => {
+                    self.error(
+                        "E0003",
+                        format!(
+                            "`{name}` takes names, each with an optional `: zp`, `: abs` or `: far`"
+                        ),
+                        Some(loc),
+                    );
+                    return None;
+                }
+            }
+        }
+        if names.is_empty() || state == 0 || state == 2 {
+            self.error(
+                "E0003",
+                format!("`{name}` takes names, each with an optional `: zp`, `: abs` or `: far`"),
+                Some(loc),
+            );
+            return None;
+        }
+        Some(Item::Link { kind, names })
+    }
+
     fn directive(&mut self, node: &SyntaxNode, loc: Loc, current: &str) -> Option<Item> {
         let name = first_significant(node)?;
         let name = name.text().to_ascii_lowercase();
@@ -1396,7 +1480,7 @@ impl Lowerer<'_> {
             name.as_str(),
             ".export" | ".exportzp" | ".import" | ".importzp" | ".global" | ".globalzp"
         ) {
-            return None;
+            return self.link_directive(node, &name, loc);
         }
         // How many arguments each directive takes.
         let (min, max) = match name.as_str() {

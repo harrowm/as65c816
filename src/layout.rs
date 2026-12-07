@@ -6,6 +6,8 @@
 
 use std::collections::HashMap;
 
+use crate::output::Image;
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Area {
     pub name: String,
@@ -37,12 +39,15 @@ impl Layout {
     /// Where a segment of `size` bytes goes, given the end of the one before it.
     fn place(&self, segment: &str, cursor: i64) -> i64 {
         let rule = self.placements.get(segment).copied().unwrap_or_default();
-        let mut at = rule.start.map_or(cursor, i64::from);
-        if let Some(align) = rule.align.filter(|a| *a > 1) {
-            let align = i64::from(align);
-            at = (at + align - 1) / align * align;
+        match (rule.start, rule.align.filter(|a| *a > 1)) {
+            // A fixed address is exact; `check` says if it is not a multiple of the alignment.
+            (Some(start), _) => i64::from(start),
+            (None, Some(align)) => {
+                let align = i64::from(align);
+                (cursor + align - 1) / align * align
+            }
+            (None, None) => cursor,
         }
-        at
     }
 
     /// The base address of every segment, given the size of each so far.
@@ -70,6 +75,36 @@ impl Layout {
         bases
     }
 
+    /// A ROM image the way ld65 writes one: the areas marked `fill`, one after another, each its
+    /// full size (gaps are `fill`). `None` if no area is marked.
+    pub fn flatten(&self, image: &Image, fill: u8) -> Option<Vec<u8>> {
+        if !self.areas.iter().any(|a| a.fill) {
+            return None;
+        }
+        let mut out = Vec::new();
+        for area in self.areas.iter().filter(|a| a.fill) {
+            let (start, end) = (
+                u64::from(area.start),
+                u64::from(area.start) + u64::from(area.size),
+            );
+            let mut bank = vec![fill; area.size as usize];
+            for segment in image.segments() {
+                let (from, to) = (
+                    u64::from(segment.address).max(start),
+                    segment.end().min(end),
+                );
+                if from < to {
+                    let source = (from - u64::from(segment.address)) as usize;
+                    let target = (from - start) as usize;
+                    let n = (to - from) as usize;
+                    bank[target..target + n].copy_from_slice(&segment.bytes[source..source + n]);
+                }
+            }
+            out.extend(bank);
+        }
+        Some(out)
+    }
+
     /// Problems with the layout itself, and areas that the given sizes overflow.
     pub fn check(&self, sizes: &HashMap<String, i64>) -> Vec<String> {
         let mut problems = Vec::new();
@@ -83,6 +118,17 @@ impl Layout {
         for (i, segment) in self.segments.iter().enumerate() {
             if self.segments[..i].iter().any(|(s, _)| s == &segment.0) {
                 problems.push(format!("segment `{}` is placed twice", segment.0));
+            }
+        }
+        for (segment, rule) in &self.placements {
+            if let (Some(start), Some(align)) = (rule.start, rule.align)
+                && align > 1
+                && start % align != 0
+                && self.segments.iter().any(|(s, _)| s == segment)
+            {
+                problems.push(format!(
+                    "segment `{segment}` is fixed at ${start:X}, which is not a multiple of its alignment {align}"
+                ));
             }
         }
         let bases = self.bases(sizes);
@@ -194,8 +240,43 @@ mod tests {
             l.bases(&sizes(&[("CODE", 0x20), ("DATA", 1)]))["DATA"],
             0x8020
         );
+        // A fixed start is exact; with an alignment it must already be a multiple.
+        let mut l = layout();
+        l.placements.insert(
+            "DATA".into(),
+            Placement {
+                start: Some(0x8041),
+                align: Some(0x10),
+            },
+        );
+        assert_eq!(l.bases(&sizes(&[("CODE", 1), ("DATA", 1)]))["DATA"], 0x8041);
+        let p = l.check(&sizes(&[("CODE", 1), ("DATA", 1)]));
+        assert!(
+            p.iter()
+                .any(|m| m.contains("not a multiple of its alignment 16")),
+            "{p:?}"
+        );
         // A segment with nothing in it, and no rule, takes no room.
         assert_eq!(layout().bases(&sizes(&[("CODE", 0x21)]))["DATA"], 0x8021);
+    }
+
+    #[test]
+    fn flatten_writes_the_filled_areas_one_after_another() {
+        let mut l = layout();
+        let mut image = Image::new();
+        image.place(0x8000, &[1, 2, 3]).unwrap();
+        image.place(0x80FE, &[9, 9, 9, 9]).unwrap(); // runs past the end of ROM: cut off
+        image.place(0x0200, &[7]).unwrap(); // in an area that is not filled
+        assert_eq!(l.flatten(&image, 0xFF), None);
+        l.areas[0].fill = true;
+        let bytes = l.flatten(&image, 0xFF).unwrap();
+        assert_eq!(bytes.len(), 0x100);
+        assert_eq!(bytes[..4], [1, 2, 3, 0xFF]);
+        assert_eq!(bytes[0xFE..], [9, 9]);
+        // A second filled area follows the first, whatever its address.
+        l.areas[1].fill = true;
+        let bytes = l.flatten(&image, 0).unwrap();
+        assert_eq!((bytes.len(), bytes[0x100]), (0x110, 7));
     }
 
     #[test]

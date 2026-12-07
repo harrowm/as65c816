@@ -14,18 +14,28 @@ use m65c816_isa::opcodes::{Mnemonic, Mode, opcode_for};
 
 use crate::diag::{Diagnostic, DiagnosticSink, Diagnostics, Severity};
 use crate::encode::encode;
-use crate::expr::{Env, EvalError, Expr};
+use crate::expr::{BinOp, Env, EvalError, Expr};
 use crate::layout::Layout;
 use crate::lower::{
-    DataItem, Index, IndirectKind, Instr, Item, Loc, Operand, ParseCache, SourceFile, Stmt,
-    WidthChange, lower,
+    DataItem, Index, IndirectKind, Instr, Item, LinkKind, Loc, Operand, ParseCache, SourceFile,
+    Stmt, WidthChange, lower,
 };
+use crate::object::{AddrSize, Ex, Export, Import, Object, Reloc, RelocKind, Section};
 use crate::opcodes_ext::Force;
 use crate::output::Image;
 use crate::source::SourceLoader;
 
 /// The passes after which we give up on a layout that will not settle.
 const MAX_PASSES: usize = 32;
+
+/// The settings a pass needs besides the program.
+#[derive(Clone, Copy)]
+struct Config {
+    cpu: CpuLevel,
+    width_hints: bool,
+    bank_relative: bool,
+    object: bool,
+}
 
 /// What to assemble for.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -46,6 +56,10 @@ pub struct Options {
     /// 16-bit even if the label is above $FFFF, instead of becoming `jsl` and a long address.
     /// `f:label`, `lda.l`, `jsl` and `jml` still take all 24 bits. Default off.
     pub bank_relative_labels: bool,
+    /// Make a relocatable object ([`Assembly::object`]) instead of an image: each segment is a
+    /// section from address 0, and anything that depends on an address not yet known is left for
+    /// the linker. Cannot be combined with a layout. Default off.
+    pub object: bool,
 }
 
 impl Default for Options {
@@ -56,6 +70,7 @@ impl Default for Options {
             layout: None,
             width_hints: true,
             bank_relative_labels: false,
+            object: false,
         }
     }
 }
@@ -82,6 +97,8 @@ pub struct Assembly {
     pub files: Vec<SourceFile>,
     /// How many errors were reported. If not 0, `image` is incomplete.
     pub errors: usize,
+    /// With [`Options::object`]: what the linker needs (and `image` is empty).
+    pub object: Option<Object>,
 }
 
 impl Assembly {
@@ -153,11 +170,26 @@ fn assemble_once(
         listing: Vec::new(),
         files: lowered.files,
         errors: lowered.errors,
+        object: None,
     };
     if lowered.errors > 0 {
         return (result, None); // do not pile layout errors on top of syntax errors
     }
 
+    if options.object && options.layout.is_some() {
+        sink.report(Diagnostic::error(
+            "E0003",
+            "an object file is made without a memory layout: give the layout to the linker",
+        ));
+        result.errors += 1;
+        return (result, None);
+    }
+    let config = Config {
+        cpu: options.cpu,
+        width_hints: options.width_hints,
+        bank_relative: options.bank_relative_labels,
+        object: options.object,
+    };
     let stmts = lowered.stmts;
     let mut floors = vec![0u8; stmts.len()];
     let mut symbols: HashMap<String, i64> = HashMap::new();
@@ -166,18 +198,7 @@ fn assemble_once(
     let mut settled = false;
     for _ in 0..MAX_PASSES {
         let bases = options.layout.as_ref().map(|l| l.bases(&sizes));
-        let pass = Pass::run(
-            &stmts,
-            &symbols,
-            &mut floors,
-            (
-                options.cpu,
-                options.width_hints,
-                options.bank_relative_labels,
-            ),
-            false,
-            bases,
-        );
+        let pass = Pass::run(&stmts, &symbols, &mut floors, config, false, bases);
         settled = pass.symbols == symbols && !pass.grew && pass.sizes == sizes;
         symbols = pass.symbols;
         sizes = pass.sizes;
@@ -195,18 +216,7 @@ fn assemble_once(
     }
 
     let bases = options.layout.as_ref().map(|l| l.bases(&sizes));
-    let last = Pass::run(
-        &stmts,
-        &symbols,
-        &mut floors,
-        (
-            options.cpu,
-            options.width_hints,
-            options.bank_relative_labels,
-        ),
-        true,
-        bases,
-    );
+    let last = Pass::run(&stmts, &symbols, &mut floors, config, true, bases);
     for problem in layout.check(&last.sizes) {
         sink.report(Diagnostic::error("E0022", problem));
         result.errors += 1;
@@ -225,6 +235,15 @@ fn assemble_once(
         result.errors += 1;
     }
     result.image = last.image;
+    if let Some(mut object) = last.object_out {
+        object.name = entry.to_string();
+        for (section, index, loc) in last.reloc_sites {
+            let file = &result.files[loc.file.0 as usize];
+            let (line, _) = file.line_col(loc.range.start().into());
+            object.sections[section].relocs[index].at = format!("{}:{line}", file.name);
+        }
+        result.object = Some(object);
+    }
     result.symbols = last.symbols.into_iter().collect();
     result.labels = last.labels;
     result.listing = last.listing;
@@ -286,6 +305,21 @@ struct Pass<'a> {
     probes: HashMap<usize, i64>,
     /// Branches and jumps to a label, with the widths known where they were made.
     transfers: Vec<Transfer>,
+    /// Making an object: the sections (in order of first use), the one in use, and what is known
+    /// about names before the code is laid out.
+    object: bool,
+    secs: Vec<Section>,
+    cur: usize,
+    /// Which section each label is in.
+    sec_of_label: HashMap<String, usize>,
+    imports: HashMap<String, AddrSize>,
+    /// `.export`ed names (and `.global`s this file defines) and the size they were written with.
+    export_requests: Vec<(String, AddrSize, Loc)>,
+    /// Constants that depend on an address: what they are made of.
+    symex: HashMap<String, Ex>,
+    object_out: Option<Object>,
+    /// Where each relocation came from: (section, index in it, statement).
+    reloc_sites: Vec<(usize, usize, Loc)>,
 }
 
 struct Transfer {
@@ -351,10 +385,16 @@ impl<'a> Pass<'a> {
         stmts: &[Stmt],
         symbols_in: &HashMap<String, i64>,
         floors: &'a mut Vec<u8>,
-        (cpu, width_hints, bank_relative): (CpuLevel, bool, bool),
+        config: Config,
         last: bool,
         bases: Option<HashMap<String, i64>>,
     ) -> Pass<'a> {
+        let Config {
+            cpu,
+            width_hints,
+            bank_relative,
+            object,
+        } = config;
         let mut pass = Pass {
             cpu,
             width_hints,
@@ -384,7 +424,19 @@ impl<'a> Pass<'a> {
             absolute: None,
             probes: HashMap::new(),
             transfers: Vec::new(),
+            object,
+            secs: Vec::new(),
+            cur: 0,
+            sec_of_label: HashMap::new(),
+            imports: HashMap::new(),
+            export_requests: Vec::new(),
+            symex: HashMap::new(),
+            object_out: None,
+            reloc_sites: Vec::new(),
         };
+        if object {
+            pass.prescan(stmts);
+        }
         for (index, stmt) in stmts.iter().enumerate() {
             pass.statement(index, stmt);
         }
@@ -392,8 +444,177 @@ impl<'a> Pass<'a> {
         pass.leave_absolute();
         if last {
             pass.check_widths();
+            if object {
+                pass.finish_object();
+            }
         }
         pass
+    }
+
+    // --- making an object ---
+
+    /// Before the first statement: which section every label is in, and what is imported and
+    /// exported, so that code can refer to them ahead of their definition.
+    fn prescan(&mut self, stmts: &[Stmt]) {
+        let mut names = vec!["CODE".to_string()];
+        let mut current = 0;
+        let mut defined: HashSet<&str> = HashSet::new();
+        for stmt in stmts {
+            match &stmt.item {
+                Item::Segment(name) => {
+                    current = names.iter().position(|n| n == name).unwrap_or_else(|| {
+                        names.push(name.clone());
+                        names.len() - 1
+                    });
+                }
+                Item::Label(name) => {
+                    self.sec_of_label.insert(name.clone(), current);
+                    defined.insert(name);
+                }
+                Item::Assign(name, _) => {
+                    defined.insert(name);
+                }
+                _ => {}
+            }
+        }
+        for stmt in stmts {
+            let Item::Link { kind, names } = &stmt.item else {
+                continue;
+            };
+            for (name, size) in names {
+                let export = match kind {
+                    LinkKind::Export => true,
+                    LinkKind::Import => false,
+                    LinkKind::Global => defined.contains(name.as_str()),
+                };
+                if export {
+                    self.export_requests.push((name.clone(), *size, stmt.loc));
+                } else {
+                    self.imports.insert(name.clone(), *size);
+                    // Its value is not known, but it is not undefined.
+                    self.symbols.entry(name.clone()).or_insert(0);
+                }
+            }
+        }
+        self.secs = names
+            .into_iter()
+            .map(|name| Section {
+                name,
+                align: 1,
+                bytes: Vec::new(),
+                relocs: Vec::new(),
+            })
+            .collect();
+    }
+
+    /// Does this expression depend on an address the linker decides?
+    fn mentions_address(&self, expr: &Expr) -> bool {
+        expr.uses_pc()
+            || expr.any_name(&|n| {
+                self.sec_of_label.contains_key(n)
+                    || self.imports.contains_key(n)
+                    || self.symex.contains_key(n)
+            })
+    }
+
+    /// The address size an expression was written for, if it depends on an address: the
+    /// widest of the names in it (a label is `abs`, or direct page in `ZEROPAGE`).
+    fn address_class(&self, expr: &Expr) -> Option<u8> {
+        if !self.object || !self.mentions_address(expr) {
+            return None;
+        }
+        let class = std::cell::Cell::new(0u8);
+        expr.any_name(&|n: &str| {
+            let c = if let Some(size) = self.imports.get(n) {
+                *size as u8
+            } else if let Some(&s) = self.sec_of_label.get(n) {
+                u8::from(self.secs[s].name != "ZEROPAGE")
+            } else {
+                u8::from(self.symex.contains_key(n))
+            };
+            class.set(class.get().max(c));
+            false
+        });
+        let class = class.get();
+        Some(if expr.uses_pc() { class.max(1) } else { class })
+    }
+
+    /// An expression as the linker will see it.
+    fn to_ex(&self, expr: &Expr) -> Ex {
+        match expr {
+            Expr::Num { value, .. } => Ex::Num(*value),
+            Expr::Pc => Ex::Section(self.cur as u32, self.pc),
+            Expr::Name(name) => {
+                if let Some(ex) = self.symex.get(name) {
+                    ex.clone()
+                } else if let Some(&section) = self.sec_of_label.get(name) {
+                    Ex::Section(section as u32, self.symbols.get(name).copied().unwrap_or(0))
+                } else if self.imports.contains_key(name) {
+                    Ex::Sym(name.clone())
+                } else {
+                    Ex::Num(self.symbols.get(name).copied().unwrap_or(0))
+                }
+            }
+            Expr::Unary(op, e) => Ex::Unary(*op, Box::new(self.to_ex(e))),
+            Expr::Binary(op, a, b) => {
+                Ex::Binary(*op, Box::new(self.to_ex(a)), Box::new(self.to_ex(b)))
+            }
+        }
+    }
+
+    /// Leave a relocation for `value` at `offset` bytes from the current address.
+    fn relocate(&mut self, offset: i64, size: u8, kind: RelocKind, value: Ex, loc: Loc) {
+        if !self.last {
+            return;
+        }
+        let at = u32::try_from(self.pc + offset).unwrap_or(u32::MAX);
+        let relocs = &mut self.secs[self.cur].relocs;
+        self.reloc_sites.push((self.cur, relocs.len(), loc));
+        relocs.push(Reloc {
+            offset: at,
+            size,
+            kind,
+            value,
+            at: String::new(),
+        });
+    }
+
+    /// The object, once the last pass has seen everything.
+    fn finish_object(&mut self) {
+        let mut exports = Vec::new();
+        for (name, size, loc) in std::mem::take(&mut self.export_requests) {
+            let value = if let Some(ex) = self.symex.get(&name) {
+                ex.clone()
+            } else if let Some(&section) = self.sec_of_label.get(&name) {
+                let offset = self.symbols.get(&name).copied().unwrap_or(0);
+                Ex::Section(section as u32, offset)
+            } else if self.defined.contains(&name) {
+                Ex::Num(self.symbols.get(&name).copied().unwrap_or(0))
+            } else {
+                self.error(
+                    "E0011",
+                    format!("`{name}` is exported but not defined in this file"),
+                    loc,
+                );
+                continue;
+            };
+            exports.push(Export { name, value, size });
+        }
+        let mut imports: Vec<Import> = self
+            .imports
+            .iter()
+            .map(|(name, size)| Import {
+                name: name.clone(),
+                size: *size,
+            })
+            .collect();
+        imports.sort_by(|a, b| a.name.cmp(&b.name));
+        self.object_out = Some(Object {
+            name: String::new(),
+            sections: std::mem::take(&mut self.secs),
+            exports,
+            imports,
+        });
     }
 
     /// Remember how much of the current segment is used, before leaving it.
@@ -412,6 +633,14 @@ impl<'a> Pass<'a> {
     }
 
     fn enter_segment(&mut self, name: &str, loc: Loc) {
+        if self.object {
+            // A section carries on from where it left off, counting from its own 0.
+            if let Some(index) = self.secs.iter().position(|s| s.name == name) {
+                self.cur = index;
+                self.pc = self.secs[index].bytes.len() as i64;
+            }
+            return;
+        }
         if !self.has_layout {
             // No layout: the segment's addresses come from its own `.org`s.
             self.leave_segment();
@@ -497,6 +726,13 @@ impl<'a> Pass<'a> {
     }
 
     fn define(&mut self, name: &str, value: i64, loc: Loc) {
+        if self.imports.contains_key(name) {
+            self.error(
+                "E0010",
+                format!("`{name}` is imported, and so cannot be defined here"),
+                loc,
+            );
+        }
         if !self.defined.insert(name.to_string()) {
             self.error("E0010", format!("`{name}` is already defined"), loc);
         }
@@ -505,7 +741,9 @@ impl<'a> Pass<'a> {
 
     /// Place bytes at the current address and move on.
     fn emit(&mut self, bytes: &[u8], loc: Loc) {
-        if self.last {
+        if self.object {
+            self.secs[self.cur].bytes.extend_from_slice(bytes);
+        } else if self.last {
             // An address past u32 cannot be placed: `place` refuses it as out of range.
             let address = u32::try_from(self.pc).unwrap_or(u32::MAX);
             if let Err(e) = self.image.place(address, bytes) {
@@ -529,7 +767,7 @@ impl<'a> Pass<'a> {
             Item::Label(name) => {
                 self.define(name, self.pc, loc);
                 self.labels.insert(name.clone());
-                if self.segment.is_some() {
+                if self.segment.is_some() || self.object {
                     self.relocatable.insert(name.clone());
                 }
                 if self.last {
@@ -553,13 +791,24 @@ impl<'a> Pass<'a> {
             Item::Assign(name, expr) => {
                 if let Some((value, _)) = self.eval(expr, loc) {
                     self.define(name, value, loc);
+                    // A constant made from an address stays an expression for the linker.
+                    if self.object && self.mentions_address(expr) {
+                        let ex = self.to_ex(expr);
+                        self.symex.insert(name.clone(), ex);
+                    }
                 }
             }
             Item::Segment(name) => self.enter_segment(name, loc),
+            Item::Link { .. } => {} // read ahead of time, for an object (see `prescan`)
             Item::Cpu(level) => self.cpu = *level,
             Item::Probe(id) => {
                 self.probes.insert(*id, self.pc);
             }
+            Item::Org(_) if self.object => self.error(
+                "E0021",
+                "`.org` cannot be used in an object file: the linker's layout says where a section goes",
+                loc,
+            ),
             Item::Org(_) if self.segment.is_some() => self.error(
                 "E0021",
                 "`.org` cannot be used inside a segment: the layout says where it goes",
@@ -611,6 +860,13 @@ impl<'a> Pass<'a> {
                     let Some((value, unresolved)) = self.eval(expr, loc) else {
                         continue;
                     };
+                    if self.object && self.mentions_address(expr) {
+                        // An address: the linker fills it in.
+                        let ex = self.to_ex(expr);
+                        self.relocate(bytes.len() as i64, width, RelocKind::Value, ex, loc);
+                        bytes.extend(std::iter::repeat_n(0u8, usize::from(width)));
+                        continue;
+                    }
                     if !unresolved && !(min..=max).contains(&value) {
                         self.error(
                             "E0012",
@@ -640,6 +896,16 @@ impl<'a> Pass<'a> {
                 loc,
             );
             return;
+        }
+        if self.object {
+            // The linker must put the section at a multiple of this.
+            let section = &mut self.secs[self.cur];
+            let wanted = u32::try_from(boundary).unwrap_or(1);
+            let (mut a, mut b) = (section.align, wanted);
+            while b != 0 {
+                (a, b) = (b, a % b);
+            }
+            section.align = section.align / a * wanted;
         }
         let pad = (-self.pc).rem_euclid(boundary);
         let count = Expr::Num {
@@ -683,6 +949,7 @@ impl<'a> Pass<'a> {
         Hints {
             digits: expr.literal_digits().filter(|_| self.width_hints),
             bank_relative: self.bank_relative && expr.any_name(&|n| self.relocatable.contains(n)),
+            fixed_class: self.address_class(expr),
         }
     }
 
@@ -723,10 +990,22 @@ impl<'a> Pass<'a> {
             );
             return;
         }
+        if self.object
+            && let Operand::BlockMove(a, b) = &instr.operand
+            && (self.mentions_address(a) || self.mentions_address(b))
+        {
+            self.error(
+                "E0003",
+                "the banks of a block move must be constants in an object file",
+                loc,
+            );
+            return;
+        }
+        let reloc = self.reloc_expr(instr, chosen.mode);
         let encoded = match encode(
             chosen.mnemonic,
             chosen.mode,
-            chosen.operand,
+            if reloc.is_some() { 0 } else { chosen.operand },
             self.m8,
             self.x8,
         ) {
@@ -754,7 +1033,57 @@ impl<'a> Pass<'a> {
             }
         }
         self.note_transfer(instr, chosen.mnemonic, loc);
+        if let Some(expr) = reloc {
+            // The operand is an address the linker decides: leave a hole, and say what goes in it.
+            let size = (encoded.len() - 1) as u8;
+            let mut ex = self.to_ex(&expr);
+            let kind = match chosen.mode {
+                Mode::Relative | Mode::RelativeLong => {
+                    let next = Ex::Section(self.cur as u32, self.pc + encoded.len() as i64);
+                    ex = Ex::Binary(BinOp::Sub, Box::new(ex), Box::new(next));
+                    RelocKind::Branch
+                }
+                Mode::ImmediateM | Mode::ImmediateX | Mode::Immediate8 | Mode::Immediate16 => {
+                    RelocKind::Value
+                }
+                _ if size == 2 => RelocKind::Address,
+                _ => RelocKind::Value,
+            };
+            self.relocate(1, size, kind, ex, loc);
+        }
         self.emit(encoded.as_slice(), loc);
+    }
+
+    /// The operand of `instr` if it depends on an address the linker decides.
+    fn reloc_expr(&self, instr: &Instr, mode: Mode) -> Option<Expr> {
+        if !self.object {
+            return None;
+        }
+        let expr = match &instr.operand {
+            Operand::Immediate(e)
+            | Operand::Plain { expr: e, .. }
+            | Operand::Indirect { expr: e, .. }
+            | Operand::IndirectLong { expr: e, .. } => e,
+            _ => return None,
+        };
+        if !self.mentions_address(expr) {
+            return None;
+        }
+        // A branch inside the section is a distance this assembler knows.
+        if matches!(mode, Mode::Relative | Mode::RelativeLong) && !self.external(expr) {
+            return None;
+        }
+        Some(expr.clone())
+    }
+
+    /// Does `expr` name something outside the section being assembled (another section, another
+    /// file)?
+    fn external(&self, expr: &Expr) -> bool {
+        expr.any_name(&|n| {
+            self.imports.contains_key(n)
+                || self.symex.contains_key(n)
+                || self.sec_of_label.get(n).is_some_and(|s| *s != self.cur)
+        })
     }
 
     /// Remember a branch or jump to a label (for the width check), and notice code that ends.
@@ -837,6 +1166,17 @@ impl<'a> Pass<'a> {
                     }
                     if has(mn, Mode::Relative) || has(mn, Mode::RelativeLong) {
                         let (target, unresolved) = value_of(self, expr)?;
+                        if self.object && self.mentions_address(expr) && self.external(expr) {
+                            // The distance is the linker's to work out: 8 bits, unless the long
+                            // form is the only one (`brl`) or was asked for.
+                            let long = !has(mn, Mode::Relative) || floor > 0;
+                            let mode = if long {
+                                Mode::RelativeLong
+                            } else {
+                                Mode::Relative
+                            };
+                            return chosen(mode, 0, u8::from(long), true);
+                        }
                         return self.branch(mn, target, unresolved, floor);
                     }
                     if has(mn, Mode::Immediate16) {
@@ -974,6 +1314,9 @@ struct Hints {
     digits: Option<u8>,
     /// It is an address within the current bank: only the low 16 bits are the operand.
     bank_relative: bool,
+    /// In an object, an operand that depends on an address is as wide as that address was
+    /// declared (0 direct page, 1 absolute, 2 long), whatever its value turns out to be.
+    fixed_class: Option<u8>,
 }
 
 /// Pick the smallest form in `list` that holds `value` (never below `floor`), promoting
@@ -996,7 +1339,10 @@ fn sized(
             format!("${value:X} is outside the 24-bit address space"),
         );
     }
-    let need = if !known || value <= 0xFF {
+    let need = if let Some(class) = hints.fixed_class {
+        // A forced size wins; the linker checks that the value fits.
+        if force.is_some() { 0 } else { class }
+    } else if !known || value <= 0xFF {
         0
     } else if value <= 0xFFFF || (hints.bank_relative && force != Some(Force::Long)) {
         1
