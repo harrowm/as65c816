@@ -343,3 +343,57 @@ fn unwritable_symbol_and_listing_files_are_reported() {
         assert!(stderr_of(&assert).contains("cannot write"));
     }
 }
+
+#[test]
+fn a_config_file_places_segments() {
+    let dir = Scratch::new("config");
+    let source = dir.file(
+        "p.s",
+        ".segment CODE\nstart: lda msg\n rts\n.segment DATA\nmsg: .db 5,6\n",
+    );
+    let config = dir.file(
+        "layout.toml",
+        "[[area]]\nname='ROM'\nstart=0x8000\nsize=0x100\n[[segment]]\nname='CODE'\narea='ROM'\n[[segment]]\nname='DATA'\narea='ROM'\n",
+    );
+    as65c816()
+        .arg("build")
+        .arg(&source)
+        .arg("--config")
+        .arg(&config)
+        .assert()
+        .success();
+    assert_eq!(
+        std::fs::read(dir.0.join("p.bin")).unwrap(),
+        [0xAD, 0x04, 0x80, 0x60, 5, 6]
+    );
+    // Without it, the segments have no home.
+    let assert = as65c816()
+        .arg("build")
+        .arg(&source)
+        .args(["--error-format", "short"])
+        .assert()
+        .code(1);
+    assert!(stderr_of(&assert).contains("E0020"));
+}
+
+#[test]
+fn a_bad_or_missing_config_is_a_usage_error() {
+    let dir = Scratch::new("badconfig");
+    let source = dir.file("p.s", " nop\n");
+    let bad = dir.file("bad.toml", "[[area]]\nname='A'\n");
+    let assert = as65c816()
+        .arg("build")
+        .arg(&source)
+        .arg("--config")
+        .arg(&bad)
+        .assert()
+        .code(2);
+    assert!(stderr_of(&assert).contains("bad.toml"));
+    as65c816()
+        .arg("build")
+        .arg(&source)
+        .arg("--config")
+        .arg(dir.0.join("nope.toml"))
+        .assert()
+        .code(2);
+}

@@ -15,6 +15,7 @@ use m65c816_isa::opcodes::{Mnemonic, Mode, opcode_for};
 use crate::diag::{Diagnostic, DiagnosticSink, Severity};
 use crate::encode::encode;
 use crate::expr::{Env, EvalError, Expr};
+use crate::layout::Layout;
 use crate::lower::{
     DataItem, Index, IndirectKind, Instr, Item, Loc, Operand, SourceFile, Stmt, WidthChange, lower,
 };
@@ -33,6 +34,8 @@ pub struct Options {
     pub cpu: CpuLevel,
     /// Constants defined before the first line is read (`-D NAME=VALUE`).
     pub defines: Vec<(String, i64)>,
+    /// Where named segments (`.segment "CODE"`) go. Without one, `.segment` is an error.
+    pub layout: Option<Layout>,
 }
 
 impl Default for Options {
@@ -40,6 +43,7 @@ impl Default for Options {
         Options {
             cpu: CpuLevel::W65C816,
             defines: Vec::new(),
+            layout: None,
         }
     }
 }
@@ -97,11 +101,15 @@ pub fn assemble(
     let stmts = lowered.stmts;
     let mut floors = vec![0u8; stmts.len()];
     let mut symbols: HashMap<String, i64> = HashMap::new();
+    let layout = options.layout.clone().unwrap_or_default();
+    let mut sizes: HashMap<String, i64> = HashMap::new();
     let mut settled = false;
     for _ in 0..MAX_PASSES {
-        let pass = Pass::run(&stmts, &symbols, &mut floors, options.cpu, false);
-        settled = pass.symbols == symbols && !pass.grew;
+        let bases = layout.bases(&sizes);
+        let pass = Pass::run(&stmts, &symbols, &mut floors, options.cpu, false, bases);
+        settled = pass.symbols == symbols && !pass.grew && pass.sizes == sizes;
         symbols = pass.symbols;
+        sizes = pass.sizes;
         if settled {
             break;
         }
@@ -115,7 +123,12 @@ pub fn assemble(
         return result;
     }
 
-    let last = Pass::run(&stmts, &symbols, &mut floors, options.cpu, true);
+    let bases = layout.bases(&sizes);
+    let last = Pass::run(&stmts, &symbols, &mut floors, options.cpu, true, bases);
+    for problem in layout.check(&last.sizes) {
+        sink.report(Diagnostic::error("E0022", problem));
+        result.errors += 1;
+    }
     for diagnostic in last.diags {
         if diagnostic.severity == Severity::Error {
             result.errors += 1;
@@ -172,6 +185,11 @@ struct Pass<'a> {
     label_widths: HashMap<String, (Option<bool>, Option<bool>)>,
     labels: BTreeSet<String>,
     listing: Vec<ListEntry>,
+    /// Segment bases for this pass, from the sizes found by the last one.
+    bases: HashMap<String, i64>,
+    /// Bytes used so far in each segment.
+    sizes: HashMap<String, i64>,
+    segment: Option<String>,
     /// Branches and jumps to a label, with the widths known where they were made.
     transfers: Vec<Transfer>,
 }
@@ -241,6 +259,7 @@ impl<'a> Pass<'a> {
         floors: &'a mut Vec<u8>,
         cpu: CpuLevel,
         last: bool,
+        bases: HashMap<String, i64>,
     ) -> Pass<'a> {
         let mut pass = Pass {
             cpu,
@@ -260,15 +279,42 @@ impl<'a> Pass<'a> {
             label_widths: HashMap::new(),
             labels: BTreeSet::new(),
             listing: Vec::new(),
+            bases,
+            sizes: HashMap::new(),
+            segment: None,
             transfers: Vec::new(),
         };
         for (index, stmt) in stmts.iter().enumerate() {
             pass.statement(index, stmt);
         }
+        pass.leave_segment();
         if last {
             pass.check_widths();
         }
         pass
+    }
+
+    /// Remember how much of the current segment is used, before leaving it.
+    fn leave_segment(&mut self) {
+        if let Some(name) = self.segment.take() {
+            let base = self.bases[&name];
+            self.sizes.insert(name, self.pc - base);
+        }
+    }
+
+    fn enter_segment(&mut self, name: &str, loc: Loc) {
+        let Some(&base) = self.bases.get(name) else {
+            self.error(
+                "E0020",
+                format!("segment `{name}` is not in the memory layout (give one with --config)"),
+                loc,
+            );
+            return;
+        };
+        self.leave_segment();
+        // Come back to where this segment left off.
+        self.pc = base + self.sizes.get(name).copied().unwrap_or(0);
+        self.segment = Some(name.to_string());
     }
 
     fn widths(&self) -> (Option<bool>, Option<bool>) {
@@ -388,6 +434,12 @@ impl<'a> Pass<'a> {
                     self.define(name, value, loc);
                 }
             }
+            Item::Segment(name) => self.enter_segment(name, loc),
+            Item::Org(_) if self.segment.is_some() => self.error(
+                "E0021",
+                "`.org` cannot be used inside a segment: the layout says where it goes",
+                loc,
+            ),
             Item::Org(expr) => {
                 if let Some((value, _)) = self.eval(expr, loc) {
                     if (0..=0xFF_FFFF).contains(&value) {

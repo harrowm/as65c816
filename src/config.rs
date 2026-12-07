@@ -1,0 +1,108 @@
+//! Reading a memory layout from TOML:
+//!
+//! ```toml
+//! [[area]]
+//! name = "ROM"
+//! start = 0x8000
+//! size = 0x8000
+//!
+//! [[segment]]      # placed in this order within an area
+//! name = "CODE"
+//! area = "ROM"
+//! ```
+
+use serde::Deserialize;
+
+use crate::layout::{Area, Layout};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct File {
+    #[serde(default)]
+    area: Vec<AreaEntry>,
+    #[serde(default)]
+    segment: Vec<SegmentEntry>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AreaEntry {
+    name: String,
+    start: u32,
+    size: u32,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SegmentEntry {
+    name: String,
+    area: String,
+}
+
+/// Parse a layout. The error is a message that says what is wrong and where.
+pub fn parse_layout(text: &str) -> Result<Layout, String> {
+    let file: File = toml::from_str(text).map_err(|e| e.to_string())?;
+    let mut layout = Layout::default();
+    for a in file.area {
+        if u64::from(a.start) + u64::from(a.size) > 1 << 24 {
+            return Err(format!(
+                "area `{}` does not fit in the 24-bit address space",
+                a.name
+            ));
+        }
+        if layout.areas.iter().any(|x| x.name == a.name) {
+            return Err(format!("area `{}` is defined twice", a.name));
+        }
+        layout.areas.push(Area {
+            name: a.name,
+            start: a.start,
+            size: a.size,
+        });
+    }
+    for s in file.segment {
+        layout.segments.push((s.name, s.area));
+    }
+    Ok(layout)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_layout() {
+        let layout = parse_layout(
+            "[[area]]\nname='ROM'\nstart=0x8000\nsize=0x8000\n[[area]]\nname='RAM'\nstart=0\nsize=0x2000\n\
+             [[segment]]\nname='CODE'\narea='ROM'\n[[segment]]\nname='BSS'\narea='RAM'\n",
+        )
+        .unwrap();
+        assert_eq!(layout.areas.len(), 2);
+        assert_eq!(
+            layout.areas[0],
+            Area {
+                name: "ROM".into(),
+                start: 0x8000,
+                size: 0x8000
+            }
+        );
+        assert_eq!(
+            layout.segments,
+            [("CODE".into(), "ROM".into()), ("BSS".into(), "RAM".into())]
+        );
+        assert_eq!(parse_layout("").unwrap(), Layout::default());
+    }
+
+    #[test]
+    fn mistakes_are_explained() {
+        let err = |text: &str| parse_layout(text).unwrap_err();
+        assert!(err("[[area]]\nname='A'\nstart=0\n").contains("size"));
+        assert!(err("[[area]]\nname='A'\nstart=-1\nsize=1\n").contains("start"));
+        assert!(err("[[area]]\nname='A'\nstart=0\nsize=1\ncolour='red'\n").contains("colour"));
+        assert!(err("[[area]]\nname='A'\nstart=0xFFFFFF\nsize=2\n").contains("24-bit"));
+        assert!(
+            err("[[area]]\nname='A'\nstart=0\nsize=1\n[[area]]\nname='A'\nstart=0\nsize=1\n")
+                .contains("defined twice")
+        );
+        assert!(err("not toml at all [").len() > 5);
+    }
+}

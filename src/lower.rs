@@ -121,6 +121,7 @@ pub(crate) enum Item {
     Label(String),
     Assign(String, Expr),
     Org(Expr),
+    Segment(String),
     Data { width: u8, items: Vec<DataItem> },
     Space { count: Expr, fill: Option<Expr> },
     Width(WidthChange),
@@ -1133,7 +1134,7 @@ impl Lowerer<'_> {
         let args: Vec<SyntaxNode> = node.children().collect();
         // How many arguments each directive takes.
         let (min, max) = match name.as_str() {
-            ".org" | ".include" => (1, 1),
+            ".org" | ".include" | ".segment" => (1, 1),
             ".a8" | ".a16" | ".i8" | ".i16" => (0, 0),
             ".ds" | ".space" => (1, 2),
             ".incbin" => (1, 3),
@@ -1203,6 +1204,14 @@ impl Lowerer<'_> {
                     }
                 }
                 Some(Item::Data { width, items })
+            }
+            ".segment" => {
+                let name = if args[0].kind() == SyntaxKind::NameRef {
+                    first_significant(&args[0]).map(|t| t.text().to_string())
+                } else {
+                    self.string_arg(&args[0], loc, "a segment name")
+                };
+                Some(Item::Segment(name?))
             }
             ".include" => {
                 let file = self.string_arg(&args[0], loc, "a file name in quotes")?;

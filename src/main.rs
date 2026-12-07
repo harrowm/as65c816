@@ -117,6 +117,9 @@ struct BuildArgs {
     /// SNES: the ROM version in the header.
     #[arg(long = "rom-version", default_value = "0")]
     rom_version: u8,
+    /// A TOML memory layout: where `.segment`s go (see the README).
+    #[arg(long)]
+    config: Option<PathBuf>,
     /// Write a symbol file of the labels.
     #[arg(long)]
     symbols: Option<PathBuf>,
@@ -186,6 +189,18 @@ fn build(args: &BuildArgs) -> ExitCode {
     let mut options = Options::default();
     options.cpu = args.cpu.into();
     options.defines = args.define.clone();
+    if let Some(path) = &args.config {
+        let parsed = std::fs::read_to_string(path)
+            .map_err(|e| e.to_string())
+            .and_then(|text| as65c816::config::parse_layout(&text));
+        match parsed {
+            Ok(layout) => options.layout = Some(layout),
+            Err(e) => {
+                eprintln!("error: {}: {e}", path.display());
+                return ExitCode::from(2);
+            }
+        }
+    }
     let assembly = assemble(
         &args.input.to_string_lossy(),
         &loader,
