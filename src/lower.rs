@@ -296,6 +296,7 @@ pub(crate) fn lower(
         sublabels: Vec::new(),
         asar_structs: HashMap::new(),
         char_table: HashMap::new(),
+        macro_rest: Vec::new(),
         table_stack: Vec::new(),
         cur_struct: None,
     };
@@ -486,6 +487,8 @@ struct Lowerer<'a> {
     /// asar's character table (`'a' = $01`), and the ones `pushtable` saved.
     char_table: HashMap<char, i64>,
     table_stack: Vec<HashMap<char, i64>>,
+    /// The extra arguments (`...`) of the macros being run.
+    macro_rest: Vec<Vec<String>>,
 }
 
 fn is_expr(kind: SyntaxKind) -> bool {
@@ -619,7 +622,11 @@ impl Lowerer<'_> {
                     .map(|t| t.text().to_string())
                     .collect();
                 let global = words.len() > 1 && words[0].eq_ignore_ascii_case("global");
-                let name = self.asar_define_label(words.last()?, global);
+                let plain = node
+                    .children_with_tokens()
+                    .filter_map(|e| e.into_token())
+                    .any(|t| t.kind() == SyntaxKind::Hash);
+                let name = self.asar_define_label(words.last()?, global, plain);
                 self.known.insert(name.clone());
                 Some(Item::Label(name))
             }
@@ -639,7 +646,7 @@ impl Lowerer<'_> {
                     .filter(|t| t.kind() != SyntaxKind::Whitespace);
                 let first = words.next()?;
                 let name = if self.cache.asar {
-                    self.asar_define_label(first.text(), false)
+                    self.asar_define_label(first.text(), false, false)
                 } else {
                     self.scoped(first.text())
                 };
@@ -2140,6 +2147,7 @@ impl Lowerer<'_> {
                 let text: String = node
                     .children_with_tokens()
                     .filter_map(|e| e.into_token())
+                    .filter(|t| !t.kind().is_trivia())
                     .map(|t| t.text().to_string())
                     .collect();
                 Some(Expr::Name(self.asar_ref(&text)))
@@ -2148,6 +2156,7 @@ impl Lowerer<'_> {
                 let whole: String = node
                     .children_with_tokens()
                     .filter_map(|e| e.into_token())
+                    .filter(|t| !t.kind().is_trivia())
                     .map(|t| t.text().to_string())
                     .collect();
                 let name = self.scoped(&whole);

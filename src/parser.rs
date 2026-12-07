@@ -266,14 +266,29 @@ impl<'a> Parser<'a> {
         } else if self.asar
             && self.at(Ident)
             && self.tokens[self.pos].text.eq_ignore_ascii_case("global")
-            && self.peek_second_non_ws() == Some(Ident)
+            && matches!(self.peek_second_non_ws(), Some(Ident | Hash))
         {
             // `global name:` is not in any namespace.
             self.start(Label);
             self.bump();
             self.skip_ws();
+            if self.at(Hash) {
+                self.bump();
+            }
             self.bump();
             self.skip_ws();
+            if self.at(Colon) {
+                self.bump();
+            }
+            self.finish();
+            self.skip_ws();
+        } else if self.asar && self.at(Hash) {
+            // `#name:` is a label that does not become the parent of the `.sub` labels after it.
+            self.start(Label);
+            self.bump();
+            if self.at(Ident) {
+                self.bump();
+            }
             if self.at(Colon) {
                 self.bump();
             }

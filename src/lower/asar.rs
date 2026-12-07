@@ -16,6 +16,8 @@ struct Cond {
 #[derive(Clone)]
 pub(super) struct AsarMacro {
     params: Vec<String>,
+    /// The last parameter is `...`: any number of further arguments.
+    variadic: bool,
     body: Vec<String>,
 }
 
@@ -194,7 +196,7 @@ impl Lowerer<'_> {
 
     /// The name a label definition is stored under. `.sub` labels (more dots go deeper) belong
     /// to the label before them, and everything but a `global` is in the namespace.
-    pub(super) fn asar_define_label(&mut self, raw: &str, global: bool) -> String {
+    pub(super) fn asar_define_label(&mut self, raw: &str, global: bool, plain: bool) -> String {
         let dots = raw.chars().take_while(|c| *c == '.').count();
         let name = &raw[dots..];
         let base = match dots {
@@ -204,8 +206,10 @@ impl Lowerer<'_> {
                 self.sublabels.get(dots - 1).cloned().unwrap_or_default()
             ),
         };
-        self.sublabels.truncate(dots);
-        self.sublabels.push(base.clone());
+        if !plain {
+            self.sublabels.truncate(dots);
+            self.sublabels.push(base.clone());
+        }
         if global {
             base
         } else {
@@ -709,13 +713,18 @@ impl Lowerer<'_> {
             self.error("E0003", "a `macro` needs a name", Some(loc));
             return;
         }
-        let params = Self::split_args(params)
+        let mut params: Vec<String> = Self::split_args(params)
             .into_iter()
             .filter(|p| !p.is_empty())
             .collect();
+        let variadic = params.last().is_some_and(|p| p == "...");
+        if variadic {
+            params.pop();
+        }
         self.asar_macros.insert(
             name.to_ascii_lowercase(),
             AsarMacro {
+                variadic,
                 params,
                 body: body.iter().map(|(_, s)| s.clone()).collect(),
             },
@@ -740,6 +749,8 @@ impl Lowerer<'_> {
             );
             return;
         }
+        let varargs = self.resolve_varargs(ctx, raw, line, current);
+        let raw = varargs.as_deref().unwrap_or(raw);
         // `!name = text`
         if let Some((name, after)) = define_name(raw) {
             let after = after.trim_start();
@@ -956,31 +967,122 @@ impl Lowerer<'_> {
         if args.len() == 1 && args[0].is_empty() {
             args.clear();
         }
-        if args.len() != def.params.len() {
+        let fixed = def.params.len();
+        if args.len() < fixed || (args.len() > fixed && !def.variadic) {
             self.error(
                 "E0003",
                 format!(
-                    "macro `{name}` takes {} argument(s), not {}",
-                    def.params.len(),
+                    "macro `{name}` takes {}{} argument(s), not {}",
+                    if def.variadic { "at least " } else { "" },
+                    fixed,
                     args.len()
                 ),
                 Some(loc),
             );
             return;
         }
-        let body: Vec<Line> = def
-            .body
-            .iter()
-            .flat_map(|stmt| {
-                let mut text = stmt.clone();
-                for (p, a) in def.params.iter().zip(&args) {
-                    text = text.replace(&format!("<{p}>"), a);
-                }
-                statements_of(&text)
-            })
-            .map(|s| (line, s))
-            .collect();
+        self.flush(ctx, current);
+        let rest: Vec<String> = args.split_off(fixed);
+        let mut body: Vec<Line> = Vec::new();
+        for stmt in &def.body {
+            let text = self.macro_text(stmt, &def.params, &args, &rest);
+            body.extend(statements_of(&text).into_iter().map(|s| (line, s)));
+        }
+        self.macro_rest.push(rest);
         self.exec(ctx, &body, current, depth + 1);
+        self.macro_rest.pop();
+    }
+
+    /// `<...[n]>` and `<!define>` in a macro's line, when the line is run (the defines and the
+    /// index may change while the macro does).
+    fn resolve_varargs(&mut self, ctx: &mut Ctx, text: &str, line: usize, current: &str) -> Option<String> {
+        if !text.contains('<') || self.macro_rest.is_empty() {
+            return None;
+        }
+        let mut out = String::new();
+        let mut at = 0;
+        let mut changed = false;
+        while let Some(open) = text[at..].find("<...[").map(|i| i + at) {
+            let Some(close) = text[open..].find("]>").map(|i| i + open) else {
+                break;
+            };
+            self.flush(ctx, current);
+            let index = self.expand_defines(&text[open + 5..close], 0);
+            let value = self
+                .asar_eval(ctx.id, line, &index)
+                .and_then(|i| usize::try_from(i).ok())
+                .and_then(|i| self.macro_rest.last().and_then(|r| r.get(i).cloned()));
+            out.push_str(&text[at..open]);
+            match value {
+                Some(v) => {
+                    out.push_str(&v);
+                    changed = true;
+                }
+                None => out.push_str(&text[open..close + 2]),
+            }
+            at = close + 2;
+        }
+        out.push_str(&text[at..]);
+        // The old spelling of a define in a macro: `<!name>`.
+        let mut result = String::new();
+        let mut rest = out.as_str();
+        while let Some(open) = rest.find("<!") {
+            let Some(close) = rest[open..].find('>').map(|i| i + open) else {
+                break;
+            };
+            result.push_str(&rest[..open]);
+            let index = self.expand_defines(&rest[open + 1..close], 0);
+            self.flush(ctx, current);
+            let value = self
+                .asar_eval(ctx.id, line, &index)
+                .and_then(|i| usize::try_from(i).ok())
+                .and_then(|i| self.macro_rest.last().and_then(|r| r.get(i).cloned()));
+            result.push_str(&value.unwrap_or(index));
+            rest = &rest[close + 1..];
+            changed = true;
+        }
+        result.push_str(rest);
+        changed.then_some(result)
+    }
+
+    /// A macro's line with the arguments in: `<name>`, `<...>`, `<...[n]>`, and `sizeof(...)`.
+    fn macro_text(
+        &mut self,
+        stmt: &str,
+        params: &[String],
+        args: &[String],
+        rest: &[String],
+    ) -> String {
+        let text = stmt.replace("sizeof(...)", &rest.len().to_string());
+        let mut out = String::new();
+        let mut at = 0;
+        while let Some(open) = text[at..].find('<').map(|i| i + at) {
+            out.push_str(&text[at..open]);
+            let Some(close) = text[open..].find('>').map(|i| i + open) else {
+                at = open;
+                break;
+            };
+            let inner = text[open + 1..close].trim();
+            let value = if let Some(p) = params.iter().position(|p| p == inner) {
+                Some(args[p].clone())
+            } else if inner == "..." {
+                Some(rest.join(","))
+            } else {
+                None
+            };
+            match value {
+                Some(v) => {
+                    out.push_str(&v);
+                    at = close + 1;
+                }
+                None => {
+                    out.push('<');
+                    at = open + 1;
+                }
+            }
+        }
+        out.push_str(&text[at..]);
+        out
     }
 
     /// A user function's value: its text with the arguments in place of the parameters.
