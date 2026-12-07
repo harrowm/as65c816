@@ -199,7 +199,7 @@ relaxation) to encode to link.
 
 - Opcode table is data (shared ISA crate), never hand-written match arms.
 - `#![forbid(unsafe_code)]`; hand-written recursive-descent parser for better errors.
-- Edition 2024, MSRV 1.85 (match `m65c816`), MIT OR Apache-2.0.
+- Edition 2024, MSRV 1.96 (match `apple2gs-rs`; was 1.85), MIT OR Apache-2.0.
 
 ### 10.1 One crate, clean boundaries (DECIDED)
 
