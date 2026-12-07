@@ -11,6 +11,7 @@
 //! A line with a syntax error is left as it was (only its trailing spaces are removed).
 
 use m65c816_isa::names;
+use m65c816_isa::opcodes::{Mode, opcode_for};
 use rowan::NodeOrToken;
 
 use crate::parser::parse;
@@ -64,8 +65,15 @@ fn leaves(node: &SyntaxNode) -> impl Iterator<Item = SyntaxToken> {
 }
 
 /// Join tokens, keeping a single space only where the writer had whitespace and it is not next to
-/// a bracket or comma. `comma_space`: write `, ` after every comma.
-fn join(tokens: impl Iterator<Item = SyntaxToken>, comma_space: bool, registers: bool) -> String {
+/// a bracket or comma. `comma_space`: write `, ` after every comma. `registers`: `x`, `y` and `s`
+/// after a comma are index registers; and, if `accumulator` too, a lone `a` is the accumulator.
+/// (Anywhere else those letters are symbols, and symbols are case-sensitive: leave them.)
+fn join(
+    tokens: impl Iterator<Item = SyntaxToken>,
+    comma_space: bool,
+    registers: bool,
+    accumulator: bool,
+) -> String {
     use SyntaxKind::*;
     let tokens: Vec<SyntaxToken> = tokens.collect();
     let significant = tokens.iter().filter(|t| t.kind() != Whitespace).count();
@@ -92,7 +100,10 @@ fn join(tokens: impl Iterator<Item = SyntaxToken>, comma_space: bool, registers:
             && kind == Ident
             && (previous == Some(Comma)
                 && matches!(text.to_ascii_lowercase().as_str(), "x" | "y" | "s")
-                || previous.is_none() && significant == 1 && text.eq_ignore_ascii_case("a"));
+                || accumulator
+                    && previous.is_none()
+                    && significant == 1
+                    && text.eq_ignore_ascii_case("a"));
         if register {
             out.push_str(&text.to_ascii_lowercase());
         } else {
@@ -113,7 +124,7 @@ fn format_line(line: &SyntaxNode) -> String {
     for child in line.children_with_tokens() {
         match child {
             NodeOrToken::Node(node) => match node.kind() {
-                Label => label = join(leaves(&node), false, false),
+                Label => label = join(leaves(&node), false, false, false),
                 Assign => {
                     assign = true;
                     body = format_assign(&node);
@@ -168,19 +179,25 @@ fn format_line(line: &SyntaxNode) -> String {
 
 fn format_assign(node: &SyntaxNode) -> String {
     use SyntaxKind::*;
-    let mut tokens = leaves(node).filter(|t| t.kind() != Whitespace);
-    let name = tokens
+    let all: Vec<SyntaxToken> = leaves(node).collect();
+    let mut significant = all
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| t.kind() != Whitespace);
+    let name = significant
         .next()
-        .map(|t| t.text().to_string())
+        .map(|(_, t)| t.text().to_string())
         .unwrap_or_default();
-    let eq = tokens.next(); // the `=`
-    let rest = join(
-        leaves(node).skip_while(|t| t.kind() != Eq).skip(1),
-        false,
-        false,
-    );
-    debug_assert!(eq.is_some_and(|t| t.kind() == Eq));
-    format!("{name} = {}", rest.trim_start())
+    // `=`, `:=`, `.set` or `.equ`; the value is what follows it, with its spacing kept.
+    let Some((at, op)) = significant.next() else {
+        return name;
+    };
+    let rest = join(all[at + 1..].iter().cloned(), false, false, false);
+    format!(
+        "{name} {} {}",
+        op.text().to_ascii_lowercase(),
+        rest.trim_start()
+    )
 }
 
 /// Lower-case `text` if it names a real instruction.
@@ -202,18 +219,19 @@ fn format_instruction(node: &SyntaxNode) -> String {
     // `lda.w`: the size suffix is glued to the mnemonic.
     let rest: Vec<SyntaxToken> = tokens.collect();
     let mut operand_start = 0;
-    for token in &rest {
-        match token.kind() {
-            Whitespace => operand_start += 1,
-            DotIdent => {
-                head.push_str(&token.text().to_ascii_lowercase());
-                operand_start += 1;
-                break;
-            }
-            _ => break,
-        }
+    if let Some(suffix) = rest.first().filter(|t| t.kind() == DotIdent) {
+        head.push_str(&suffix.text().to_ascii_lowercase());
+        operand_start = 1;
     }
-    let operand = join(rest.into_iter().skip(operand_start), false, true);
+    // `asl a`, but `lda A` is the symbol `A`.
+    let accumulator = names::lookup(name.text())
+        .is_some_and(|r| opcode_for(r.mnemonic, Mode::Accumulator).is_some());
+    let operand = join(
+        rest.into_iter().skip(operand_start),
+        false,
+        true,
+        accumulator,
+    );
     if operand.is_empty() {
         head
     } else {
@@ -226,7 +244,7 @@ fn format_directive(node: &SyntaxNode) -> String {
     let Some(name) = tokens.next() else {
         return String::new();
     };
-    let args = join(tokens, true, false);
+    let args = join(tokens, true, false, false);
     let name = name.text().to_ascii_lowercase();
     if args.is_empty() {
         name
@@ -252,6 +270,67 @@ mod tests {
         assert_eq!(fmt("  sta $10 , x\n"), "    sta $10,x\n");
         assert_eq!(fmt(" mvn $01 , $02\n"), "    mvn $01,$02\n");
         assert_eq!(fmt(" lda.W $10\n"), "    lda.w $10\n");
+    }
+
+    #[test]
+    fn symbols_that_look_like_registers_are_left_alone() {
+        // `A`, `X`, `Y` and `S` are symbols too (names are case-sensitive), so only where the
+        // assembler reads them as registers are they changed.
+        assert_eq!(fmt(" lda A\n"), "    lda A\n"); // no accumulator form
+        assert_eq!(fmt(" ASL A\n"), "    asl a\n"); // accumulator
+        assert_eq!(fmt(" lda X\n"), "    lda X\n");
+        assert_eq!(fmt(" jsr Y\n"), "    jsr Y\n");
+        assert_eq!(fmt(" lda $10,X\n"), "    lda $10,x\n");
+        assert_eq!(fmt(" .db X, Y\n"), "    .db X, Y\n"); // data, not registers
+        assert_eq!(fmt(" lda BASE,X\n"), "    lda BASE,x\n");
+        // The register after the comma, but not the name before it.
+        assert_eq!(fmt(" lda ( X ),Y\n"), "    lda (X),y\n");
+    }
+
+    #[test]
+    fn assignments_in_all_their_spellings() {
+        assert_eq!(fmt("n   =   5\n"), "n = 5\n");
+        assert_eq!(fmt("n .SET 5+1\n"), "n .set 5+1\n");
+        assert_eq!(fmt("n:=5\n"), "n := 5\n");
+        assert_eq!(fmt("k  .EQU  $10\n"), "k .equ $10\n");
+        // The value is kept whole.
+        assert_eq!(fmt("v .set (1 + 2) * 3\n"), "v .set (1 + 2) * 3\n");
+        assert_eq!(fmt("v .set (1+2)*3\n"), "v .set (1+2)*3\n");
+    }
+
+    #[test]
+    fn comments_line_up_at_their_column() {
+        // Where the `;` ends up (a 0-based character index) for code of a given formatted width.
+        let semicolon = |code: &str| {
+            let line = fmt(&format!("{code} ;c\n"));
+            (line.find(';').unwrap(), line)
+        };
+        // Short code: the comment goes to the comment column.
+        assert_eq!(semicolon(" nop").0, COMMENT_COLUMN);
+        // Code of every width up to the column: still lands on it, until there is no room for a
+        // space before it (width COMMENT_COLUMN - 1), when it is two spaces after the code.
+        let data = |count: usize| format!(" .db {}", vec!["1"; count].join(", "));
+        let mut checked = 0;
+        for count in 1..20 {
+            let code = data(count);
+            let width = fmt(&format!("{code}\n")).trim_end().chars().count();
+            let (at, line) = semicolon(&code);
+            if width < COMMENT_COLUMN - 1 {
+                assert_eq!(at, COMMENT_COLUMN, "width {width}");
+                checked += 1;
+            } else {
+                assert_eq!(at, width + 2, "width {width}");
+                assert_eq!(&line[width..at], "  ", "two spaces after the code");
+                checked += 1;
+            }
+        }
+        assert_eq!(checked, 19);
+        // And one whose width is exactly the column before: two spaces, not one.
+        let code = (1..20)
+            .flat_map(|count| ["1", "10", "100"].map(|last| format!("{}, {last}", data(count))))
+            .find(|c| fmt(&format!("{c}\n")).trim_end().chars().count() == COMMENT_COLUMN - 1)
+            .expect("a width of exactly COMMENT_COLUMN - 1");
+        assert_eq!(semicolon(&code).0, COMMENT_COLUMN + 1);
     }
 
     #[test]

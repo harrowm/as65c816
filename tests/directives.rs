@@ -131,7 +131,7 @@ fn arguments_split_only_at_top_level_commas() {
     let source = ".macro st value, where\n lda #value\n sta where\n.endm\n .st 7, $20+(1*2)\n";
     // `$20+(1*2)` is the second argument as a whole.
     assert_eq!(bytes(source), [0xA9, 7, 0x85, 0x22]);
-    let source = ".macro data x, y\n .db x\n .db y\n.endm\n .data \"a,b\", ','\n";
+    let source = ".macro emit x, y\n .db x\n .db y\n.endm\n .emit \"a,b\", ','\n";
     assert_eq!(bytes(source), [b'a', b',', b'b', b',']);
 }
 
@@ -308,6 +308,8 @@ fn comparison_and_logical_operators() {
         bytes(".db 1<2, 2<1, 2>1, 1>2, 2<=2, 3<=2, 2>=2, 1>=2"),
         [1, 0, 1, 0, 1, 0, 1, 0]
     );
+    // Equal operands: strict comparisons are false, the others true.
+    assert_eq!(bytes(".db 2<2, 2>2, 2<=2, 2>=2"), [0, 0, 1, 1]);
     assert_eq!(bytes(".db 1&&1, 1&&0, 0||0, 0||5, 2&&3"), [1, 0, 0, 1, 1]);
     // Precedence: arithmetic, then bit operations, then comparison, then `&&`, then `||`
     // (bit operations bind tighter than `==`, unlike C, so `a & 1 == 1` means what it says).
@@ -356,4 +358,38 @@ fn unary_operators_bind_tighter_than_binary_ones() {
     );
     // A label too, since that is how it is used: `lda #>table+1`.
     assert_eq!(bytes(".org $8000\n lda #>t+1\nt: nop"), [0xA9, 0x81, 0xEA]);
+}
+
+#[test]
+fn block_bodies_end_only_at_their_own_terminator() {
+    // A stray terminator of the wrong kind inside a block is refused, not silently accepted.
+    assert_eq!(codes(".rept 2\n.endm\n.endr\n"), ["E0003", "E0003"]);
+    assert_eq!(codes(".struct S\n.endr\n.endstruct\n"), ["E0003"]);
+    assert_eq!(codes(".struct S\n.endm\n.endstruct\n"), ["E0003"]);
+    // `.rept` nests inside a macro body, and a struct can be defined by a macro.
+    assert_eq!(
+        bytes(".macro m\n .rept 3\n nop\n .endr\n.endm\n m\n"),
+        [0xEA; 3]
+    );
+    assert_eq!(
+        bytes(".macro mk\n.struct S\nx: .byte\n.endstruct\n.endm\n mk\n .db S::size"),
+        [1]
+    );
+}
+
+#[test]
+fn struct_and_enum_members_are_checked() {
+    assert_eq!(codes(".struct S\nx = 5\n.endstruct\n"), ["E0003"]);
+    assert_eq!(codes(".enum E\n .byte\n.endenum\n"), ["E0003"]);
+    assert_eq!(codes(".struct S\n %%%\n.endstruct\n"), ["E0001"]);
+    assert_eq!(codes(".enum E\n %%%\n.endenum\n"), ["E0001"]);
+    assert_eq!(
+        bytes(".enum E\nA\nB = 5\nC\n.endenum\n.db E::A,E::B,E::C,E::count"),
+        [0, 5, 6, 3]
+    );
+}
+
+#[test]
+fn each_unknown_instruction_is_reported() {
+    assert_eq!(codes(" foo\n bar\n"), ["E0002", "E0002"]);
 }

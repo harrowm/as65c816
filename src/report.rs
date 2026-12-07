@@ -71,10 +71,7 @@ mod tests {
     use crate::diag::{FileId, Span};
 
     fn files() -> Vec<SourceFile> {
-        vec![SourceFile {
-            name: "a.s".into(),
-            text: "nop\n  lda x\n".into(),
-        }]
+        vec![SourceFile::new("a.s", "nop\n  lda x\n")]
     }
 
     #[test]
@@ -152,6 +149,36 @@ mod tests {
                 end: 1,
             });
             assert!(render_snippet(&d, &files(), true).contains(word));
+        }
+    }
+
+    #[test]
+    fn the_underline_covers_exactly_the_span_on_its_first_line() {
+        // (start, end) -> where the carets go: the column and how many.
+        let cases = [
+            ((10, 11), "2:7", 2, "      ^"),     // `x`
+            ((10, 10), "2:7", 2, "      ^"),     // empty: still one caret
+            ((0, 999), "1:1", 1, "^^^"),         // past the end: only the line it starts on
+            ((4, 11), "2:1", 2, "^^^^^^^"),      // the whole of line 2
+            ((4, 999), "2:1", 2, "^^^^^^^"),     // ... and no further
+            ((6, 9), "2:3", 2, "  ^^^"),         // `lda`
+            ((12, 12), "2:9", 2, "       ^"),    // at the very end of the text
+            ((999, 1000), "2:9", 2, "       ^"), // beyond it
+        ];
+        for ((start, end), place, line, carets) in cases {
+            let d = Diagnostic::error("E0001", "m").with_span(Span {
+                file: FileId(0),
+                start,
+                end,
+            });
+            let text = if line == 1 { "nop" } else { "  lda x" };
+            let expected =
+                format!("error[E0001]: m\n --> a.s:{place}\n  |\n{line} | {text}\n  | {carets}");
+            assert_eq!(
+                render_snippet(&d, &files(), false),
+                expected,
+                "{start}..{end}"
+            );
         }
     }
 }

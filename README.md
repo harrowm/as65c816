@@ -7,8 +7,9 @@ An assembler for the WDC 65C816 (and the 65C02 and NMOS 6502 it descends from), 
 * **Immediate sizes follow the M and X flags**, tracked through `rep`/`sep` and `.a8`/`.a16`/
   `.i8`/`.i16`, with a warning when a branch lands on a label that was reached with different widths.
 * **Errors look like rustc's**, with the source line underlined.
-* **Tested against the real thing:** every opcode in every M/X width, random programs and label
-  programs are compared byte-for-byte with `ca65`; the disassembler's output re-assembles to the
+* **Tested against the real thing:** Klaus Dormann's 6502 functional test (6000 lines of macros and
+  conditionals) assembles to the same 64 KB image as `ca65`'s and passes on the emulator; every opcode in
+  every M/X width, random programs and label programs are compared byte-for-byte with `ca65`; the disassembler's output re-assembles to the
   same bytes; the encoded programs are run on the [`m65c816`](https://crates.io/crates/m65c816)
   emulator.
 * A disassembler, a formatter and a language server come with it.
@@ -71,6 +72,7 @@ shifts, `+ -`, `* /`, unary.
 | `.a8 .a16 .i8 .i16` | say what M and X are |
 | `.db .byte`, `.dw .word`, `.dl .long` | data (strings allowed in `.db`) |
 | `.ds n[, fill]` | reserve `n` bytes |
+| `.align n[, fill]` | pad up to a multiple of `n` |
 | `.include "f"`, `.incbin "f"[, offset[, length]]` | files |
 | `name = expr` | a constant |
 | `.if .elseif .else .endif`, `.ifdef .ifndef` | conditionals (values known while reading: numbers, constants, `-D`) |
@@ -78,7 +80,11 @@ shifts, `+ -`, `* /`, unary.
 | `.rept n` … `.endr` | repeat |
 | `.struct S` … `.endstruct` | `x: .word`, `y: .byte`, `.ds 4`; defines `S::x` and `S::size` |
 | `.enum E` … `.endenum` | `a`, `b = 5`; defines `E::a` and `E::count` |
-| `.segment "NAME"` | switch segment (needs `--config`) |
+| `.segment "NAME"`, `.code`, `.data`, `.zeropage`, `.bss` | switch segment: placed by `--config`, or without one by its own `.org` |
+| `name .set expr`, `name := expr` | a symbol that can be set again (its value must be known while reading) |
+| `.define NAME =` | make a word mean `=` (`carry equ 1`) |
+| `.res n[, fill]`, `.error "text"`, `.local a, b` | as in ca65 (`.local` names are private to each macro call) |
+| `.p02`, `.pc02`, `.p816` | the instruction set from here on |
 
 **Memory layout.** With a TOML file, segments go where the layout says, one after another in an
 area, and everything (symbols, operand sizes, segment bases) is settled together:
@@ -112,8 +118,9 @@ constant, `-I dir` adds an include directory, `--error-format short` prints one 
 ## Differences from other assemblers
 
 Pinned by tests so they cannot change by accident: direct page versus absolute follows the digits
-written (ca65 follows the value); `brk` and `cop` carry a signature byte (`brk` is two bytes,
-`cop #$12` takes `#`); `mvn $01,$02` takes bank numbers. See [`plan.md`](plan.md), section 15,
+written (ca65 follows the value); on the 65816 `brk` and `cop` carry a signature byte (`brk` is two
+bytes, `cop #$12` takes `#`; on the 6502 and 65C02 a bare `brk` is one byte, as everywhere); `mvn $01,$02`
+takes bank numbers. A leading `<` takes the low byte (`ldx <(table-$fa),y`), as in ca65. See [`plan.md`](plan.md), section 15,
 for these and the design decisions.
 
 ## As a library

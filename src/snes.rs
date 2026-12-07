@@ -188,6 +188,9 @@ mod tests {
         assert_eq!(m.offset(0xC0_0000), Some(0));
         assert_eq!(m.offset(0xC1_2345), Some(0x1_2345));
         assert_eq!(m.offset(0x40_0000), Some(0));
+        // Banks $40-$7D are the same ROM as $C0-$FD, 64 KB each.
+        assert_eq!(m.offset(0x41_2345), Some(0x1_2345));
+        assert_eq!(m.offset(0x7D_FFFF), Some(0x3D_FFFF));
         assert_eq!(m.offset(0x00_8000), Some(0x8000));
         assert_eq!(m.offset(0x80_FFFF), Some(0xFFFF));
         assert_eq!(m.offset(0x01_8000), Some(0x1_8000));
@@ -230,6 +233,34 @@ mod tests {
     }
 
     #[test]
+    fn the_header_is_exactly_what_it_should_be() {
+        // A non-zero fill shows up any byte written to the wrong place, or not written at all.
+        let mut rom = SnesRom::new(MapMode::LoRom, "ABCDEFGHIJKLMNOPQRSTU"); // 21: the longest
+        rom.fill = 0xFF;
+        rom.fast = true;
+        rom.region = 2;
+        rom.version = 5;
+        let bytes = rom.build(&image(&[(0x8000, &[0xEA])])).unwrap();
+        let h = 0x7FC0;
+        assert_eq!(bytes.len(), 0x8000);
+        assert_eq!(bytes[0], 0xEA);
+        assert!(bytes[1..h].iter().all(|&b| b == 0xFF), "before the header");
+        assert_eq!(&bytes[h..h + 21], b"ABCDEFGHIJKLMNOPQRSTU");
+        // map (with fast), type, size (2^5 KB), SRAM, region, developer, version
+        assert_eq!(&bytes[h + 0x15..h + 0x1C], [0x30, 0, 5, 0, 2, 0x33, 5]);
+        assert!(
+            bytes[h + 0x20..].iter().all(|&b| b == 0xFF),
+            "after the header"
+        );
+        // The checksum: every byte, with the two checksum fields counted as FFFF and 0000.
+        let mut copy = bytes.clone();
+        copy[h + 0x1C..h + 0x20].copy_from_slice(&[0xFF, 0xFF, 0, 0]);
+        let sum = copy.iter().fold(0u16, |s, &b| s.wrapping_add(u16::from(b)));
+        assert_eq!(&bytes[h + 0x1C..h + 0x1E], (!sum).to_le_bytes());
+        assert_eq!(&bytes[h + 0x1E..h + 0x20], sum.to_le_bytes());
+    }
+
+    #[test]
     fn fast_hirom_with_version_and_region() {
         let mut rom = SnesRom::new(MapMode::HiRom, "X");
         rom.fast = true;
@@ -266,6 +297,22 @@ mod tests {
         let rom = SnesRom::new(MapMode::LoRom, "T");
         let e = rom.build(&image(&[(0x00_2000, &[1])])).unwrap_err();
         assert!(e.to_string().contains("$002000 is not ROM"), "{e}");
+        // The longest title is fine; one more is not.
+        assert!(
+            SnesRom::new(MapMode::LoRom, &"X".repeat(21))
+                .build(&ok)
+                .is_ok()
+        );
+        assert!(
+            SnesRom::new(MapMode::LoRom, &"X".repeat(22))
+                .build(&ok)
+                .is_err()
+        );
+        // HiROM: the end of bank $3F is followed, in the file, by bank $00 again, not bank $40.
+        let e = SnesRom::new(MapMode::HiRom, "T")
+            .build(&image(&[(0x3F_FFFF, &[1, 2])]))
+            .unwrap_err();
+        assert!(e.to_string().contains("bank boundary"), "{e}");
         // Runs from ROM into the unmapped lower half of the next bank.
         let e = rom.build(&image(&[(0x00_FFFF, &[1, 2])])).unwrap_err();
         assert!(

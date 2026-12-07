@@ -91,6 +91,9 @@ fn a_whole_session() {
     let init = client.result(&id);
     assert_eq!(init["capabilities"]["documentFormattingProvider"], true);
     assert_eq!(init["capabilities"]["textDocumentSync"], 1);
+    assert_eq!(init["capabilities"]["documentSymbolProvider"], true);
+    assert_eq!(init["capabilities"]["definitionProvider"], true);
+    assert!(init["capabilities"]["completionProvider"].is_object());
     client.notify("initialized", json!({}));
 
     // Open a file with a mistake: it is reported.
@@ -104,6 +107,9 @@ fn a_whole_session() {
     assert_eq!(published, uri);
     assert_eq!(list.len(), 1);
     assert_eq!(list[0]["code"], "E0011");
+    assert_eq!(list[0]["message"], "undefined symbol `nowhere`");
+    assert_eq!(list[0]["source"], "as65c816");
+    assert_eq!(list[0]["severity"], 1); // an error
     assert_eq!(
         list[0]["range"]["start"],
         json!({ "line": 3, "character": 7 })
@@ -122,6 +128,16 @@ fn a_whole_session() {
         .map(|s| s["name"].as_str().unwrap())
         .collect();
     assert_eq!(names, ["m", "start"]);
+    // The range is the whole line, without trailing blanks; the selection is the name.
+    let start = &symbols[1];
+    assert_eq!(
+        start["range"],
+        json!({ "start": { "line": 3, "character": 0 }, "end": { "line": 3, "character": 18 } })
+    );
+    assert_eq!(
+        start["selectionRange"],
+        json!({ "start": { "line": 3, "character": 0 }, "end": { "line": 3, "character": 5 } })
+    );
 
     let id = client.send_request(
         "textDocument/definition",
@@ -325,4 +341,23 @@ fn diagnostics_in_an_included_file_are_cleared_when_it_is_no_longer_included() {
     client.result(&id);
     client.notify("exit", Value::Null);
     server.join().unwrap().unwrap();
+}
+
+#[test]
+fn local_labels_belong_to_the_last_global_label_even_with_constants_between() {
+    use as65c816::lsp::definition;
+    use lsp_types::Position;
+    let text = "first:\n@a: nop\nlimit = 3\n@b: nop\n bra @b\nsecond:\n@b: nop\n bra @b\n";
+    let at = |line, character| Position { line, character };
+    // `bra @b` under `first:` goes to the first `@b`, and under `second:` to the second.
+    let found = definition(text, at(4, 6)).expect("a definition");
+    assert_eq!(found.start.line, 3);
+    let found = definition(text, at(7, 6)).expect("a definition");
+    assert_eq!(found.start.line, 6);
+    // Constants and macros are found by name, wherever they are.
+    let text = "limit = 3\n lda #limit\n";
+    assert_eq!(
+        definition(text, at(1, 8)).expect("a constant").start.line,
+        0
+    );
 }

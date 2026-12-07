@@ -112,7 +112,9 @@ fn segment_errors() {
     let code = |source: &str, l: Option<Layout>| -> Vec<&'static str> {
         run(source, l).1.iter().map(|e| e.0).collect()
     };
-    assert_eq!(code(".segment CODE\n nop\n", None), ["E0020"]);
+    // With no layout at all, a segment is placed by its own `.org` (see tests/compat.rs); but once
+    // there is a layout, a segment missing from it is an error.
+    assert!(code(".segment CODE\n nop\n", None).is_empty());
     assert_eq!(code(".segment NOPE\n nop\n", Some(rom())), ["E0020"]);
     assert_eq!(code(".segment CODE\n.org $9000\n", Some(rom())), ["E0021"]);
     assert_eq!(code(".segment CODE\n.ds $101\n", Some(rom())), ["E0022"]);

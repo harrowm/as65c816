@@ -43,10 +43,15 @@ jobs:
       - name: Install cc65 (the differential tests compare against ca65)
         if: matrix.os == 'ubuntu-latest'
         run: sudo apt-get update && sudo apt-get install -y cc65
+      - name: Fetch Klaus Dormann's tests (ca65 form; assembled and run by tests/corpus.rs)
+        if: matrix.os == 'ubuntu-latest'
+        run: git clone --depth 1 https://github.com/amb5l/6502_65C02_functional_tests.git "$RUNNER_TEMP/dormann"
       - run: cargo test --all-features --no-fail-fast
         env:
-          # On Linux the differential tests must run, not skip.
+          # On Linux the differential and corpus tests must run, not skip.
           REQUIRE_CA65: ${{ matrix.os == 'ubuntu-latest' && '1' || '' }}
+          REQUIRE_CORPUS: ${{ matrix.os == 'ubuntu-latest' && '1' || '' }}
+          DORMANN_DIR: ${{ runner.temp }}/dormann/ca65
 
   msrv:
     name: Minimum supported Rust (1.96)

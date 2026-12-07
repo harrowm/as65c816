@@ -74,6 +74,16 @@ pub struct Env<'a> {
 }
 
 impl Expr {
+    /// Does this refer to the current address (`*`)?
+    pub fn uses_pc(&self) -> bool {
+        match self {
+            Expr::Pc => true,
+            Expr::Num { .. } | Expr::Name(_) => false,
+            Expr::Unary(_, e) => e.uses_pc(),
+            Expr::Binary(_, a, b) => a.uses_pc() || b.uses_pc(),
+        }
+    }
+
     /// Evaluate. `unresolved` is set if a symbol was missing and `env.lenient` let it pass.
     pub fn eval(&self, env: &Env, unresolved: &mut bool) -> Result<i64, EvalError> {
         match self {

@@ -127,7 +127,9 @@ fn addressing_modes_by_operand_size() {
     assert_eq!(bytes(" lda.w $12"), [0xAD, 0x12, 0x00]);
     assert_eq!(bytes(" lda.l $12"), [0xAF, 0x12, 0x00, 0x00]);
     assert_eq!(bytes(" lda.b $12"), [0xA5, 0x12]);
-    assert_eq!(codes(" lda <$1234"), ["E0012"]);
+    // `<` takes the low byte (as in ca65); the `.b` suffix only asks for direct page, so it checks.
+    assert_eq!(bytes(" lda <$1234"), [0xA5, 0x34]);
+    assert_eq!(bytes(" ldx <(3-$fa),y"), [0xB6, 0x09]); // -247 is $09 as a low byte
     assert_eq!(codes(" lda.b $1234"), ["E0012"]);
     assert_eq!(codes(" lda $1000000"), ["E0012"]);
     assert_eq!(codes(" lda -1"), ["E0012"]);

@@ -68,7 +68,10 @@ enum Tok {
     #[token("==")]
     EqEq,
     #[token("!=")]
+    #[token("<>")]
     NotEq,
+    #[token(":=")]
+    ColonEq,
     #[token("<=")]
     LtEq,
     #[token(">=")]
@@ -113,6 +116,7 @@ impl From<Tok> for SyntaxKind {
             Tok::Shr => SyntaxKind::Shr,
             Tok::EqEq => SyntaxKind::EqEq,
             Tok::NotEq => SyntaxKind::NotEq,
+            Tok::ColonEq => SyntaxKind::ColonEq,
             Tok::LtEq => SyntaxKind::LtEq,
             Tok::GtEq => SyntaxKind::GtEq,
             Tok::AndAnd => SyntaxKind::AndAnd,
@@ -184,8 +188,10 @@ mod tests {
             kinds("==!=<=>=&&||"),
             [EqEq, NotEq, LtEq, GtEq, AndAnd, OrOr]
         );
-        // The longest match wins: `<>=` is `<` then `>=`.
-        assert_eq!(kinds("<>="), [Lt, GtEq]);
+        // `<>` is another spelling of `!=` (as in ca65); `:=` assigns.
+        assert_eq!(kinds("<> :="), [NotEq, Whitespace, ColonEq]);
+        // The longest match wins: `<<=` is `<<` then `=`.
+        assert_eq!(kinds("<<="), [Shl, Eq]);
         assert_eq!(kinds("< > ! = ~ ^ | & / * + -"), {
             let mut v = Vec::new();
             for k in [

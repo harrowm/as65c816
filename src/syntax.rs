@@ -39,6 +39,7 @@ pub enum SyntaxKind {
     Shr,
     EqEq,
     NotEq,
+    ColonEq,
     LtEq,
     GtEq,
     AndAnd,
@@ -78,7 +79,7 @@ pub enum SyntaxKind {
 
 impl SyntaxKind {
     /// Every kind, in declaration order (`ALL[k as usize] == k`).
-    pub const ALL: [SyntaxKind; 55] = {
+    pub const ALL: [SyntaxKind; 56] = {
         use SyntaxKind::*;
         [
             Whitespace,
@@ -112,6 +113,7 @@ impl SyntaxKind {
             Shr,
             EqEq,
             NotEq,
+            ColonEq,
             LtEq,
             GtEq,
             AndAnd,

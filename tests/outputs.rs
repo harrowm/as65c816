@@ -39,6 +39,26 @@ fn the_listing_shows_address_bytes_and_source() {
 }
 
 #[test]
+fn listing_columns_line_up_exactly() {
+    // Address, two spaces, the bytes padded to the width of a full row (8 bytes: 23 characters),
+    // two spaces, the source.
+    let text = listing(&build(".org $8000\n nop\n lda #$12\n"));
+    assert_eq!(
+        text,
+        format!(
+            "008000  {:<23}   nop\n008001  {:<23}   lda #$12\n",
+            "EA", "A9 12"
+        )
+    );
+    // A full row of eight bytes (8 * 3 - 1 = 23 characters) is not padded further.
+    let text = listing(&build(".org $8000\n .db 1,2,3,4,5,6,7,8\n"));
+    assert_eq!(
+        text,
+        "008000  01 02 03 04 05 06 07 08   .db 1,2,3,4,5,6,7,8\n"
+    );
+}
+
+#[test]
 fn a_label_on_its_own_line_gets_a_row() {
     let assembly = build(".org $9000\nhere:\n nop\n");
     let text = listing(&assembly);
