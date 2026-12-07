@@ -271,3 +271,119 @@ fn only_a_name_in_the_first_column_is_assigned() {
     assert!(!codes(" x := 5\n").is_empty());
     assert!(!codes(" x .set 5\n").is_empty());
 }
+
+fn with(source: &str, configure: impl FnOnce(&mut Options)) -> (Vec<u8>, Vec<&'static str>) {
+    let mut options = Options::default();
+    configure(&mut options);
+    build(source, &options)
+}
+
+#[test]
+fn ca65_size_prefixes_force_the_addressing_mode() {
+    // `a:` absolute, `f:` long, `z:` direct page; any case. They force a size for a value that
+    // would be smaller, and (unlike `<`) leave the value itself alone.
+    assert_eq!(
+        bytes(" lda a:$12\n lda f:$12\n lda z:$12"),
+        [0xAD, 0x12, 0x00, 0xAF, 0x12, 0, 0, 0xA5, 0x12]
+    );
+    assert_eq!(
+        bytes(" lda A:$12,x\n sta F:$12,x"),
+        [0xBD, 0x12, 0x00, 0x9F, 0x12, 0, 0]
+    );
+    // A forced size too small for the value is an error, not a silent cut.
+    assert_eq!(codes(" lda z:$1234\n"), ["E0012"]);
+    // They are only prefixes in front of an operand: a label `a:` is still a label.
+    assert_eq!(bytes("a: nop\n bra a"), [0xEA, 0x80, 0xFD]);
+}
+
+#[test]
+fn block_moves_may_be_written_with_hashes() {
+    let plain = bytes(" mvn $01,$02\n mvp $03,$04");
+    assert_eq!(plain, [0x54, 0x02, 0x01, 0x44, 0x04, 0x03]);
+    assert_eq!(bytes(" mvn #$01,#$02\n mvp #$03, #$04"), plain);
+    assert_eq!(bytes(" mvn #$01,$02\n mvp $03,#$04"), plain);
+}
+
+#[test]
+fn signature_bytes_need_no_hash() {
+    let expected = [0x00, 0x12, 0x02, 0x34, 0x42, 0x56];
+    assert_eq!(bytes(" brk $12\n cop $34\n wdm $56"), expected);
+    // The `#` form still works.
+    assert_eq!(bytes(" brk #$12\n cop #$34\n wdm #$56"), expected);
+}
+
+#[test]
+fn faraddr_and_the_linkage_directives() {
+    assert_eq!(bytes(" .faraddr $123456, 7"), [0x56, 0x34, 0x12, 7, 0, 0]);
+    // One file is one program: these are accepted and change nothing.
+    let source = "lab: nop\n.export lab: far\n.exportzp z\n.import other: abs\n.global g\n.globalzp h\n .db 1";
+    assert_eq!(bytes(source), [0xEA, 1]);
+}
+
+#[test]
+fn digits_in_a_literal_can_be_ignored() {
+    let source = " lda $0012\n lda $000012\n sta $000034,x";
+    // By default the digits say what size was meant.
+    assert_eq!(
+        bytes(source),
+        [0xAD, 0x12, 0, 0xAF, 0x12, 0, 0, 0x9F, 0x34, 0, 0]
+    );
+    // As in ca65, sizing by value alone: all of these fit direct page.
+    let (out, errors) = with(source, |o| o.width_hints = false);
+    assert!(errors.is_empty());
+    assert_eq!(out, [0xA5, 0x12, 0xA5, 0x12, 0x95, 0x34]);
+}
+
+#[test]
+fn bank_relative_labels_drop_the_bank_in_a_16_bit_operand() {
+    use as65c816::layout::{Area, Layout};
+    let layout = Layout {
+        areas: vec![Area {
+            name: "ROM".into(),
+            start: 0x01_8000,
+            size: 0x100,
+            ..Default::default()
+        }],
+        segments: vec![("CODE".into(), "ROM".into())],
+        ..Default::default()
+    };
+    let source = ".segment \"CODE\"\nlab: nop\n jmp lab\n lda lab\n lda f:lab\n jsl lab\n jml lab\n lda.l lab\n";
+    let build_with = |relative: bool| {
+        let mut options = Options::default();
+        options.layout = Some(layout.clone());
+        options.bank_relative_labels = relative;
+        build(source, &options)
+    };
+    // Off (the default): a label above $FFFF needs the long forms (`jmp` becomes `jml`; `jsr` is
+    // refused rather than turned into a `jsl` that its `rts` would not match).
+    let (out, errors) = build_with(false);
+    assert!(errors.is_empty(), "{errors:?}");
+    #[rustfmt::skip]
+    let long = [
+        0xEA, 0x5C, 0, 0x80, 1, 0xAF, 0, 0x80, 1, 0xAF, 0, 0x80, 1,
+        0x22, 0, 0x80, 1, 0x5C, 0, 0x80, 1, 0xAF, 0, 0x80, 1,
+    ];
+    assert_eq!(out, long);
+    // On: 16 bits, except where 24 were asked for.
+    let (out, errors) = build_with(true);
+    assert!(errors.is_empty(), "{errors:?}");
+    #[rustfmt::skip]
+    let relative = [
+        0xEA, 0x4C, 0, 0x80, 0xAD, 0, 0x80, 0xAF, 0, 0x80, 1,
+        0x22, 0, 0x80, 1, 0x5C, 0, 0x80, 1, 0xAF, 0, 0x80, 1,
+    ];
+    assert_eq!(out, relative);
+    // A plain constant is not a label: it is sized by its value.
+    let (out, errors) = with("c = $018000\n jmp c\n lda c", |o| {
+        o.bank_relative_labels = true;
+    });
+    assert!(errors.is_empty());
+    assert_eq!(out, [0x5C, 0, 0x80, 1, 0xAF, 0, 0x80, 1]);
+    // `jsr` to a label that needs a bank byte is an error unless the bank is to be dropped.
+    let jsr = ".segment \"CODE\"\nlab: nop\n jsr lab\n";
+    let mut options = Options::default();
+    options.layout = Some(layout);
+    assert_eq!(build(jsr, &options).1, ["E0014"]);
+    options.bank_relative_labels = true;
+    assert_eq!(build(jsr, &options).0, [0xEA, 0x20, 0, 0x80]);
+}

@@ -151,6 +151,11 @@ struct BuildArgs {
     /// Refuse instructions the CPU does not have.
     #[arg(long, value_enum, default_value = "65c816")]
     cpu: Cpu,
+    /// Size operands the way ca65 does: by value alone (`lda $0012` is direct page, not absolute
+    /// because it was written with four digits), and a label in a `--config` segment is an address
+    /// within its bank (`jsr label` stays a `jsr` even above $FFFF).
+    #[arg(long)]
+    ca65_sizing: bool,
     /// The byte that fills gaps between `.org` regions.
     #[arg(long, default_value = "0", value_parser = parse_byte)]
     fill: u8,
@@ -253,6 +258,8 @@ fn build(args: &BuildArgs) -> ExitCode {
     let mut options = Options::default();
     options.cpu = args.cpu.into();
     options.defines = args.define.clone();
+    options.width_hints = !args.ca65_sizing;
+    options.bank_relative_labels = args.ca65_sizing;
     if let Some(path) = &args.config {
         let parsed = std::fs::read_to_string(path)
             .map_err(|e| e.to_string())

@@ -6,11 +6,22 @@
 
 use std::collections::HashMap;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Area {
     pub name: String,
     pub start: u32,
     pub size: u32,
+    /// Pad the area out to its full size in a ROM image (ld65's `fill = yes`).
+    pub fill: bool,
+}
+
+/// Where a segment sits within its area, beyond "after the one before".
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Placement {
+    /// A fixed address (ld65's `start`). It must not be below the end of the segment before.
+    pub start: Option<u32>,
+    /// Round the address up to a multiple of this (ld65's `align`).
+    pub align: Option<u32>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -18,9 +29,22 @@ pub struct Layout {
     pub areas: Vec<Area>,
     /// `(segment, area)` in placement order.
     pub segments: Vec<(String, String)>,
+    /// Extra placement rules, by segment name.
+    pub placements: HashMap<String, Placement>,
 }
 
 impl Layout {
+    /// Where a segment of `size` bytes goes, given the end of the one before it.
+    fn place(&self, segment: &str, cursor: i64) -> i64 {
+        let rule = self.placements.get(segment).copied().unwrap_or_default();
+        let mut at = rule.start.map_or(cursor, i64::from);
+        if let Some(align) = rule.align.filter(|a| *a > 1) {
+            let align = i64::from(align);
+            at = (at + align - 1) / align * align;
+        }
+        at
+    }
+
     /// The base address of every segment, given the size of each so far.
     pub(crate) fn bases(&self, sizes: &HashMap<String, i64>) -> HashMap<String, i64> {
         let mut next: HashMap<&str, i64> = self
@@ -30,11 +54,18 @@ impl Layout {
             .collect();
         let mut bases = HashMap::new();
         for (segment, area) in &self.segments {
-            let Some(cursor) = next.get_mut(area.as_str()) else {
+            let Some(cursor) = next.get(area.as_str()).copied() else {
                 continue; // a segment in an area that does not exist: `check` reports it
             };
-            bases.insert(segment.clone(), *cursor);
-            *cursor += sizes.get(segment).copied().unwrap_or(0);
+            let size = sizes.get(segment).copied().unwrap_or(0);
+            // A segment with nothing in it takes no room, and is not moved by `align`.
+            let at = if size == 0 && !self.placements.contains_key(segment) {
+                cursor
+            } else {
+                self.place(segment, cursor)
+            };
+            bases.insert(segment.clone(), at);
+            next.insert(area.as_str(), at + size);
         }
         bases
     }
@@ -54,13 +85,23 @@ impl Layout {
                 problems.push(format!("segment `{}` is placed twice", segment.0));
             }
         }
+        let bases = self.bases(sizes);
         for area in &self.areas {
-            let used: i64 = self
-                .segments
-                .iter()
-                .filter(|(_, a)| a == &area.name)
-                .map(|(s, _)| sizes.get(s).copied().unwrap_or(0))
-                .sum();
+            let mut end = i64::from(area.start);
+            for (segment, _) in self.segments.iter().filter(|(_, a)| a == &area.name) {
+                let size = sizes.get(segment).copied().unwrap_or(0);
+                let Some(&base) = bases.get(segment) else {
+                    continue;
+                };
+                if base < end && size > 0 {
+                    problems.push(format!(
+                        "segment `{segment}` starts at ${base:X}, inside the segment before it \
+                         (which runs to ${end:X})"
+                    ));
+                }
+                end = end.max(base + size);
+            }
+            let used = end - i64::from(area.start);
             if used > i64::from(area.size) {
                 problems.push(format!(
                     "area `{}` is {used} bytes full, but holds only {} (over by {})",
@@ -85,11 +126,13 @@ mod tests {
                     name: "ROM".into(),
                     start: 0x8000,
                     size: 0x100,
+                    fill: false,
                 },
                 Area {
                     name: "RAM".into(),
                     start: 0x0200,
                     size: 0x10,
+                    fill: false,
                 },
             ],
             segments: vec![
@@ -97,6 +140,7 @@ mod tests {
                 ("DATA".into(), "ROM".into()),
                 ("BSS".into(), "RAM".into()),
             ],
+            placements: HashMap::new(),
         }
     }
 
@@ -112,6 +156,46 @@ mod tests {
         assert_eq!(bases["BSS"], 0x0200);
         let bases = layout().bases(&HashMap::new());
         assert_eq!((bases["CODE"], bases["DATA"]), (0x8000, 0x8000));
+    }
+
+    #[test]
+    fn fixed_starts_and_alignment() {
+        let mut l = layout();
+        l.placements.insert(
+            "DATA".into(),
+            Placement {
+                start: Some(0x8040),
+                align: None,
+            },
+        );
+        let bases = l.bases(&sizes(&[("CODE", 0x20), ("DATA", 5)]));
+        assert_eq!(bases["DATA"], 0x8040);
+        assert!(l.check(&sizes(&[("CODE", 0x20), ("DATA", 5)])).is_empty());
+        // Starting inside the segment before is an error; so is running past the end.
+        let p = l.check(&sizes(&[("CODE", 0x50), ("DATA", 5)]));
+        assert_eq!(p.len(), 1, "{p:?}");
+        assert!(p[0].contains("inside the segment before"), "{p:?}");
+        let p = l.check(&sizes(&[("CODE", 0x20), ("DATA", 0xC1)]));
+        assert!(p[0].contains("over by 1"), "{p:?}");
+        // Alignment rounds up, and leaves an address that is already aligned.
+        let mut l = layout();
+        l.placements.insert(
+            "DATA".into(),
+            Placement {
+                start: None,
+                align: Some(0x10),
+            },
+        );
+        assert_eq!(
+            l.bases(&sizes(&[("CODE", 0x21), ("DATA", 1)]))["DATA"],
+            0x8030
+        );
+        assert_eq!(
+            l.bases(&sizes(&[("CODE", 0x20), ("DATA", 1)]))["DATA"],
+            0x8020
+        );
+        // A segment with nothing in it, and no rule, takes no room.
+        assert_eq!(layout().bases(&sizes(&[("CODE", 0x21)]))["DATA"], 0x8021);
     }
 
     #[test]

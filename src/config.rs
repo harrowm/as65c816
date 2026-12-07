@@ -6,14 +6,18 @@
 //! start = 0x8000
 //! size = 0x8000
 //!
+//! fill = true         # optional: pad the area to its full size in a ROM image
+//!
 //! [[segment]]      # placed in this order within an area
 //! name = "CODE"
 //! area = "ROM"
+//! start = 0xFFC0   # optional: a fixed address
+//! align = 0x100    # optional: round the address up to a multiple of this
 //! ```
 
 use serde::Deserialize;
 
-use crate::layout::{Area, Layout};
+use crate::layout::{Area, Layout, Placement};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -30,6 +34,8 @@ struct AreaEntry {
     name: String,
     start: u32,
     size: u32,
+    #[serde(default)]
+    fill: bool,
 }
 
 #[derive(Deserialize)]
@@ -37,6 +43,10 @@ struct AreaEntry {
 struct SegmentEntry {
     name: String,
     area: String,
+    /// A fixed address within the area.
+    start: Option<u32>,
+    /// Round the address up to a multiple of this.
+    align: Option<u32>,
 }
 
 /// Parse a layout. The error is a message that says what is wrong and where.
@@ -57,9 +67,19 @@ pub fn parse_layout(text: &str) -> Result<Layout, String> {
             name: a.name,
             start: a.start,
             size: a.size,
+            fill: a.fill,
         });
     }
     for s in file.segment {
+        if s.start.is_some() || s.align.is_some() {
+            layout.placements.insert(
+                s.name.clone(),
+                Placement {
+                    start: s.start,
+                    align: s.align,
+                },
+            );
+        }
         layout.segments.push((s.name, s.area));
     }
     Ok(layout)
@@ -82,7 +102,8 @@ mod tests {
             Area {
                 name: "ROM".into(),
                 start: 0x8000,
-                size: 0x8000
+                size: 0x8000,
+                fill: false
             }
         );
         assert_eq!(
@@ -90,6 +111,25 @@ mod tests {
             [("CODE".into(), "ROM".into()), ("BSS".into(), "RAM".into())]
         );
         assert_eq!(parse_layout("").unwrap(), Layout::default());
+    }
+
+    #[test]
+    fn fill_start_and_align() {
+        let layout = parse_layout(
+            "[[area]]\nname='ROM'\nstart=0x8000\nsize=0x8000\nfill=true\n\
+             [[segment]]\nname='A'\narea='ROM'\nalign=0x100\nstart=0x8010\n\
+             [[segment]]\nname='B'\narea='ROM'\n",
+        )
+        .unwrap();
+        assert!(layout.areas[0].fill);
+        assert_eq!(
+            layout.placements["A"],
+            Placement {
+                start: Some(0x8010),
+                align: Some(0x100)
+            }
+        );
+        assert!(!layout.placements.contains_key("B"));
     }
 
     #[test]

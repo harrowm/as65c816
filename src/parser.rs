@@ -97,6 +97,21 @@ impl<'a> Parser<'a> {
             })
     }
 
+    /// Is this `a:`, `f:` or `z:` written together (and followed by an operand)?
+    fn at_ca65_prefix(&self) -> bool {
+        let (Some(name), Some(colon)) = (self.tokens.get(self.pos), self.tokens.get(self.pos + 1))
+        else {
+            return false;
+        };
+        name.kind == Ident
+            && colon.kind == Colon
+            && matches!(name.text, "a" | "A" | "f" | "F" | "z" | "Z")
+            && !matches!(
+                self.tokens.get(self.pos + 2).map(|t| t.kind),
+                None | Some(Whitespace | Newline | Comment)
+            )
+    }
+
     fn at(&self, kind: SyntaxKind) -> bool {
         self.peek() == Some(kind)
     }
@@ -221,10 +236,21 @@ impl<'a> Parser<'a> {
         self.start(Directive);
         let is_macro = self.tokens[self.pos].text.eq_ignore_ascii_case(".macro");
         let is_define = self.tokens[self.pos].text.eq_ignore_ascii_case(".define");
+        let is_linkage = [
+            ".export",
+            ".exportzp",
+            ".import",
+            ".importzp",
+            ".global",
+            ".globalzp",
+        ]
+        .iter()
+        .any(|n| self.tokens[self.pos].text.eq_ignore_ascii_case(n));
         self.bump(); // .name
         self.skip_ws();
-        if is_define {
-            // `.define NAME replacement`: the replacement is text, not an expression.
+        if is_define || is_linkage {
+            // `.define NAME replacement`: the replacement is text, not an expression. (And so is
+            // `.export name: far`, which means nothing here.)
             while !matches!(self.peek(), None | Some(Newline | Comment)) {
                 self.bump();
             }
@@ -263,9 +289,17 @@ impl<'a> Parser<'a> {
     fn operand(&mut self) {
         match self.peek() {
             Some(Hash) => {
-                self.start(OperandImmediate);
+                let checkpoint = self.builder.checkpoint();
                 self.bump();
                 self.expr();
+                self.skip_ws();
+                if self.at(Comma) {
+                    // ca65 writes a block move as `mvn #src, #dst`.
+                    self.start_at(checkpoint, OperandBlockMove);
+                    self.block_move_rest();
+                } else {
+                    self.start_at(checkpoint, OperandImmediate);
+                }
                 self.finish();
             }
             Some(LParen) => self.indirect(),
@@ -310,12 +344,44 @@ impl<'a> Parser<'a> {
     }
 
     /// `[prefix] e [,x|,y|,s]`, or `e,e` (block move).
+    /// From the comma of `src, dst`.
+    fn block_move_rest(&mut self) {
+        self.bump();
+        self.skip_ws();
+        self.block_move_after_comma();
+    }
+
+    /// The second operand, and any more (a macro call with three arguments: the lowerer refuses
+    /// them for a real instruction). Each may have a `#`, which means nothing here.
+    fn block_move_after_comma(&mut self) {
+        loop {
+            if self.at(Hash) {
+                self.bump();
+            }
+            self.expr();
+            self.skip_ws();
+            if !self.at(Comma) {
+                break;
+            }
+            self.bump();
+            self.skip_ws();
+        }
+    }
+
     fn plain(&mut self) {
         let checkpoint = self.builder.checkpoint();
         let mut node = OperandPlain;
         if matches!(self.peek(), Some(Lt | Bang | Gt)) {
             self.start_at(checkpoint, OperandPlain);
             self.start(SizePrefix);
+            self.bump();
+            self.finish();
+            self.expr();
+        } else if self.at_ca65_prefix() {
+            // ca65's `a:`, `f:` and `z:`: force absolute, long or direct page.
+            self.start_at(checkpoint, OperandPlain);
+            self.start(SizePrefix);
+            self.bump();
             self.bump();
             self.finish();
             self.expr();
@@ -333,15 +399,7 @@ impl<'a> Parser<'a> {
             self.bump();
             self.skip_ws();
             if node == OperandBlockMove {
-                self.expr();
-                // More than two (a macro call with three arguments): the lowerer refuses it
-                // for a real instruction.
-                self.skip_ws();
-                while self.at(Comma) {
-                    self.bump();
-                    self.expr();
-                    self.skip_ws();
-                }
+                self.block_move_after_comma();
             } else {
                 self.index_register();
             }

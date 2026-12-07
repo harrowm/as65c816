@@ -46,12 +46,16 @@ jobs:
       - name: Fetch Klaus Dormann's tests (ca65 form; assembled and run by tests/corpus.rs)
         if: matrix.os == 'ubuntu-latest'
         run: git clone --depth 1 https://github.com/amb5l/6502_65C02_functional_tests.git "$RUNNER_TEMP/dormann"
+      - name: Fetch gilyon's snes-tests (a 256 KiB 65816 ROM; assembled by tests/snes_corpus.rs)
+        if: matrix.os == 'ubuntu-latest'
+        run: git clone --depth 1 https://github.com/gilyon/snes-tests.git "$RUNNER_TEMP/snes-tests"
       - run: cargo test --all-features --no-fail-fast
         env:
           # On Linux the differential and corpus tests must run, not skip.
           REQUIRE_CA65: ${{ matrix.os == 'ubuntu-latest' && '1' || '' }}
           REQUIRE_CORPUS: ${{ matrix.os == 'ubuntu-latest' && '1' || '' }}
           DORMANN_DIR: ${{ runner.temp }}/dormann/ca65
+          SNES_TESTS_DIR: ${{ runner.temp }}/snes-tests
 
   msrv:
     name: Minimum supported Rust (1.96)

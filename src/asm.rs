@@ -37,6 +37,15 @@ pub struct Options {
     pub defines: Vec<(String, i64)>,
     /// Where named segments (`.segment "CODE"`) go. Without one, `.segment` is an error.
     pub layout: Option<Layout>,
+    /// Treat the number of digits in a literal as a size: `lda $0012` is absolute and `$000012`
+    /// long, even though both fit in a byte. Default on. Turn it off to size by value alone, as
+    /// ca65 does.
+    pub width_hints: bool,
+    /// A label defined inside a layout segment is an address within the bank the code runs in
+    /// (as in ca65, where the linker drops the bank byte): `jsr label` and `lda label` stay
+    /// 16-bit even if the label is above $FFFF, instead of becoming `jsl` and a long address.
+    /// `f:label`, `lda.l`, `jsl` and `jml` still take all 24 bits. Default off.
+    pub bank_relative_labels: bool,
 }
 
 impl Default for Options {
@@ -45,6 +54,8 @@ impl Default for Options {
             cpu: CpuLevel::W65C816,
             defines: Vec::new(),
             layout: None,
+            width_hints: true,
+            bank_relative_labels: false,
         }
     }
 }
@@ -155,7 +166,18 @@ fn assemble_once(
     let mut settled = false;
     for _ in 0..MAX_PASSES {
         let bases = options.layout.as_ref().map(|l| l.bases(&sizes));
-        let pass = Pass::run(&stmts, &symbols, &mut floors, options.cpu, false, bases);
+        let pass = Pass::run(
+            &stmts,
+            &symbols,
+            &mut floors,
+            (
+                options.cpu,
+                options.width_hints,
+                options.bank_relative_labels,
+            ),
+            false,
+            bases,
+        );
         settled = pass.symbols == symbols && !pass.grew && pass.sizes == sizes;
         symbols = pass.symbols;
         sizes = pass.sizes;
@@ -173,7 +195,18 @@ fn assemble_once(
     }
 
     let bases = options.layout.as_ref().map(|l| l.bases(&sizes));
-    let last = Pass::run(&stmts, &symbols, &mut floors, options.cpu, true, bases);
+    let last = Pass::run(
+        &stmts,
+        &symbols,
+        &mut floors,
+        (
+            options.cpu,
+            options.width_hints,
+            options.bank_relative_labels,
+        ),
+        true,
+        bases,
+    );
     for problem in layout.check(&last.sizes) {
         sink.report(Diagnostic::error("E0022", problem));
         result.errors += 1;
@@ -213,6 +246,10 @@ fn cpu_name(level: CpuLevel) -> &'static str {
 
 struct Pass<'a> {
     cpu: CpuLevel,
+    width_hints: bool,
+    bank_relative: bool,
+    /// Labels defined inside a layout segment (see [`Options::bank_relative_labels`]).
+    relocatable: HashSet<String>,
     /// The last pass emits bytes and reports errors; earlier ones tolerate undefined symbols.
     last: bool,
     symbols: HashMap<String, i64>,
@@ -314,12 +351,15 @@ impl<'a> Pass<'a> {
         stmts: &[Stmt],
         symbols_in: &HashMap<String, i64>,
         floors: &'a mut Vec<u8>,
-        cpu: CpuLevel,
+        (cpu, width_hints, bank_relative): (CpuLevel, bool, bool),
         last: bool,
         bases: Option<HashMap<String, i64>>,
     ) -> Pass<'a> {
         let mut pass = Pass {
             cpu,
+            width_hints,
+            bank_relative,
+            relocatable: HashSet::new(),
             last,
             has_layout: bases.is_some(),
             symbols: symbols_in.clone(),
@@ -489,6 +529,9 @@ impl<'a> Pass<'a> {
             Item::Label(name) => {
                 self.define(name, self.pc, loc);
                 self.labels.insert(name.clone());
+                if self.segment.is_some() {
+                    self.relocatable.insert(name.clone());
+                }
                 if self.last {
                     let address = u32::try_from(self.pc).unwrap_or(u32::MAX);
                     self.listing.push(ListEntry {
@@ -633,6 +676,14 @@ impl<'a> Pass<'a> {
             return;
         }
         self.emit(&vec![fill; count as usize], loc);
+    }
+
+    /// What, besides its value, says how big an operand is.
+    fn hints(&self, expr: &Expr) -> Hints {
+        Hints {
+            digits: expr.literal_digits().filter(|_| self.width_hints),
+            bank_relative: self.bank_relative && expr.any_name(&|n| self.relocatable.contains(n)),
+        }
     }
 
     fn instruction(&mut self, index: usize, instr: &Instr, loc: Loc) {
@@ -800,15 +851,7 @@ impl<'a> Pass<'a> {
                     Some(Index::S) => PLAIN_S,
                 };
                 let (value, unresolved) = value_of(self, expr)?;
-                sized(
-                    mn,
-                    list,
-                    value,
-                    !unresolved,
-                    expr.literal_digits(),
-                    force,
-                    floor,
-                )
+                sized(mn, list, value, !unresolved, self.hints(expr), force, floor)
             }
             Operand::Indirect { expr, kind } => {
                 let list = match kind {
@@ -823,7 +866,7 @@ impl<'a> Pass<'a> {
                     list,
                     value,
                     !unresolved,
-                    expr.literal_digits(),
+                    self.hints(expr),
                     instr.suffix,
                     floor,
                 )
@@ -836,7 +879,7 @@ impl<'a> Pass<'a> {
                     list,
                     value,
                     !unresolved,
-                    expr.literal_digits(),
+                    self.hints(expr),
                     instr.suffix,
                     floor,
                 )
@@ -924,6 +967,15 @@ fn wrap_in_bank(disp: i64, target: i64, next: i64) -> i64 {
     (disp + 32768).rem_euclid(65536) - 32768
 }
 
+/// What besides its value says how big an operand is.
+#[derive(Clone, Copy)]
+struct Hints {
+    /// The hex digits it was written with.
+    digits: Option<u8>,
+    /// It is an address within the current bank: only the low 16 bits are the operand.
+    bank_relative: bool,
+}
+
 /// Pick the smallest form in `list` that holds `value` (never below `floor`), promoting
 /// `JMP`/`JSR` to `JML`/`JSL` when only the long form will do.
 fn sized(
@@ -931,7 +983,7 @@ fn sized(
     list: &ModeList,
     value: i64,
     known: bool,
-    digits: Option<u8>,
+    hints: Hints,
     force: Option<Force>,
     floor: u8,
 ) -> Result<Chosen, Fail> {
@@ -946,13 +998,13 @@ fn sized(
     }
     let need = if !known || value <= 0xFF {
         0
-    } else if value <= 0xFFFF {
+    } else if value <= 0xFFFF || (hints.bank_relative && force != Some(Force::Long)) {
         1
     } else {
         2
     };
     // `$0012` was written with four digits: the programmer asked for an absolute address.
-    let hinted = match digits {
+    let hinted = match hints.digits {
         Some(0..=2) | None => 0,
         Some(3..=4) => 1,
         Some(_) => 2,
@@ -982,7 +1034,9 @@ fn sized(
                 })
                 .map(|&(mode, bytes)| (m, mode, bytes - 1))
         };
-        find(mn).or_else(|| promote(mn).and_then(find))
+        // `jsr` is never turned into `jsl` on its own: the routine ends in `rts`, which would pop
+        // two bytes where `jsl` pushed three. `jmp` to `jml` changes nothing on the stack.
+        find(mn).or_else(|| promote(mn).filter(|m| *m != Mnemonic::JSL).and_then(find))
     };
     let base = force.map_or(need.max(floor), Force::class);
     let found = if force.is_none() {
@@ -994,10 +1048,22 @@ fn sized(
         Some((mnemonic, mode, class)) => Ok(Chosen {
             mnemonic,
             mode,
-            operand: value,
+            // A bank-relative address in a 16-bit operand: the bank byte is dropped.
+            operand: if hints.bank_relative && class < 2 {
+                value & 0xFFFF
+            } else {
+                value
+            },
             class,
             known,
         }),
+        None if mn == Mnemonic::JSR && need == 2 => fail(
+            "E0014",
+            format!(
+                "`jsr` reaches only the current bank, and ${value:X} is in another one: use `jsl` \
+                 (and end the routine with `rtl`), or write `jsr` with the 16-bit address"
+            ),
+        ),
         None => fail(
             "E0014",
             format!(

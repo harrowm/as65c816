@@ -163,7 +163,10 @@ fn jumps_and_calls_promote_to_their_long_forms() {
     assert_eq!(bytes(" jmp $1234"), [0x4C, 0x34, 0x12]);
     assert_eq!(bytes(" jmp $123456"), [0x5C, 0x56, 0x34, 0x12]);
     assert_eq!(bytes(" jsr $1234"), [0x20, 0x34, 0x12]);
-    assert_eq!(bytes(" jsr $123456"), [0x22, 0x56, 0x34, 0x12]);
+    // `jmp` can become `jml` (nothing on the stack changes), but `jsr` never becomes `jsl`: the
+    // routine's `rts` would pop two bytes where `jsl` pushed three.
+    assert_eq!(codes(" jsr $123456"), ["E0014"]);
+    assert_eq!(bytes(" jsl $123456"), [0x22, 0x56, 0x34, 0x12]);
     assert_eq!(bytes(" jml $1234"), [0x5C, 0x34, 0x12, 0x00]);
     assert_eq!(bytes(" jsl $1234"), [0x22, 0x34, 0x12, 0x00]);
     assert_eq!(bytes(" jmp.l $1234"), [0x5C, 0x34, 0x12, 0x00]);

@@ -462,6 +462,34 @@ Still unsupported from ca65: anonymous labels (`:`, `:+`, `:-`), `.define` with 
 
 
 
+### Real 65816 programs: gilyon's `snes-tests` CPU test (`tests/snes_corpus.rs`)
+
+The `cputest` ROM (68,000 lines of generated test code, a font, a header; 256 KiB over 8 LoROM banks) assembles
+to the same 262,144 bytes as ca65 + ld65, in about 0.3 s including running ca65/ld65 and the Python generator
+for the reference. The layout is the project's `lorom.cfg` written as a `Layout`. It needed:
+
+- **Layouts like ld65's:** an area may be `fill`ed (padded to its size in a ROM image), and a segment may have a
+  fixed `start` and an `align` (`[[segment]]` keys in `--config`; `Layout::placements`). Overlap with the segment
+  before and overflow of the area are errors with the numbers in them. (An ld65 `.cfg` is not read; the test builds
+  the equivalent `Layout`.)
+- **`a:`, `f:`, `z:` operand prefixes** (ca65's force-absolute/long/direct page), any case, only in front of an operand.
+- **`mvn #src,#dst`** (either operand may have the `#`), and **`brk`/`cop`/`wdm` with a plain signature byte**
+  (`wdm $12`); the `#` form still works. This closes two of the differences listed in `tests/differential.rs`.
+- **`.faraddr`** (3 bytes, = `.long`), and **`.export/.exportzp/.import/.importzp/.global/.globalzp`**, accepted
+  and ignored (one file is one program; `: far` and the like are not looked at).
+- **ca65's operand sizing, as options** (`Options::width_hints = false`, `Options::bank_relative_labels = true`; the
+  CLI's `--ca65-sizing` sets both): ca65 sizes by value, ignoring leading zeros (`lda $0033` is direct page), and
+  a label in a relocatable segment is an address within its bank: `jsr bank1_label` stays a `jsr` and the linker
+  drops the bank byte. By default this assembler does the opposite on both counts (the digits written are a size;
+  `jmp` to a label above $FFFF becomes `jml`), so the two are opt-in.
+  `jsr` to an address above $FFFF is **never** turned into `jsl` (the routine's `rts` would pop two bytes where `jsl`
+  pushed three): it is E0014 unless the bank is being dropped.
+  The bank-relative rule applies only to labels defined inside a layout segment; constants, `.org` code and
+  `f:`/`.l`/`jsl`/`jml` operands keep their full 24 bits.
+
+The test runs in CI on Linux with the repository cloned (`SNES_TESTS_DIR`), and skips elsewhere. `SNES_DUMP=dir`
+writes both ROMs and both symbol tables for comparing.
+
 ### Speed
 
 The Dormann functional test (6108 lines, thousands of macro calls) took 250 ms; it now takes about

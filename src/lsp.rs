@@ -377,6 +377,8 @@ const DIRECTIVES: &[&str] = &[
     ".word",
     ".dl",
     ".long",
+    ".faraddr",
+    ".export",
     ".include",
     ".incbin",
     ".segment",

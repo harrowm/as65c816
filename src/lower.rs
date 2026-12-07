@@ -910,7 +910,7 @@ impl Lowerer<'_> {
         let unit = match name.as_str() {
             ".ds" | ".space" | ".byte" | ".db" => 1,
             ".word" | ".dw" => 2,
-            ".long" | ".dl" => 3,
+            ".long" | ".dl" | ".faraddr" => 3,
             _ => {
                 self.error(
                     "E0003",
@@ -1218,6 +1218,21 @@ impl Lowerer<'_> {
             None => Operand::None,
             Some(op) => self.operand(&op, loc)?,
         };
+        // `brk`, `cop` and `wdm` take a signature byte, which ca65 writes without a `#`.
+        let operand = match operand {
+            Operand::Plain {
+                force: None,
+                expr,
+                index: None,
+            } if matches!(
+                resolved.mnemonic,
+                Mnemonic::BRK | Mnemonic::COP | Mnemonic::WDM
+            ) =>
+            {
+                Operand::Immediate(expr)
+            }
+            other => other,
+        };
         Some(Item::Instr(Instr {
             mnemonic: resolved.mnemonic,
             mode: resolved.mode,
@@ -1284,18 +1299,21 @@ impl Lowerer<'_> {
                 Some(Operand::BlockMove(a, b))
             }
             OperandPlain => {
-                let force = node
+                let prefix = node
                     .children()
                     .find(|c| c.kind() == SizePrefix)
-                    .and_then(|p| first_significant(&p))
-                    .map(|t| match t.kind() {
-                        Lt => Force::Direct,
-                        Bang => Force::Absolute,
-                        _ => Force::Long,
-                    });
+                    .and_then(|p| first_significant(&p));
+                let force = prefix.as_ref().map(|t| match (t.kind(), t.text()) {
+                    (Lt, _) => Force::Direct,
+                    (Bang, _) => Force::Absolute,
+                    (Ident, "z" | "Z") => Force::Direct,
+                    (Ident, "a" | "A") => Force::Absolute,
+                    _ => Force::Long,
+                });
                 let mut expr = self.expr(exprs.first()?, loc)?;
-                // `<x` is the low byte of x, as in ca65, and addresses direct page.
-                if force == Some(Force::Direct) {
+                // `<x` is the low byte of x, as in ca65, and addresses direct page. (`z:x` only
+                // says which mode, and leaves the value alone.)
+                if prefix.is_some_and(|t| t.kind() == Lt) {
                     expr = Expr::Unary(UnOp::Low, Box::new(expr));
                 }
                 let (_, after) = self.registers_plain(node, loc)?;
@@ -1372,6 +1390,14 @@ impl Lowerer<'_> {
             self.define(node, loc);
             return None;
         }
+        // One file is one program, so there is nothing to link: these only say what other files
+        // may see (`.export name: far`), and are accepted.
+        if matches!(
+            name.as_str(),
+            ".export" | ".exportzp" | ".import" | ".importzp" | ".global" | ".globalzp"
+        ) {
+            return None;
+        }
         // How many arguments each directive takes.
         let (min, max) = match name.as_str() {
             ".org" | ".include" | ".segment" | ".error" => (1, 1),
@@ -1379,7 +1405,7 @@ impl Lowerer<'_> {
             | ".code" | ".data" | ".bss" => (0, 0),
             ".ds" | ".space" | ".res" | ".align" => (1, 2),
             ".incbin" => (1, 3),
-            ".db" | ".byte" | ".dw" | ".word" | ".dl" | ".long" => (1, usize::MAX),
+            ".db" | ".byte" | ".dw" | ".word" | ".dl" | ".long" | ".faraddr" => (1, usize::MAX),
             _ if self.macros.contains_key(&name[1..]) => {
                 let args = args
                     .iter()
@@ -1441,7 +1467,7 @@ impl Lowerer<'_> {
                 };
                 Some(Item::Space { count, fill })
             }
-            ".db" | ".byte" | ".dw" | ".word" | ".dl" | ".long" => {
+            ".db" | ".byte" | ".dw" | ".word" | ".dl" | ".long" | ".faraddr" => {
                 let width = match name.as_str() {
                     ".db" | ".byte" => 1,
                     ".dw" | ".word" => 2,

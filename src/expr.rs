@@ -84,6 +84,16 @@ impl Expr {
         }
     }
 
+    /// Does any symbol this refers to satisfy `f`?
+    pub fn any_name(&self, f: &impl Fn(&str) -> bool) -> bool {
+        match self {
+            Expr::Name(name) => f(name),
+            Expr::Num { .. } | Expr::Pc => false,
+            Expr::Unary(_, e) => e.any_name(f),
+            Expr::Binary(_, a, b) => a.any_name(f) || b.any_name(f),
+        }
+    }
+
     /// Evaluate. `unresolved` is set if a symbol was missing and `env.lenient` let it pass.
     pub fn eval(&self, env: &Env, unresolved: &mut bool) -> Result<i64, EvalError> {
         match self {
