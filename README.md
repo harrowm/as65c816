@@ -105,6 +105,41 @@ area = "ROM"
 ```
 
 `as65c816 build game.s --config layout.toml`. Code before any `.segment` stays at its `.org`.
+A segment can also have `start = 0xFFC0` (a fixed address) and `align = 0x100`, and an area `fill = true`
+(padded to its full size in a ROM image).
+
+## The project file
+
+`as65c816.toml`, in the source's directory or any above it, holds what belongs to the program rather than to
+one run, so the command line and the editor assemble it the same way:
+
+```toml
+entry = "src/main.s"      # the file that includes the others
+cpu = "65c816"            # 6502, 65c02 or 65c816
+include = ["inc", "lib"]  # for .include and .incbin, relative to this file
+ca65_sizing = false       # size operands as ca65 does (by value; labels are bank-relative)
+
+[defines]                 # like -D
+DEBUG = 1
+
+[[area]]                  # the layout, as for --config
+name = "ROM"
+start = 0x8000
+size = 0x8000
+[[segment]]
+name = "CODE"
+area = "ROM"
+```
+
+Flags override it (`--cpu`, `-D`), add to it (`-I`), or switch it off (`--no-project`). In the editor, a file
+that the `entry` includes is assembled from the entry, so its symbols resolve and its errors are real.
+
+## The language server
+
+`as65c816 lsp`: diagnostics as you type, formatting, outline, go to definition, **find references**,
+**rename** (labels, `@locals`, constants, macros; refuses instructions and names already taken), **hover**
+(a symbol's definition; an instruction's forms with opcodes and sizes; what a directive does) and completion.
+Names are resolved within the open file (not across files).
 
 ## Output
 
