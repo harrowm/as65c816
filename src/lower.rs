@@ -127,6 +127,11 @@ pub(crate) enum Item {
         width: u8,
         items: Vec<DataItem>,
     },
+    /// `.align n[, fill]`: pad to a multiple of `n`.
+    Align {
+        boundary: Expr,
+        fill: Option<Expr>,
+    },
     Space {
         count: Expr,
         fill: Option<Expr>,
@@ -1309,7 +1314,7 @@ impl Lowerer<'_> {
             ".org" | ".include" | ".segment" | ".error" => (1, 1),
             ".a8" | ".a16" | ".i8" | ".i16" | ".p02" | ".pc02" | ".p816" | ".zeropage"
             | ".code" | ".data" | ".bss" => (0, 0),
-            ".ds" | ".space" | ".res" => (1, 2),
+            ".ds" | ".space" | ".res" | ".align" => (1, 2),
             ".incbin" => (1, 3),
             ".db" | ".byte" | ".dw" | ".word" | ".dl" | ".long" => (1, usize::MAX),
             _ if self.macros.contains_key(&name[1..]) => {
@@ -1356,6 +1361,14 @@ impl Lowerer<'_> {
                 let message = self.string_arg(&args[0], loc, "a message in quotes")?;
                 self.error("E0023", message, Some(loc));
                 None
+            }
+            ".align" => {
+                let boundary = self.expr(&args[0], loc)?;
+                let fill = match args.get(1) {
+                    Some(node) => Some(self.expr(node, loc)?),
+                    None => None,
+                };
+                Some(Item::Align { boundary, fill })
             }
             ".ds" | ".space" | ".res" => {
                 let count = self.expr(&args[0], loc)?;

@@ -542,6 +542,7 @@ impl<'a> Pass<'a> {
             Item::Bytes(bytes) => self.emit(bytes, loc),
             Item::Data { width, items } => self.data(*width, items, loc),
             Item::Space { count, fill } => self.space(count, fill.as_ref(), loc),
+            Item::Align { boundary, fill } => self.align(boundary, fill.as_ref(), loc),
             Item::Instr(instr) => self.instruction(index, instr, loc),
         }
     }
@@ -569,6 +570,30 @@ impl<'a> Pass<'a> {
             }
         }
         self.emit(&bytes, loc);
+    }
+
+    /// Pad with `fill` (0 if none) up to a multiple of `boundary`.
+    fn align(&mut self, boundary: &Expr, fill: Option<&Expr>, loc: Loc) {
+        let Some((boundary, unresolved)) = self.eval(boundary, loc) else {
+            return;
+        };
+        if unresolved {
+            return;
+        }
+        if !(1..=0x1_0000).contains(&boundary) {
+            self.error(
+                "E0012",
+                format!("`.align` boundary {boundary} is out of range (1 to 65536)"),
+                loc,
+            );
+            return;
+        }
+        let pad = (-self.pc).rem_euclid(boundary);
+        let count = Expr::Num {
+            value: pad,
+            digits: None,
+        };
+        self.space(&count, fill, loc);
     }
 
     fn space(&mut self, count: &Expr, fill: Option<&Expr>, loc: Loc) {

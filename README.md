@@ -72,6 +72,7 @@ shifts, `+ -`, `* /`, unary.
 | `.a8 .a16 .i8 .i16` | say what M and X are |
 | `.db .byte`, `.dw .word`, `.dl .long` | data (strings allowed in `.db`) |
 | `.ds n[, fill]` | reserve `n` bytes |
+| `.align n[, fill]` | pad up to a multiple of `n` |
 | `.include "f"`, `.incbin "f"[, offset[, length]]` | files |
 | `name = expr` | a constant |
 | `.if .elseif .else .endif`, `.ifdef .ifndef` | conditionals (values known while reading: numbers, constants, `-D`) |

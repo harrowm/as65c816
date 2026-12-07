@@ -236,3 +236,19 @@ here:   .dw here
         ["E0019"]
     );
 }
+
+#[test]
+fn align_pads_to_a_multiple() {
+    assert_eq!(bytes(" .org $8001\n .align 4\n .db 1"), [0, 0, 0, 1]);
+    assert_eq!(bytes(" .org $8004\n .align 4\n .db 1"), [1]); // already there
+    assert_eq!(bytes(" .org $8001\n .align 2, $EA\n .db 1"), [0xEA, 1]);
+    // It follows the layout: the label after it is on the boundary, whatever came before.
+    assert_eq!(
+        bytes(" .org $8000\n lda later\n .align 8\nlater: .dw later"),
+        [0xAD, 0x08, 0x80, 0, 0, 0, 0, 0, 0x08, 0x80]
+    );
+    assert_eq!(codes(" .align 0\n"), ["E0012"]);
+    assert_eq!(codes(" .align 70000\n"), ["E0012"]);
+    assert_eq!(codes(" .align\n"), ["E0003"]);
+    assert_eq!(codes(" .align 4, 300\n"), ["E0012"]);
+}

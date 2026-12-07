@@ -456,6 +456,7 @@ Getting there needed these language additions, each a decision worth recording:
   (at most 8 rounds, else E0017). Only the last round's diagnostics are shown. A constant defined from `*`
   (`here = *`) is an address, and using it in a `.if` is E0019.
 
-Still unsupported from ca65: anonymous labels (`:`, `:+`, `:-`), `.define` with parameters, `.setcpu`, `.align`
-(`* & 1` works but a proper `.align n` directive is missing: next).
+`.align n[, fill]` pads to a multiple of `n` (1 to 65536), counted from the absolute address.
+
+Still unsupported from ca65: anonymous labels (`:`, `:+`, `:-`), `.define` with parameters, `.setcpu`.
 
