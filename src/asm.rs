@@ -17,7 +17,8 @@ use crate::encode::encode;
 use crate::expr::{Env, EvalError, Expr};
 use crate::layout::Layout;
 use crate::lower::{
-    DataItem, Index, IndirectKind, Instr, Item, Loc, Operand, SourceFile, Stmt, WidthChange, lower,
+    DataItem, Index, IndirectKind, Instr, Item, Loc, Operand, ParseCache, SourceFile, Stmt,
+    WidthChange, lower,
 };
 use crate::opcodes_ext::Force;
 use crate::output::Image;
@@ -93,9 +94,17 @@ pub fn assemble(
     options: &Options,
 ) -> Assembly {
     let mut probes: HashMap<usize, i64> = HashMap::new();
+    let mut cache = ParseCache::default();
     for round in 0..MAX_ROUNDS {
         let mut diagnostics = Diagnostics::new();
-        let (mut result, found) = assemble_once(entry, loader, &mut diagnostics, options, &probes);
+        let (mut result, found) = assemble_once(
+            entry,
+            loader,
+            &mut diagnostics,
+            options,
+            &probes,
+            &mut cache,
+        );
         let settled = found.as_ref().is_none_or(|found| *found == probes);
         if settled || round + 1 == MAX_ROUNDS {
             if !settled {
@@ -123,8 +132,9 @@ fn assemble_once(
     sink: &mut dyn DiagnosticSink,
     options: &Options,
     probes: &HashMap<usize, i64>,
+    cache: &mut ParseCache,
 ) -> (Assembly, Option<HashMap<usize, i64>>) {
-    let lowered = lower(entry, loader, sink, &options.defines, probes);
+    let lowered = lower(entry, loader, sink, &options.defines, probes, cache);
     let mut result = Assembly {
         image: Image::new(),
         symbols: BTreeMap::new(),

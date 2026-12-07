@@ -460,3 +460,21 @@ Getting there needed these language additions, each a decision worth recording:
 
 Still unsupported from ca65: anonymous labels (`:`, `:+`, `:-`), `.define` with parameters, `.setcpu`.
 
+
+
+### Speed
+
+The Dormann functional test (6108 lines, thousands of macro calls) took 250 ms; it now takes about
+30 ms, faster than ca65 + ld65 (56 ms measured together, on the same loaded machine). Found with
+`scripts/profile.sh FILE.s` (samply, using `examples/bench.rs`):
+
+- `SourceFile::line_col` counted newlines from the start of the file, and every macro call asked for
+  it to label its expansion: quadratic, and over half the time. Line starts are now indexed once and
+  searched (6.5x).
+- Macro bodies are cut into pieces (text, argument, `.local` name) when defined, so a call stitches
+  them together instead of lexing the body again, and macro definitions are shared, not copied, per call.
+- Parsed text is cached by content, shared across the rounds of an address-dependent `.if`, so the
+  second round parses nothing.
+
+What is left is flat: parsing and building the tree, hashing, allocation. No further single cause.
+\n

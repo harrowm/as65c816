@@ -3,6 +3,7 @@
 //! resolved (through the [`SourceLoader`]) and where every "this is not valid here" is reported.
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use rowan::{NodeOrToken, TextRange};
 
@@ -10,12 +11,30 @@ use crate::diag::{Diagnostic, DiagnosticSink, FileId, Span};
 use crate::expr::{BinOp, Env, Expr, UnOp, parse_number, unescape};
 use crate::lexer::lex;
 use crate::opcodes_ext::Force;
-use crate::parser::{ParseError, parse};
+use crate::parser::{Parse, ParseError, parse};
 use crate::source::SourceLoader;
 use crate::syntax::{SyntaxKind, SyntaxNode, SyntaxToken};
 use m65c816_isa::level::CpuLevel;
 use m65c816_isa::names;
 use m65c816_isa::opcodes::{Mnemonic, Mode};
+
+/// Text that has been parsed, so that reading it again (the next round, or the same macro text
+/// again) does not repeat the work.
+#[derive(Default)]
+pub(crate) struct ParseCache {
+    parsed: HashMap<String, Parse>,
+}
+
+impl ParseCache {
+    fn parse(&mut self, text: &str) -> Parse {
+        if let Some(found) = self.parsed.get(text) {
+            return found.clone();
+        }
+        let parsed = parse(text);
+        self.parsed.insert(text.to_string(), parsed.clone());
+        parsed
+    }
+}
 
 /// Includes nested deeper than this are an error (a cycle is caught earlier).
 const MAX_INCLUDE_DEPTH: usize = 32;
@@ -25,16 +44,29 @@ const MAX_INCLUDE_DEPTH: usize = 32;
 pub struct SourceFile {
     pub name: String,
     pub text: String,
+    /// The byte offset where each line starts, so that finding a line is a search, not a scan.
+    line_starts: Vec<usize>,
 }
 
 impl SourceFile {
+    pub fn new(name: impl Into<String>, text: impl Into<String>) -> Self {
+        let text = text.into();
+        let line_starts = std::iter::once(0)
+            .chain(text.match_indices('\n').map(|(i, _)| i + 1))
+            .collect();
+        SourceFile {
+            name: name.into(),
+            text,
+            line_starts,
+        }
+    }
+
     /// The 1-based line and column (in characters) of a byte offset.
     pub fn line_col(&self, offset: u32) -> (usize, usize) {
         let offset = (offset as usize).min(self.text.len());
-        let before = &self.text[..offset];
-        let line = before.matches('\n').count() + 1;
-        let line_start = before.rfind('\n').map_or(0, |i| i + 1);
-        (line, before[line_start..].chars().count() + 1)
+        let line = self.line_starts.partition_point(|&start| start <= offset);
+        let line_start = self.line_starts[line - 1];
+        (line, self.text[line_start..offset].chars().count() + 1)
     }
 }
 
@@ -165,6 +197,7 @@ pub(crate) fn lower(
     sink: &mut dyn DiagnosticSink,
     defines: &[(String, i64)],
     probes: &HashMap<usize, i64>,
+    cache: &mut ParseCache,
 ) -> Lowered {
     let mut lowerer = Lowerer {
         loader,
@@ -179,6 +212,7 @@ pub(crate) fn lower(
         conds: Vec::new(),
         scope: String::new(),
         probes,
+        cache,
         probe_count: 0,
         mutables: HashMap::new(),
         alias: HashMap::new(),
@@ -211,10 +245,80 @@ pub(crate) fn lower(
     }
 }
 
-#[derive(Clone)]
+/// A macro, with its body cut up once, so that calling it is just putting the pieces together.
 struct MacroDef {
     params: Vec<String>,
-    body: String,
+    /// The `.local` names.
+    locals: Vec<String>,
+    pieces: Vec<Piece>,
+}
+
+enum Piece {
+    Text(String),
+    /// The call's argument with this number.
+    Param(usize),
+    /// A `.local` name, which becomes a different symbol on each call.
+    Local(usize),
+}
+
+impl MacroDef {
+    fn new(params: Vec<String>, body: &str) -> Self {
+        let tokens = lex(body);
+        // `.local a, b` makes those names private to each call.
+        let mut locals: Vec<String> = Vec::new();
+        let mut in_local = false;
+        for token in &tokens {
+            match token.kind {
+                SyntaxKind::DotIdent if token.text.eq_ignore_ascii_case(".local") => {
+                    in_local = true;
+                }
+                SyntaxKind::Newline => in_local = false,
+                SyntaxKind::Ident if in_local && !locals.iter().any(|l| l == token.text) => {
+                    locals.push(token.text.to_string());
+                }
+                _ => {}
+            }
+        }
+        let mut pieces: Vec<Piece> = Vec::new();
+        let mut in_local = false;
+        for token in &tokens {
+            match token.kind {
+                SyntaxKind::DotIdent if token.text.eq_ignore_ascii_case(".local") => {
+                    in_local = true;
+                    continue;
+                }
+                SyntaxKind::Newline => in_local = false,
+                _ => {}
+            }
+            if in_local {
+                continue; // the `.local` line itself
+            }
+            let special = (token.kind == SyntaxKind::Ident)
+                .then(|| {
+                    params
+                        .iter()
+                        .position(|p| p == token.text)
+                        .map(Piece::Param)
+                        .or_else(|| {
+                            locals
+                                .iter()
+                                .position(|l| l == token.text)
+                                .map(Piece::Local)
+                        })
+                })
+                .flatten();
+            match (special, pieces.last_mut()) {
+                (Some(piece), _) => pieces.push(piece),
+                (None, Some(Piece::Text(text))) => text.push_str(token.text),
+                (None, _) => pieces.push(Piece::Text(token.text.to_string())),
+            }
+        }
+        MacroDef {
+            params,
+            locals,
+            pieces,
+        }
+    }
 }
 
 /// A macro or `.rept` body being collected.
@@ -255,12 +359,13 @@ struct Lowerer<'a> {
     consts: HashMap<String, i64>,
     /// Every name defined so far (for `.ifdef`).
     known: HashSet<String>,
-    macros: HashMap<String, MacroDef>,
+    macros: HashMap<String, Rc<MacroDef>>,
     conds: Vec<Cond>,
     /// The scope of `@local` names: the last global label, plus a suffix inside macro expansions.
     scope: String,
     /// Addresses found by the last round of assembling, for `.if` and friends that ask for `*`.
     probes: &'a HashMap<usize, i64>,
+    cache: &'a mut ParseCache,
     probe_count: usize,
     /// Symbols that can be set again (`name .set v`, `name := v`): how many times so far.
     /// Each setting is its own symbol (`name#1`, `name#2`), and `alias` says which one a name means now.
@@ -332,14 +437,11 @@ impl Lowerer<'_> {
             return;
         };
         let id = FileId(u32::try_from(self.files.len()).unwrap_or(u32::MAX));
-        self.files.push(SourceFile {
-            name: loaded.name.clone(),
-            text,
-        });
+        self.files.push(SourceFile::new(loaded.name.clone(), text));
         self.stack.push(loaded.name.clone());
 
         let text = self.files[id.0 as usize].text.clone();
-        let parsed = parse(&text);
+        let parsed = self.cache.parse(&text);
         self.run(id, parsed.syntax(), parsed.errors, &loaded.name);
         self.stack.pop();
     }
@@ -521,10 +623,7 @@ impl Lowerer<'_> {
                         }
                         self.macros.insert(
                             name.to_ascii_lowercase(),
-                            MacroDef {
-                                params,
-                                body: done.body,
-                            },
+                            Rc::new(MacroDef::new(params, &done.body)),
                         );
                         continue;
                     }
@@ -688,11 +787,8 @@ impl Lowerer<'_> {
                     .0
             }
         );
-        self.files.push(SourceFile {
-            name: label,
-            text: done.body.clone(),
-        });
-        let parsed = parse(&done.body);
+        self.files.push(SourceFile::new(label, done.body.clone()));
+        let parsed = self.cache.parse(&done.body);
         // Syntax errors in the body were reported when the file was read.
         let mut next = 0i64; // the next offset or value
         let mut members = 0i64;
@@ -1035,7 +1131,7 @@ impl Lowerer<'_> {
 
     /// Run a macro: substitute the arguments for the parameter names, and lower the result.
     fn invoke(&mut self, name: &str, args: Vec<String>, loc: Loc) {
-        let def = self.macros[&name.to_ascii_lowercase()].clone();
+        let def = Rc::clone(&self.macros[&name.to_ascii_lowercase()]);
         if args.len() != def.params.len() {
             self.error(
                 "E0003",
@@ -1048,45 +1144,15 @@ impl Lowerer<'_> {
             );
             return;
         }
-        // `.local a, b` makes those names private to this call: a different symbol each time.
-        let tokens: Vec<_> = lex(&def.body).into_iter().collect();
-        let mut locals: Vec<&str> = Vec::new();
-        let mut in_local = false;
-        for token in &tokens {
-            match token.kind {
-                SyntaxKind::DotIdent if token.text.eq_ignore_ascii_case(".local") => {
-                    in_local = true
-                }
-                SyntaxKind::Newline => in_local = false,
-                SyntaxKind::Ident if in_local => locals.push(token.text),
-                _ => {}
-            }
-        }
         let mut text = String::new();
-        let mut in_local = false;
-        for token in &tokens {
-            match token.kind {
-                SyntaxKind::DotIdent if token.text.eq_ignore_ascii_case(".local") => {
-                    in_local = true;
-                    continue;
-                }
-                SyntaxKind::Newline => in_local = false,
-                _ => {}
-            }
-            if in_local {
-                continue; // the `.local` line itself
-            }
-            if token.kind == SyntaxKind::Ident {
-                if let Some(i) = def.params.iter().position(|p| p == token.text) {
-                    text.push_str(&args[i]);
-                    continue;
-                }
-                if locals.contains(&token.text) {
-                    text.push_str(&format!("__local{}_{}", self.expansions, token.text));
-                    continue;
+        for piece in &def.pieces {
+            match piece {
+                Piece::Text(s) => text.push_str(s),
+                Piece::Param(i) => text.push_str(&args[*i]),
+                Piece::Local(i) => {
+                    text.push_str(&format!("__local{}_{}", self.expansions, def.locals[*i]));
                 }
             }
-            text.push_str(token.text);
         }
         self.expand(name, text, loc);
     }
@@ -1103,11 +1169,8 @@ impl Lowerer<'_> {
             self.files[at.file.0 as usize].name
         );
         let id = FileId(u32::try_from(self.files.len()).unwrap_or(u32::MAX));
-        self.files.push(SourceFile {
-            name: name.clone(),
-            text: text.clone(),
-        });
-        let parsed = parse(&text);
+        self.files.push(SourceFile::new(name.clone(), text.clone()));
+        let parsed = self.cache.parse(&text);
         let outer_scope = self.scope.clone();
         self.scope = format!("{outer_scope}~{}", self.expansions);
         self.expansions += 1;
@@ -1566,6 +1629,21 @@ impl Lowerer<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn line_and_column_of_an_offset() {
+        let file = SourceFile::new("a.s", "ab\n\ncd é\nlast");
+        assert_eq!(file.line_col(0), (1, 1));
+        assert_eq!(file.line_col(1), (1, 2));
+        assert_eq!(file.line_col(2), (1, 3)); // the newline itself is the end of line 1
+        assert_eq!(file.line_col(3), (2, 1)); // an empty line
+        assert_eq!(file.line_col(4), (3, 1));
+        assert_eq!(file.line_col(9), (3, 5)); // after the two-byte `é`: columns count characters
+        assert_eq!(file.line_col(10), (4, 1));
+        assert_eq!(file.line_col(14), (4, 5)); // the end of the text
+        assert_eq!(file.line_col(999), (4, 5)); // past the end: clamped
+        assert_eq!(SourceFile::new("e.s", "").line_col(0), (1, 1));
+    }
 
     #[test]
     fn split_args_respects_nesting() {

@@ -71,10 +71,7 @@ mod tests {
     use crate::diag::{FileId, Span};
 
     fn files() -> Vec<SourceFile> {
-        vec![SourceFile {
-            name: "a.s".into(),
-            text: "nop\n  lda x\n".into(),
-        }]
+        vec![SourceFile::new("a.s", "nop\n  lda x\n")]
     }
 
     #[test]
