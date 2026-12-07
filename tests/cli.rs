@@ -397,3 +397,184 @@ fn a_bad_or_missing_config_is_a_usage_error() {
         .assert()
         .code(2);
 }
+
+#[test]
+fn disassembles_a_binary_and_the_result_assembles_back() {
+    let dir = Scratch::new("disasm");
+    let bin = dir.0.join("p.bin");
+    std::fs::write(&bin, [0x18, 0xFB, 0xC2, 0x30, 0xA9, 0x34, 0x12, 0x60]).unwrap();
+    let out = as65c816()
+        .arg("disasm")
+        .arg(&bin)
+        .args(["--origin", "$8000", "--annotate"])
+        .assert()
+        .success();
+    let text = String::from_utf8(out.get_output().stdout.clone()).unwrap();
+    assert!(text.starts_with(".org $008000\n    clc"), "{text}");
+    assert!(
+        text.contains("lda #$1234") && text.contains("; 008004: A9 34 12"),
+        "{text}"
+    );
+    let source = dir.file("p.s", &text);
+    as65c816()
+        .arg("build")
+        .arg(&source)
+        .args(["-o"])
+        .arg(dir.0.join("again.bin"))
+        .assert()
+        .success();
+    assert_eq!(
+        std::fs::read(dir.0.join("again.bin")).unwrap(),
+        std::fs::read(&bin).unwrap()
+    );
+}
+
+#[test]
+fn disasm_options_and_errors() {
+    let dir = Scratch::new("disasm2");
+    let bin = dir.0.join("p.bin");
+    std::fs::write(&bin, [0xEA, 0xA9, 0x01, 0x02, 0xEA]).unwrap();
+    let outfile = dir.0.join("o.s");
+    as65c816()
+        .arg("disasm")
+        .arg(&bin)
+        .args([
+            "--skip",
+            "1",
+            "--length",
+            "3",
+            "--m16",
+            "--x16",
+            "--no-track",
+            "-o",
+        ])
+        .arg(&outfile)
+        .assert()
+        .success();
+    assert_eq!(
+        std::fs::read_to_string(&outfile).unwrap(),
+        ".org $000000\n.a16\n.i16\n    lda #$0201\n"
+    );
+    as65c816()
+        .arg("disasm")
+        .arg(dir.0.join("nope"))
+        .assert()
+        .code(2);
+    as65c816()
+        .arg("disasm")
+        .arg(&bin)
+        .args(["--origin", "x"])
+        .assert()
+        .code(2);
+    as65c816()
+        .arg("disasm")
+        .arg(&bin)
+        .args(["--origin", "$1000000"])
+        .assert()
+        .code(2);
+    as65c816()
+        .arg("disasm")
+        .arg(&bin)
+        .arg("-o")
+        .arg(dir.0.join("no/dir/x"))
+        .assert()
+        .code(2);
+}
+
+#[test]
+fn fmt_prints_checks_and_rewrites() {
+    let dir = Scratch::new("fmt");
+    let messy = dir.file("a.s", " LDA   #1 ;x\n");
+    let tidy = dir.file("b.s", "    nop\n");
+    let out = as65c816().arg("fmt").arg(&messy).assert().success();
+    assert_eq!(
+        String::from_utf8(out.get_output().stdout.clone()).unwrap(),
+        "    lda #1                      ;x\n"
+    );
+    // --check: 1 for a file that would change, 0 for one that would not; nothing is written.
+    as65c816()
+        .args(["fmt", "--check"])
+        .arg(&tidy)
+        .assert()
+        .success();
+    let assert = as65c816()
+        .args(["fmt", "--check"])
+        .arg(&messy)
+        .arg(&tidy)
+        .assert()
+        .code(1);
+    assert!(stderr_of(&assert).contains("would reformat"));
+    assert_eq!(std::fs::read_to_string(&messy).unwrap(), " LDA   #1 ;x\n");
+    // --write rewrites in place, and for several files.
+    as65c816()
+        .args(["fmt", "--write"])
+        .arg(&messy)
+        .arg(&tidy)
+        .assert()
+        .success();
+    assert_eq!(
+        std::fs::read_to_string(&messy).unwrap(),
+        "    lda #1                      ;x\n"
+    );
+    as65c816()
+        .args(["fmt", "--check"])
+        .arg(&messy)
+        .assert()
+        .success();
+    // Printing several files at once is ambiguous; a missing file is an I/O error.
+    as65c816()
+        .arg("fmt")
+        .arg(&messy)
+        .arg(&tidy)
+        .assert()
+        .code(2);
+    as65c816()
+        .arg("fmt")
+        .arg(dir.0.join("nope.s"))
+        .assert()
+        .code(2);
+    as65c816()
+        .args(["fmt", "--check", "--write"])
+        .arg(&tidy)
+        .assert()
+        .code(2);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let locked = dir.file("c.s", " LDA #1\n");
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o444)).unwrap();
+        let assert = as65c816().args(["fmt", "--write"]).arg(&locked).assert();
+        // (running as root would be allowed to write; either way it must not crash)
+        let code = assert.get_output().status.code();
+        assert!(matches!(code, Some(0 | 2)));
+    }
+}
+
+fn frame(body: &str) -> String {
+    format!("Content-Length: {}\r\n\r\n{body}", body.len())
+}
+
+#[test]
+fn the_lsp_command_speaks_the_protocol_on_stdio() {
+    let input = [
+        frame(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{}}}"#),
+        frame(r#"{"jsonrpc":"2.0","method":"initialized","params":{}}"#),
+        frame(r#"{"jsonrpc":"2.0","id":2,"method":"shutdown"}"#),
+        frame(r#"{"jsonrpc":"2.0","method":"exit"}"#),
+    ]
+    .concat();
+    let assert = as65c816().arg("lsp").write_stdin(input).assert().success();
+    let out = String::from_utf8(assert.get_output().stdout.clone()).unwrap();
+    assert!(out.contains("documentFormattingProvider"), "{out}");
+    assert!(out.contains(r#""id":2"#), "{out}");
+}
+
+#[test]
+fn the_lsp_command_fails_cleanly_on_a_broken_handshake() {
+    let assert = as65c816()
+        .arg("lsp")
+        .write_stdin("not the protocol\r\n\r\n")
+        .assert()
+        .code(1);
+    assert!(stderr_of(&assert).contains("language server"));
+}

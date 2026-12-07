@@ -333,10 +333,11 @@ impl<'a> Pass<'a> {
                 continue;
             };
             for (flag, here, there) in [("M", t.widths.0, label.0), ("X", t.widths.1, label.1)] {
-                if let (Some(here), Some(there)) = (here, there) {
-                    if here != there {
-                        let bits = |b: bool| if b { "8" } else { "16" };
-                        self.diags.push(
+                if let (Some(here), Some(there)) = (here, there)
+                    && here != there
+                {
+                    let bits = |b: bool| if b { "8" } else { "16" };
+                    self.diags.push(
                             Diagnostic::warning(
                                 "W0001",
                                 format!(
@@ -346,7 +347,6 @@ impl<'a> Pass<'a> {
                             )
                             .with_span(t.loc.span()),
                         );
-                    }
                 }
             }
         }
@@ -596,19 +596,18 @@ impl<'a> Pass<'a> {
             index: None,
             ..
         } = &instr.operand
-        {
-            if matches!(
+            && matches!(
                 mnemonic,
                 BRA | BRL | BEQ | BNE | BCC | BCS | BMI | BPL | BVC | BVS | JMP | JML
-            ) {
-                let widths = self.widths();
-                self.transfers.push(Transfer {
-                    target: target.clone(),
-                    mnemonic,
-                    widths,
-                    loc,
-                });
-            }
+            )
+        {
+            let widths = self.widths();
+            self.transfers.push(Transfer {
+                target: target.clone(),
+                mnemonic,
+                widths,
+                loc,
+            });
         }
         if matches!(mnemonic, BRA | BRL | JMP | JML | RTS | RTL | RTI) {
             self.unreachable = true;
@@ -661,10 +660,11 @@ impl<'a> Pass<'a> {
             Operand::Plain { force, expr, index } => {
                 let force = force.or(instr.suffix);
                 if index.is_none() && force.is_none() {
-                    if let Expr::Name(name) = expr {
-                        if name.eq_ignore_ascii_case("a") && has(mn, Mode::Accumulator) {
-                            return chosen(Mode::Accumulator, 0, floor, true);
-                        }
+                    if let Expr::Name(name) = expr
+                        && name.eq_ignore_ascii_case("a")
+                        && has(mn, Mode::Accumulator)
+                    {
+                        return chosen(Mode::Accumulator, 0, floor, true);
                     }
                     if has(mn, Mode::Relative) || has(mn, Mode::RelativeLong) {
                         let (target, unresolved) = value_of(self, expr)?;
@@ -754,7 +754,7 @@ impl<'a> Pass<'a> {
     ) -> Result<Chosen, Fail> {
         let pc = self.pc;
         if has(mn, Mode::Relative) && floor == 0 {
-            let disp = target - (pc + 2);
+            let disp = wrap_in_bank(target - (pc + 2), target, pc + 2);
             if unresolved || (-128..=127).contains(&disp) {
                 return Ok(Chosen {
                     mnemonic: mn,
@@ -778,7 +778,7 @@ impl<'a> Pass<'a> {
         } else {
             mn
         };
-        let disp = target - (pc + 3);
+        let disp = wrap_in_bank(target - (pc + 3), target, pc + 3);
         if !unresolved && !(-32768..=32767).contains(&disp) {
             return fail(
                 "E0015",
@@ -793,6 +793,17 @@ impl<'a> Pass<'a> {
             known: !unresolved,
         })
     }
+}
+
+/// The CPU adds a branch displacement to the program counter within the bank, so a target in the
+/// same bank that is more than 32 KB away is reached by wrapping round. Where the plain
+/// displacement is out of the 16-bit range, use the wrapped one. (A target in another bank is
+/// never reachable, and keeps its plain displacement so that the range check reports it.)
+fn wrap_in_bank(disp: i64, target: i64, next: i64) -> i64 {
+    if (-32768..=32767).contains(&disp) || target >> 16 != next >> 16 {
+        return disp;
+    }
+    (disp + 32768).rem_euclid(65536) - 32768
 }
 
 /// Pick the smallest form in `list` that holds `value` (never below `floor`), promoting
@@ -828,16 +839,16 @@ fn sized(
         Some(3..=4) => 1,
         Some(_) => 2,
     };
-    if let Some(force) = force {
-        if need > force.class() {
-            return fail(
-                "E0012",
-                format!(
-                    "${value:X} does not fit in a {}-byte operand",
-                    force.class() + 1
-                ),
-            );
-        }
+    if let Some(force) = force
+        && need > force.class()
+    {
+        return fail(
+            "E0012",
+            format!(
+                "${value:X} does not fit in a {}-byte operand",
+                force.class() + 1
+            ),
+        );
     }
     let attempt = |want: u8| {
         let find = |m: Mnemonic| {

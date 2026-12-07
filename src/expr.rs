@@ -26,6 +26,15 @@ pub enum BinOp {
     Xor,
     Shl,
     Shr,
+    /// Comparisons and `&&`/`||` give 1 or 0.
+    Eq,
+    Ne,
+    Lt,
+    Gt,
+    Le,
+    Ge,
+    LAnd,
+    LOr,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -103,6 +112,14 @@ impl Expr {
                     BinOp::Shl | BinOp::Shr if !(0..64).contains(&b) => Err(EvalError::BadShift(b)),
                     BinOp::Shl => a.checked_shl(b as u32).ok_or(EvalError::Overflow),
                     BinOp::Shr => Ok(a >> b),
+                    BinOp::Eq => Ok(i64::from(a == b)),
+                    BinOp::Ne => Ok(i64::from(a != b)),
+                    BinOp::Lt => Ok(i64::from(a < b)),
+                    BinOp::Gt => Ok(i64::from(a > b)),
+                    BinOp::Le => Ok(i64::from(a <= b)),
+                    BinOp::Ge => Ok(i64::from(a >= b)),
+                    BinOp::LAnd => Ok(i64::from(a != 0 && b != 0)),
+                    BinOp::LOr => Ok(i64::from(a != 0 || b != 0)),
                 }
             }
         }

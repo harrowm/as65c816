@@ -436,14 +436,14 @@ impl Lowerer<'_> {
                 continue;
             }
 
-            if let (Some(name), Some(node)) = (directive, item.as_ref()) {
-                if matches!(
+            if let (Some(name), Some(node)) = (directive, item.as_ref())
+                && matches!(
                     name,
                     ".if" | ".ifdef" | ".ifndef" | ".elseif" | ".else" | ".endif"
-                ) {
-                    self.conditional(name, node, loc);
-                    continue;
-                }
+                )
+            {
+                self.conditional(name, node, loc);
+                continue;
             }
             if !self.active() {
                 continue;
@@ -1327,7 +1327,15 @@ impl Lowerer<'_> {
                     Pipe => BinOp::Or,
                     Caret => BinOp::Xor,
                     Shl => BinOp::Shl,
-                    _ => BinOp::Shr,
+                    Shr => BinOp::Shr,
+                    EqEq => BinOp::Eq,
+                    NotEq => BinOp::Ne,
+                    Lt => BinOp::Lt,
+                    Gt => BinOp::Gt,
+                    LtEq => BinOp::Le,
+                    GtEq => BinOp::Ge,
+                    AndAnd => BinOp::LAnd,
+                    _ => BinOp::LOr,
                 };
                 let mut operands = node.children();
                 let left = self.expr(&operands.next()?, loc)?;

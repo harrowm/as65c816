@@ -20,13 +20,17 @@ pub mod asm;
 #[cfg(feature = "config")]
 pub mod config;
 pub mod diag;
+pub mod disasm;
 pub mod encode;
 pub mod expr;
+pub mod format;
 pub mod ihex;
 pub mod layout;
 pub mod lexer;
 pub mod listing;
 pub mod lower;
+#[cfg(feature = "lsp")]
+pub mod lsp;
 pub mod opcodes_ext;
 pub mod output;
 pub mod parser;

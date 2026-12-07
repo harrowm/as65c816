@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use as65c816::diag::Diagnostics;
+use as65c816::disasm::{DisasmOptions, disassemble_bytes};
+use as65c816::format::format_source;
 use as65c816::ihex::IntelHex;
 use as65c816::listing::{Bsnes, Plain, SymbolFormat, labels_of, listing};
 use as65c816::output::{OutputFormat, RawBinary};
@@ -76,6 +78,65 @@ enum ErrorFormat {
 enum Command {
     /// Assemble a source file.
     Build(BuildArgs),
+    /// Disassemble a binary into source that assembles back to the same bytes.
+    Disasm(DisasmArgs),
+    /// Format source files in the one house style.
+    Fmt(FmtArgs),
+    /// Run the language server on standard input and output.
+    Lsp,
+}
+
+#[derive(Args)]
+struct FmtArgs {
+    /// The files to format.
+    #[arg(required = true)]
+    files: Vec<PathBuf>,
+    /// Do not write anything; exit 1 if any file would change.
+    #[arg(long, conflicts_with = "write")]
+    check: bool,
+    /// Rewrite the files in place (default: print the result; one file only).
+    #[arg(short, long)]
+    write: bool,
+}
+
+#[derive(Args)]
+struct DisasmArgs {
+    input: PathBuf,
+    /// The address of the first byte (decimal, `$hex` or `0xhex`).
+    #[arg(long, default_value = "0", value_parser = parse_address)]
+    origin: u32,
+    /// Skip this many bytes at the start of the file (a header, say).
+    #[arg(long, default_value = "0", value_parser = parse_address)]
+    skip: u32,
+    /// Stop after this many bytes.
+    #[arg(long, value_parser = parse_address)]
+    length: Option<u32>,
+    /// Start with the accumulator 16 bits wide.
+    #[arg(long)]
+    m16: bool,
+    /// Start with the index registers 16 bits wide.
+    #[arg(long)]
+    x16: bool,
+    /// Do not follow REP and SEP.
+    #[arg(long)]
+    no_track: bool,
+    /// Add `; address: bytes` comments.
+    #[arg(long)]
+    annotate: bool,
+    /// Write the source here (default: standard output).
+    #[arg(short, long)]
+    output: Option<PathBuf>,
+}
+
+fn parse_address(text: &str) -> Result<u32, String> {
+    let parsed = match text.strip_prefix("0x").or_else(|| text.strip_prefix('$')) {
+        Some(hex) => u32::from_str_radix(hex, 16),
+        None => text.parse(),
+    };
+    parsed
+        .ok()
+        .filter(|a| *a <= 0xFF_FFFF)
+        .ok_or_else(|| format!("`{text}` is not an address (0..$FFFFFF)"))
 }
 
 #[derive(Args)]
@@ -159,6 +220,9 @@ fn parse_define(text: &str) -> Result<(String, i64), String> {
 fn main() -> ExitCode {
     match Cli::parse().command {
         Command::Build(args) => build(&args),
+        Command::Disasm(args) => disasm(&args),
+        Command::Fmt(args) => fmt(&args),
+        Command::Lsp => lsp(),
     }
 }
 
@@ -270,10 +334,94 @@ fn build(args: &BuildArgs) -> ExitCode {
             return code;
         }
     }
-    if let Some(path) = &args.listing {
-        if let Err(code) = write_file(path, listing(&assembly).as_bytes()) {
-            return code;
-        }
+    if let Some(path) = &args.listing
+        && let Err(code) = write_file(path, listing(&assembly).as_bytes())
+    {
+        return code;
     }
     ExitCode::SUCCESS
+}
+
+fn disasm(args: &DisasmArgs) -> ExitCode {
+    let data = match std::fs::read(&args.input) {
+        Ok(data) => data,
+        Err(e) => {
+            eprintln!("error: cannot read `{}`: {e}", args.input.display());
+            return ExitCode::from(2);
+        }
+    };
+    let skip = (args.skip as usize).min(data.len());
+    let end = args
+        .length
+        .map_or(data.len(), |n| (skip + n as usize).min(data.len()));
+    let options = DisasmOptions {
+        origin: args.origin,
+        m8: !args.m16,
+        x8: !args.x16,
+        track: !args.no_track,
+        annotate: args.annotate,
+    };
+    let text = disassemble_bytes(&data[skip..end], &options);
+    match &args.output {
+        Some(path) => match write_file(path, text.as_bytes()) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(code) => code,
+        },
+        None => {
+            print!("{text}");
+            ExitCode::SUCCESS
+        }
+    }
+}
+
+fn fmt(args: &FmtArgs) -> ExitCode {
+    if !args.check && !args.write && args.files.len() > 1 {
+        eprintln!("error: to format several files, use --write or --check");
+        return ExitCode::from(2);
+    }
+    let mut changed = 0;
+    for path in &args.files {
+        let text = match std::fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(e) => {
+                eprintln!("error: cannot read `{}`: {e}", path.display());
+                return ExitCode::from(2);
+            }
+        };
+        let formatted = format_source(&text);
+        if formatted != text {
+            changed += 1;
+        }
+        if args.check {
+            if formatted != text {
+                eprintln!("would reformat `{}`", path.display());
+            }
+        } else if args.write {
+            if formatted != text
+                && let Err(code) = write_file(path, formatted.as_bytes())
+            {
+                return code;
+            }
+        } else {
+            print!("{formatted}");
+        }
+    }
+    if args.check && changed > 0 {
+        return ExitCode::from(1);
+    }
+    ExitCode::SUCCESS
+}
+
+fn lsp() -> ExitCode {
+    let (connection, threads) = lsp_server::Connection::stdio();
+    let result = as65c816::lsp::serve(&connection);
+    drop(connection);
+    let _ = threads.join();
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("error: language server: {e}");
+            ExitCode::from(1)
+        }
+    }
 }

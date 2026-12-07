@@ -65,6 +65,18 @@ enum Tok {
     Shl,
     #[token(">>")]
     Shr,
+    #[token("==")]
+    EqEq,
+    #[token("!=")]
+    NotEq,
+    #[token("<=")]
+    LtEq,
+    #[token(">=")]
+    GtEq,
+    #[token("&&")]
+    AndAnd,
+    #[token("||")]
+    OrOr,
 }
 
 impl From<Tok> for SyntaxKind {
@@ -99,6 +111,12 @@ impl From<Tok> for SyntaxKind {
             Tok::Eq => SyntaxKind::Eq,
             Tok::Shl => SyntaxKind::Shl,
             Tok::Shr => SyntaxKind::Shr,
+            Tok::EqEq => SyntaxKind::EqEq,
+            Tok::NotEq => SyntaxKind::NotEq,
+            Tok::LtEq => SyntaxKind::LtEq,
+            Tok::GtEq => SyntaxKind::GtEq,
+            Tok::AndAnd => SyntaxKind::AndAnd,
+            Tok::OrOr => SyntaxKind::OrOr,
         }
     }
 }
@@ -162,6 +180,12 @@ mod tests {
     #[test]
     fn operators_and_brackets() {
         assert_eq!(kinds("<<>>"), [Shl, Shr]);
+        assert_eq!(
+            kinds("==!=<=>=&&||"),
+            [EqEq, NotEq, LtEq, GtEq, AndAnd, OrOr]
+        );
+        // The longest match wins: `<>=` is `<` then `>=`.
+        assert_eq!(kinds("<>="), [Lt, GtEq]);
         assert_eq!(kinds("< > ! = ~ ^ | & / * + -"), {
             let mut v = Vec::new();
             for k in [

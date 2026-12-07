@@ -199,7 +199,7 @@ relaxation) to encode to link.
 
 - Opcode table is data (shared ISA crate), never hand-written match arms.
 - `#![forbid(unsafe_code)]`; hand-written recursive-descent parser for better errors.
-- Edition 2024, MSRV 1.85 (match `m65c816`), MIT OR Apache-2.0.
+- Edition 2024, MSRV 1.96 (match `apple2gs-rs`; was 1.85), MIT OR Apache-2.0.
 
 ### 10.1 One crate, clean boundaries (DECIDED)
 
@@ -364,3 +364,52 @@ reverse table `(Mnemonic, Mode) -> opcode` and the mnemonic parser are generated
 `m65c816-isa`: zero dependencies, `no_std`. `as65c816-core`: the minimum (logos, rowan,
 text-size, indexmap, rustc-hash, string-interner, thiserror, serde where needed). The CLI crate
 adds clap, annotate-snippets, toml. Run `cargo deny` and `cargo audit` in CI.
+
+## 15. Decisions made during autonomous work (M3 onward)
+
+- **Expression operators:** `== != < > <= >= && ||` give 1 or 0. Precedence, loosest first: `||`,
+  `&&`, comparisons, `|`, `^`, `&`, shifts, `+ -`, `* /`. Bit operations bind *tighter* than
+  comparisons (as in Go, not C), so `x & 1 == 1` means `(x & 1) == 1`. `<`, `>` and `^` stay byte
+  selectors in prefix position. There is no logical `!` (it is the force-absolute operand prefix);
+  write `x == 0`.
+- **Branches wrap within the bank**, as the CPU does: a `BRL` to a same-bank target more than 32 KB
+  away is encoded with the wrapped displacement. A target in another bank is still E0015. (This
+  came out of the random disassemble-reassemble round trip, which found real code the disassembler
+  emits that the assembler refused.)
+- **Formatter style** (`as65c816 fmt`): labels at column 0, code indented 4, lower-case mnemonics
+  and directives, no spaces inside operands around `,()[]`, `, ` between directive arguments,
+  comments at column 32. Lines with syntax errors are left as written. It must be idempotent and
+  must not change what a program assembles to; both are tested on random disassembly and on a
+  program using every feature.
+- **Language server** (`as65c816 lsp`, feature `lsp`, on with `cli`): `lsp-server` for the
+  transport and `lsp-types` for the messages (they are independent of each other in the versions
+  used). The analysis is plain functions over text (`lsp::diagnostics/symbols/definition/
+  completions/format_edits`), the protocol loop is a thin shell, and the loop is tested over an
+  in-memory connection. Decisions:
+  - Full-document sync; each open file is assembled as its own entry point, with open buffers
+    overriding the disk for `.include`s. Diagnostics are published per file, and withdrawn when a
+    file stops being included or is closed.
+  - Layout errors (E0020/E0022) are not shown in the editor: it cannot know the project's
+    `--config`. (A project file that names its entry and layout is the real fix; deferred.)
+  - Errors inside a macro expansion are shown on the line of the call.
+  - Malformed parameters get `InvalidParams` and the server carries on (found by the tests: it
+    used to exit). Outline = labels, constants, macros, structs/enums; go to definition handles
+    `@local` scoping, `Struct::member` and macros (either call form); completion offers
+    instructions, directives and the document's names.
+  - Not yet: hover, rename, references, workspace-wide symbols, semantic tokens, cross-file
+    definition.
+- **Differential testing against ca65** (`tests/differential.rs`, needs `ca65`/`ld65` from cc65;
+  CI installs it on Linux and sets `REQUIRE_CA65=1` so it cannot silently skip): every opcode in all
+  four M/X widths, 30 random programs with `rep`/`sep`, and 25 programs with labels, forward and
+  backward references, branches, data and byte selectors must give identical bytes. It found a real
+  bug on its first label run: when I renumbered the operator levels for the comparison operators, the
+  unary operators fell below `+ - * /`, so `lda #>table+1` meant `>(table+1)`. Unary operators now bind
+  tighter than every binary one, as in ca65, and there is a regression test.
+  Known, deliberate dialect differences (also pinned by a test, so a change shows up):
+  - direct page vs absolute follows the *digits written* here (`$0012` is absolute) and the *value* in ca65;
+  - `brk` and `cop` carry a signature byte here (`brk` is 2 bytes, `brk #$12` / `cop #$12` take `#`);
+    ca65's bare `brk` is 1 byte and its `cop`/`wdm` take no `#`;
+  - `mvn`/`mvp` operands are bank numbers here (`mvn $01,$02`), `#bank` in ca65.
+  Not yet differentially tested: macros, conditionals, structs (the syntaxes differ too much to share
+  source), asar and WLA-DX (not installed here), Dormann/gilyon binaries (need their own assemblers'
+  dialects).

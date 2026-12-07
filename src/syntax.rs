@@ -37,6 +37,12 @@ pub enum SyntaxKind {
     Eq,
     Shl,
     Shr,
+    EqEq,
+    NotEq,
+    LtEq,
+    GtEq,
+    AndAnd,
+    OrOr,
     /// A character the lexer does not understand.
     Error,
 
@@ -72,7 +78,7 @@ pub enum SyntaxKind {
 
 impl SyntaxKind {
     /// Every kind, in declaration order (`ALL[k as usize] == k`).
-    pub const ALL: [SyntaxKind; 49] = {
+    pub const ALL: [SyntaxKind; 55] = {
         use SyntaxKind::*;
         [
             Whitespace,
@@ -104,6 +110,12 @@ impl SyntaxKind {
             Eq,
             Shl,
             Shr,
+            EqEq,
+            NotEq,
+            LtEq,
+            GtEq,
+            AndAnd,
+            OrOr,
             Error,
             Root,
             Line,

@@ -1,22 +1,149 @@
 # as65c816
 
-A fully featured assembler for the WDC 65C816, written in Rust. **Early scaffold: not usable yet.**
-The goal and the design are in [`plan.md`](plan.md): never silently emit the wrong bytes, with
-visible M/X width tracking, rustc-quality diagnostics, an LSP, and a test suite built on the
-[`m65c816`](https://crates.io/crates/m65c816) emulator.
+An assembler for the WDC 65C816 (and the 65C02 and NMOS 6502 it descends from), written in Rust.
 
-What exists today:
-
-* `as65c816::encode`: `(mnemonic, mode, operand) -> bytes` for all 256 opcodes, built from the
-  [`m65c816-isa`](https://crates.io/crates/m65c816-isa) table, tested by round trip, by mutation
-  testing, and by running the encoded bytes on the emulator.
-* `source`, `diag`, `output`: the three trait boundaries (file loading, diagnostics, output
-  formats) with their first implementations.
-* the `as65c816` command line (`build` is a stub). Library users: `default-features = false`.
+* **It will not silently emit the wrong bytes.** An operand that does not fit, a branch that is out
+  of range, an instruction the chosen CPU does not have, an address that is not ROM: all errors.
+* **Immediate sizes follow the M and X flags**, tracked through `rep`/`sep` and `.a8`/`.a16`/
+  `.i8`/`.i16`, with a warning when a branch lands on a label that was reached with different widths.
+* **Errors look like rustc's**, with the source line underlined.
+* **Tested against the real thing:** every opcode in every M/X width, random programs and label
+  programs are compared byte-for-byte with `ca65`; the disassembler's output re-assembles to the
+  same bytes; the encoded programs are run on the [`m65c816`](https://crates.io/crates/m65c816)
+  emulator.
+* A disassembler, a formatter and a language server come with it.
 
 ```sh
-cargo test --all-features
-cargo mutants --all-features -j 4 -- --release
+cargo install as65c816
+
+as65c816 build game.s                       # -> game.bin
+as65c816 build game.s --format snes --map lorom --title "MY GAME" --symbols game.sym
+as65c816 disasm game.bin --origin '$8000' --annotate
+as65c816 fmt --write src/*.s
+as65c816 lsp                                # the language server, on stdin/stdout
+```
+
+## The source language
+
+Case does not matter for instructions, directives and registers; names are case-sensitive.
+
+```asm
+; A label starts in column 0 (the colon is optional there), or is followed by a colon.
+        .org $8000
+reset:  sei
+        clc
+        xce                     ; native mode
+        rep #$30                ; the assembler now knows M=16, X=16
+        lda #$1234              ; so this is a 3-byte instruction
+        sta $7e0000             ; six digits: long addressing
+        lda $12                 ; two digits: direct page
+        lda $0012               ; four digits: absolute
+        lda <$0012              ; force direct page      (also  lda.b)
+        lda !$12                ; force absolute         (also  lda.w)
+        lda >$12                ; force long             (also  lda.l)
+        sep #$30                ; back to 8-bit
+@loop:  bra @loop               ; @names belong to the last ordinary label
+        jmp reset               ; jmp/jsr become jml/jsl when the target needs it
+```
+
+**Operand forms.** `#imm`, `dp`, `dp,x`, `dp,y`, `(dp)`, `(dp,x)`, `(dp),y`, `[dp]`, `[dp],y`,
+`abs`, `abs,x`, `abs,y`, `long`, `long,x`, `sr,s`, `(sr,s),y`, `(abs)`, `(abs,x)`, `[abs]`,
+`src,dst` for `mvn`/`mvp` (bank numbers). A leading `(` always means indirect, so write
+`lda 2*(1+x)` as `lda (1+x)*2`.
+
+**Sizes.** Direct page, absolute or long is chosen from the *digits written* when the value is a
+plain number (`$12`, `$0012`, `$000012`), otherwise from the value, and never smaller than
+what an earlier pass needed, so layouts settle. `bra` becomes `brl` when it must; a conditional
+branch out of range is an error. A long branch to a target in the same bank wraps within the bank,
+as the CPU does.
+
+**Expressions.** Numbers `123`, `$FF`, `%1010`, `0x1F`, `0b101`, `'c'`; `*` is the current address;
+`+ - * /`, `<< >>`, `& | ^`, comparisons `== != < > <= >=` and `&& ||` (1 or 0); unary `- + ~`, and
+the byte selectors `<x` (low), `>x` (high), `^x` (bank), which bind tighter than any binary
+operator: `lda #>table+1` is `(>table)+1`. Loosest to tightest: `||`, `&&`, comparisons, `|`, `^`, `&`,
+shifts, `+ -`, `* /`, unary.
+
+**Directives.**
+
+| | |
+|---|---|
+| `.org addr` | set the address |
+| `.a8 .a16 .i8 .i16` | say what M and X are |
+| `.db .byte`, `.dw .word`, `.dl .long` | data (strings allowed in `.db`) |
+| `.ds n[, fill]` | reserve `n` bytes |
+| `.include "f"`, `.incbin "f"[, offset[, length]]` | files |
+| `name = expr` | a constant |
+| `.if .elseif .else .endif`, `.ifdef .ifndef` | conditionals (values known while reading: numbers, constants, `-D`) |
+| `.macro name a, b` … `.endm` | textual macros: `name 1, 2` or `.name 1, 2`; `@labels` inside are private to each call |
+| `.rept n` … `.endr` | repeat |
+| `.struct S` … `.endstruct` | `x: .word`, `y: .byte`, `.ds 4`; defines `S::x` and `S::size` |
+| `.enum E` … `.endenum` | `a`, `b = 5`; defines `E::a` and `E::count` |
+| `.segment "NAME"` | switch segment (needs `--config`) |
+
+**Memory layout.** With a TOML file, segments go where the layout says, one after another in an
+area, and everything (symbols, operand sizes, segment bases) is settled together:
+
+```toml
+[[area]]
+name = "ROM"
+start = 0x8000
+size = 0x8000
+
+[[segment]]
+name = "CODE"
+area = "ROM"
+[[segment]]
+name = "DATA"
+area = "ROM"
+```
+
+`as65c816 build game.s --config layout.toml`. Code before any `.segment` stays at its `.org`.
+
+## Output
+
+`--format bin` (default; gaps filled with `--fill`), `snes` (LoROM or HiROM, header and checksum
+filled in, padded to a power of two; the vectors are yours: `.org $FFFC` / `.dw reset`), `ihex`.
+`--symbols file` (`--symbol-format bsnes|plain`) writes the labels; `--listing file` writes
+address, bytes and source.
+
+`--cpu 6502|65c02|65c816` refuses instructions the CPU does not have. `-D NAME[=value]` defines a
+constant, `-I dir` adds an include directory, `--error-format short` prints one line per error.
+
+## Differences from other assemblers
+
+Pinned by tests so they cannot change by accident: direct page versus absolute follows the digits
+written (ca65 follows the value); `brk` and `cop` carry a signature byte (`brk` is two bytes,
+`cop #$12` takes `#`); `mvn $01,$02` takes bank numbers. See [`plan.md`](plan.md), section 15,
+for these and the design decisions.
+
+## As a library
+
+```rust
+use as65c816::output::{OutputFormat, RawBinary};
+use as65c816::{assemble, Options, diag::Diagnostics, source::MemoryLoader};
+
+let mut files = MemoryLoader::new();
+files.insert("main.s", &b".org $8000\n lda #1\n rts\n"[..]);
+let mut diagnostics = Diagnostics::new();
+let assembly = assemble("main.s", &files, &mut diagnostics, &Options::default());
+assert!(assembly.succeeded());
+
+let mut bytes = Vec::new();
+RawBinary::default().write(&assembly.image, &mut bytes).unwrap();
+assert_eq!(bytes, [0xA9, 0x01, 0x60]);
+```
+
+Loading files, reporting diagnostics, writing output and writing symbols are traits
+(`SourceLoader`, `DiagnosticSink`, `OutputFormat`, `SymbolFormat`), so an editor, a build system
+or a WASM page can supply its own. `default-features = false` leaves out the command line.
+
+## Developing
+
+```sh
+cargo test --all-features                       # needs ca65 (cc65) for the differential tests
+cargo clippy --all-targets --all-features -- -D warnings
+cargo llvm-cov --all-features --no-report && ./scripts/check_coverage.sh
+cargo mutants --all-features -j 4 -- --release  # slow
 ```
 
 MIT OR Apache-2.0.

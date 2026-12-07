@@ -57,21 +57,21 @@ impl Image {
         }
         let at = self.segments.partition_point(|s| s.address < address);
         // Only the neighbours can overlap, since the existing segments are disjoint and sorted.
-        if let Some(before) = at.checked_sub(1).map(|i| &self.segments[i]) {
-            if before.end() > u64::from(address) {
-                return Err(PlaceError::Overlap {
-                    address,
-                    existing: before.address,
-                });
-            }
+        if let Some(before) = at.checked_sub(1).map(|i| &self.segments[i])
+            && before.end() > u64::from(address)
+        {
+            return Err(PlaceError::Overlap {
+                address,
+                existing: before.address,
+            });
         }
-        if let Some(after) = self.segments.get(at) {
-            if u64::from(after.address) < end {
-                return Err(PlaceError::Overlap {
-                    address,
-                    existing: after.address,
-                });
-            }
+        if let Some(after) = self.segments.get(at)
+            && u64::from(after.address) < end
+        {
+            return Err(PlaceError::Overlap {
+                address,
+                existing: after.address,
+            });
         }
         self.segments.insert(
             at,

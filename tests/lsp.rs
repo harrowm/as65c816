@@ -1,0 +1,328 @@
+//! The language server, spoken to over an in-memory connection.
+#![cfg(feature = "lsp")]
+
+use std::time::Duration;
+
+use lsp_server::{Connection, Message, Notification, Request, RequestId};
+use serde_json::{Value, json};
+
+struct Client {
+    connection: Connection,
+    next_id: i32,
+}
+
+impl Client {
+    fn send_request(&mut self, method: &str, params: Value) -> RequestId {
+        self.next_id += 1;
+        let id = RequestId::from(self.next_id);
+        let request = Request::new(id.clone(), method.to_string(), params);
+        self.connection
+            .sender
+            .send(Message::Request(request))
+            .unwrap();
+        id
+    }
+
+    fn notify(&self, method: &str, params: Value) {
+        let n = Notification::new(method.to_string(), params);
+        self.connection
+            .sender
+            .send(Message::Notification(n))
+            .unwrap();
+    }
+
+    fn next_message(&self) -> Message {
+        self.connection
+            .receiver
+            .recv_timeout(Duration::from_secs(10))
+            .expect("a message")
+    }
+
+    /// The result of the next response (which must be for `id`).
+    fn result(&self, id: &RequestId) -> Value {
+        match self.next_message() {
+            Message::Response(r) => {
+                assert_eq!(&r.id, id);
+                r.response_result
+                    .unwrap_or_else(|e| panic!("error response: {e:?}"))
+            }
+            other => panic!("expected a response, got {other:?}"),
+        }
+    }
+
+    fn error_code(&self, id: &RequestId) -> i32 {
+        match self.next_message() {
+            Message::Response(r) => {
+                assert_eq!(&r.id, id);
+                r.response_result.expect_err("an error").code
+            }
+            other => panic!("expected a response, got {other:?}"),
+        }
+    }
+
+    /// The next published diagnostics: (uri, diagnostics).
+    fn diagnostics(&self) -> (String, Vec<Value>) {
+        match self.next_message() {
+            Message::Notification(n) => {
+                assert_eq!(n.method, "textDocument/publishDiagnostics");
+                let uri = n.params["uri"].as_str().unwrap().to_string();
+                (uri, n.params["diagnostics"].as_array().unwrap().clone())
+            }
+            other => panic!("expected diagnostics, got {other:?}"),
+        }
+    }
+}
+
+fn doc(uri: &str) -> Value {
+    json!({ "uri": uri })
+}
+
+#[test]
+fn a_whole_session() {
+    let (server_side, client_side) = Connection::memory();
+    let server = std::thread::spawn(move || as65c816::lsp::serve(&server_side));
+    let mut client = Client {
+        connection: client_side,
+        next_id: 0,
+    };
+
+    // Start up.
+    let id = client.send_request("initialize", json!({ "capabilities": {} }));
+    let init = client.result(&id);
+    assert_eq!(init["capabilities"]["documentFormattingProvider"], true);
+    assert_eq!(init["capabilities"]["textDocumentSync"], 1);
+    client.notify("initialized", json!({}));
+
+    // Open a file with a mistake: it is reported.
+    let uri = "file:///no/such/dir/a.s";
+    let text = ".macro m a\n lda #a\n.endm\nstart: LDA nowhere\n m 1\n jmp start\n";
+    client.notify(
+        "textDocument/didOpen",
+        json!({ "textDocument": { "uri": uri, "languageId": "as65c816", "version": 1, "text": text } }),
+    );
+    let (published, list) = client.diagnostics();
+    assert_eq!(published, uri);
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0]["code"], "E0011");
+    assert_eq!(
+        list[0]["range"]["start"],
+        json!({ "line": 3, "character": 7 })
+    );
+
+    // Outline, definition, completion and formatting.
+    let id = client.send_request(
+        "textDocument/documentSymbol",
+        json!({ "textDocument": doc(uri) }),
+    );
+    let symbols = client.result(&id);
+    let names: Vec<&str> = symbols
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["m", "start"]);
+
+    let id = client.send_request(
+        "textDocument/definition",
+        json!({ "textDocument": doc(uri), "position": { "line": 5, "character": 6 } }),
+    );
+    let found = client.result(&id);
+    assert_eq!(found["uri"], uri);
+    assert_eq!(found["range"]["start"]["line"], 3);
+
+    let id = client.send_request(
+        "textDocument/completion",
+        json!({ "textDocument": doc(uri), "position": { "line": 0, "character": 0 } }),
+    );
+    let items = client.result(&id);
+    assert!(
+        items
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["label"] == "start")
+    );
+
+    let id = client.send_request(
+        "textDocument/formatting",
+        json!({ "textDocument": doc(uri), "options": { "tabSize": 4, "insertSpaces": true } }),
+    );
+    let edits = client.result(&id);
+    assert_eq!(edits.as_array().unwrap().len(), 1);
+    assert!(
+        edits[0]["newText"]
+            .as_str()
+            .unwrap()
+            .contains("start: lda nowhere")
+    );
+
+    // Unknown documents give null; unknown methods an error.
+    let id = client.send_request(
+        "textDocument/formatting",
+        json!({ "textDocument": doc("file:///other.s"), "options": { "tabSize": 4, "insertSpaces": true } }),
+    );
+    assert_eq!(client.result(&id), Value::Null);
+    // Parameters that do not make sense get an error, and the server carries on.
+    let id = client.send_request("textDocument/formatting", json!({ "nonsense": true }));
+    assert_eq!(client.error_code(&id), -32602);
+    client.notify("textDocument/didOpen", json!({ "nonsense": true }));
+    let id = client.send_request("textDocument/hover", json!({}));
+    assert_eq!(client.error_code(&id), -32601);
+
+    // Fix the mistake: the diagnostics clear.
+    client.notify(
+        "textDocument/didChange",
+        json!({ "textDocument": { "uri": uri, "version": 2 }, "contentChanges": [ { "text": " nop\n" } ] }),
+    );
+    let (published, list) = client.diagnostics();
+    assert_eq!((published.as_str(), list.len()), (uri, 0));
+
+    // Close: cleared again; nothing breaks on unrelated notifications.
+    client.notify("$/unknownNotification", json!({}));
+    client.notify("textDocument/didClose", json!({ "textDocument": doc(uri) }));
+    let (published, list) = client.diagnostics();
+    assert_eq!((published.as_str(), list.len()), (uri, 0));
+
+    // Shut down.
+    let id = client.send_request("shutdown", Value::Null);
+    assert_eq!(client.result(&id), Value::Null);
+    client.notify("exit", Value::Null);
+    server.join().unwrap().unwrap();
+}
+
+#[test]
+fn a_client_that_goes_away_ends_the_server_quietly() {
+    let (server_side, client_side) = Connection::memory();
+    let server = std::thread::spawn(move || as65c816::lsp::serve(&server_side));
+    let client = Client {
+        connection: client_side,
+        next_id: 0,
+    };
+    let mut client = client;
+    let id = client.send_request("initialize", json!({ "capabilities": {} }));
+    client.result(&id);
+    client.notify("initialized", json!({}));
+    drop(client);
+    assert!(server.join().unwrap().is_ok());
+}
+
+#[test]
+fn bad_input_never_stops_the_server() {
+    let (server_side, client_side) = Connection::memory();
+    let server = std::thread::spawn(move || as65c816::lsp::serve(&server_side));
+    let mut client = Client {
+        connection: client_side,
+        next_id: 0,
+    };
+    let id = client.send_request("initialize", json!({ "capabilities": {} }));
+    client.result(&id);
+    client.notify("initialized", json!({}));
+
+    // Every request and notification with nonsense parameters.
+    for method in [
+        "textDocument/documentSymbol",
+        "textDocument/definition",
+        "textDocument/completion",
+        "textDocument/formatting",
+    ] {
+        let id = client.send_request(method, json!({ "nonsense": 1 }));
+        assert_eq!(client.error_code(&id), -32602, "{method}");
+    }
+    for method in [
+        "textDocument/didOpen",
+        "textDocument/didChange",
+        "textDocument/didClose",
+    ] {
+        client.notify(method, json!({ "nonsense": 1 }));
+    }
+    // A response from the client (to something we never asked) is ignored.
+    client
+        .connection
+        .sender
+        .send(Message::Response(lsp_server::Response::new_ok(
+            RequestId::from(99),
+            Value::Null,
+        )))
+        .unwrap();
+    // Documents that are not files are ignored.
+    client.notify(
+        "textDocument/didOpen",
+        json!({ "textDocument": { "uri": "untitled:Untitled-1", "languageId": "x", "version": 1, "text": "nop" } }),
+    );
+    client.notify(
+        "textDocument/didClose",
+        json!({ "textDocument": doc("untitled:Untitled-1") }),
+    );
+
+    // Still alive, and with constants in the completions.
+    let uri = "file:///no/such/dir/c.s";
+    client.notify(
+        "textDocument/didOpen",
+        json!({ "textDocument": { "uri": uri, "languageId": "x", "version": 1, "text": "limit = 5\n" } }),
+    );
+    let (_, list) = client.diagnostics();
+    assert!(list.is_empty());
+    let id = client.send_request(
+        "textDocument/completion",
+        json!({ "textDocument": doc(uri), "position": { "line": 0, "character": 0 } }),
+    );
+    let items = client.result(&id);
+    let limit = items
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["label"] == "limit")
+        .unwrap();
+    assert_eq!(limit["kind"], 21); // a constant
+
+    let id = client.send_request("shutdown", Value::Null);
+    client.result(&id);
+    client.notify("exit", Value::Null);
+    server.join().unwrap().unwrap();
+}
+
+#[test]
+fn diagnostics_in_an_included_file_are_cleared_when_it_is_no_longer_included() {
+    let (server_side, client_side) = Connection::memory();
+    let server = std::thread::spawn(move || as65c816::lsp::serve(&server_side));
+    let mut client = Client {
+        connection: client_side,
+        next_id: 0,
+    };
+    let id = client.send_request("initialize", json!({ "capabilities": {} }));
+    client.result(&id);
+    client.notify("initialized", json!({}));
+
+    let (main, inc) = ("file:///no/such/dir/main.s", "file:///no/such/dir/inc.s");
+    let open = |uri: &str, text: &str| json!({ "textDocument": { "uri": uri, "languageId": "x", "version": 1, "text": text } });
+    client.notify("textDocument/didOpen", open(inc, " lda nowhere\n"));
+    let (uri, list) = client.diagnostics();
+    assert_eq!((uri.as_str(), list.len()), (inc, 1));
+
+    // Opening the includer reports the included file's error too: two publications.
+    client.notify("textDocument/didOpen", open(main, " .include \"inc.s\"\n"));
+    let mut seen = std::collections::HashMap::new();
+    for _ in 0..2 {
+        let (uri, list) = client.diagnostics();
+        seen.insert(uri, list.len());
+    }
+    assert_eq!((seen[main], seen[inc]), (0, 1));
+
+    // Stop including it: the stale error on the included file is withdrawn.
+    client.notify(
+        "textDocument/didChange",
+        json!({ "textDocument": { "uri": main, "version": 2 }, "contentChanges": [ { "text": " nop\n" } ] }),
+    );
+    let mut seen = std::collections::HashMap::new();
+    for _ in 0..2 {
+        let (uri, list) = client.diagnostics();
+        seen.insert(uri, list.len());
+    }
+    assert_eq!((seen[main], seen[inc]), (0, 0));
+
+    let id = client.send_request("shutdown", Value::Null);
+    client.result(&id);
+    client.notify("exit", Value::Null);
+    server.join().unwrap().unwrap();
+}

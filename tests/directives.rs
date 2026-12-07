@@ -300,3 +300,60 @@ fn syntax_errors_inside_bodies_are_reported() {
     );
     assert_eq!(codes(".enum E\na = (1\n.endenum"), ["E0001"]);
 }
+
+#[test]
+fn comparison_and_logical_operators() {
+    assert_eq!(bytes(".db 1==1, 1==2, 1!=2, 1!=1"), [1, 0, 1, 0]);
+    assert_eq!(
+        bytes(".db 1<2, 2<1, 2>1, 1>2, 2<=2, 3<=2, 2>=2, 1>=2"),
+        [1, 0, 1, 0, 1, 0, 1, 0]
+    );
+    assert_eq!(bytes(".db 1&&1, 1&&0, 0||0, 0||5, 2&&3"), [1, 0, 0, 1, 1]);
+    // Precedence: arithmetic, then bit operations, then comparison, then `&&`, then `||`
+    // (bit operations bind tighter than `==`, unlike C, so `a & 1 == 1` means what it says).
+    assert_eq!(
+        bytes(".db 1+1==2, 1|2==3, 0||1&&1, 1||0&&0, 2*3>5"),
+        [1, 1, 1, 1, 1]
+    );
+    assert_eq!(bytes(".db (1|2)==3, 6&2==2, 6&1==0"), [1, 1, 1]);
+    // A signed comparison.
+    assert_eq!(bytes(".db -1<0"), [1]);
+}
+
+#[test]
+fn comparisons_drive_conditionals() {
+    let source = "LIMIT=5\n.if LIMIT>3 && LIMIT<10\n.db 1\n.endif\n.if LIMIT==5\n.db 2\n.endif\n.if LIMIT!=5||0\n.db 3\n.endif";
+    assert_eq!(bytes(source), [1, 2]);
+    let mut options = Options::default();
+    options.defines = vec![("LEVEL".into(), 2)];
+    assert_eq!(
+        bytes_with(".if LEVEL>=2\n.db 7\n.else\n.db 8\n.endif", &options),
+        [7]
+    );
+}
+
+#[test]
+fn byte_selectors_still_work_beside_comparisons() {
+    assert_eq!(
+        bytes("v=$123456\n.db <v, >v, ^v, >v>=$34, <v<$100"),
+        [0x56, 0x34, 0x12, 1, 1]
+    );
+    assert_eq!(
+        bytes(" lda #<$1234\n lda #>$1234\n"),
+        [0xA9, 0x34, 0xA9, 0x12]
+    );
+}
+
+#[test]
+fn unary_operators_bind_tighter_than_binary_ones() {
+    // `<` `>` `^` select a byte of what follows, then the arithmetic goes on: as ca65 reads it.
+    assert_eq!(bytes(".dw <$80FF+2, >$80FF+1"), [0x01, 0x01, 0x81, 0x00]);
+    assert_eq!(bytes(".dl ^$12FF00+$10000"), [0x12, 0x00, 0x01]);
+    assert_eq!(bytes(".db (<$80FF)+0, <($80FF+2)"), [0xFF, 0x01]);
+    assert_eq!(
+        bytes(".dw -2*3, ~0*2, -2<<1, 1+-2+3"),
+        [0xFA, 0xFF, 0xFE, 0xFF, 0xFC, 0xFF, 0x02, 0x00]
+    );
+    // A label too, since that is how it is used: `lda #>table+1`.
+    assert_eq!(bytes(".org $8000\n lda #>t+1\nt: nop"), [0xA9, 0x81, 0xEA]);
+}
