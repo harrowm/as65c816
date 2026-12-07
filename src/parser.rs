@@ -714,7 +714,7 @@ impl<'a> Parser<'a> {
 
 /// Unary operators bind tighter than every binary one (the loosest binary level is 9, whose
 /// binding power is 18 and 19).
-const PREFIX_BP: u8 = 20;
+const PREFIX_BP: u8 = 22;
 
 /// Left and right binding power of a binary operator (all left-associative).
 fn binding_power(kind: SyntaxKind) -> Option<(u8, u8)> {
@@ -728,7 +728,8 @@ fn binding_power(kind: SyntaxKind) -> Option<(u8, u8)> {
         Amp => 6,
         Shl | Shr => 7,
         Plus | Minus => 8,
-        Star | Slash => 9,
+        Star | Slash | Percent => 9,
+        StarStar => 10,
         _ => return None,
     };
     Some((level * 2, level * 2 + 1))

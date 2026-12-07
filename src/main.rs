@@ -501,6 +501,15 @@ fn build(args: &BuildArgs) -> ExitCode {
         if let Err(code) = write_file(&output, &object.to_bytes()) {
             return code;
         }
+    } else if let Some(rom) = &assembly.rom {
+        // asar's dialect patches a ROM file: that is the output.
+        let output = args
+            .output
+            .clone()
+            .unwrap_or_else(|| args.input.with_extension("bin"));
+        if let Err(code) = write_file(&output, rom) {
+            return code;
+        }
     } else {
         let format = make_format(&args.out, &args.input);
         let mut bytes = Vec::new();

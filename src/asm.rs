@@ -950,6 +950,10 @@ impl<'a> Pass<'a> {
                     self.pc = value;
                 }
             }
+            Item::BaseOff => {
+                self.pc -= self.shift;
+                self.shift = 0;
+            }
             Item::PushPc => self.pc_stack.push((self.pc, self.shift)),
             Item::PullPc => match self.pc_stack.pop() {
                 Some((pc, shift)) => (self.pc, self.shift) = (pc, shift),
@@ -959,9 +963,12 @@ impl<'a> Pass<'a> {
                 if let Some((value, unresolved)) = self.eval(target, loc)
                     && !unresolved
                 {
-                    let count = (value - self.pc).max(0) as usize;
-                    let bytes: Vec<u8> = (0..count).map(|i| pattern[i % pattern.len()]).collect();
-                    self.emit(&bytes, loc);
+                    // A byte at a time, since writing may hop over the end of a bank.
+                    let mut i = 0;
+                    while self.pc < value && i < 0x100_0000 {
+                        self.emit(&[pattern[i % pattern.len()]], loc);
+                        i += 1;
+                    }
                 }
             }
             Item::Assert(cond, message) => {

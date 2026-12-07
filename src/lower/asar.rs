@@ -110,6 +110,17 @@ impl Lowerer<'_> {
     /// Replace each `!name` that is defined by its text (again, inside that text); `\!` is a
     /// plain `!`.
     fn expand_defines(&self, text: &str, depth: usize) -> String {
+        // A definition (`!x = ...`) keeps its left side; the right is handled when it is carried out.
+        if let Some((_, after)) = define_name(text.trim_start()) {
+            let after = after.trim_start();
+            if ["#=", "?=", "+=", ":="]
+                .iter()
+                .any(|op| after.starts_with(op))
+                || (after.starts_with('=') && !after.starts_with("=="))
+            {
+                return text.to_string();
+            }
+        }
         if depth > 32 || !text.contains('!') {
             return text.replace("\\!", "!");
         }

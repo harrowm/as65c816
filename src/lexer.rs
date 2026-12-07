@@ -41,6 +41,10 @@ enum Tok {
     Plus,
     #[token("-")]
     Minus,
+    #[token("**")]
+    StarStar,
+    #[token("%")]
+    Percent,
     #[token("*")]
     Star,
     #[token("/")]
@@ -103,6 +107,8 @@ impl From<Tok> for SyntaxKind {
             Tok::Plus => SyntaxKind::Plus,
             Tok::Minus => SyntaxKind::Minus,
             Tok::Star => SyntaxKind::Star,
+            Tok::StarStar => SyntaxKind::StarStar,
+            Tok::Percent => SyntaxKind::Percent,
             Tok::Slash => SyntaxKind::Slash,
             Tok::Amp => SyntaxKind::Amp,
             Tok::Pipe => SyntaxKind::Pipe,

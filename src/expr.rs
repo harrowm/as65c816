@@ -21,6 +21,8 @@ pub enum BinOp {
     Sub,
     Mul,
     Div,
+    Mod,
+    Pow,
     And,
     Or,
     Xor,
@@ -194,6 +196,12 @@ impl Expr {
                     BinOp::Mul => a.checked_mul(b).ok_or(EvalError::Overflow),
                     BinOp::Div if b == 0 => Err(EvalError::DivideByZero),
                     BinOp::Div => a.checked_div(b).ok_or(EvalError::Overflow),
+                    BinOp::Mod if b == 0 => Err(EvalError::DivideByZero),
+                    BinOp::Mod => Ok(a.rem_euclid(b)),
+                    BinOp::Pow => u32::try_from(b)
+                        .ok()
+                        .and_then(|b| a.checked_pow(b))
+                        .ok_or(EvalError::Overflow),
                     BinOp::And => Ok(a & b),
                     BinOp::Or => Ok(a | b),
                     BinOp::Xor => Ok(a ^ b),

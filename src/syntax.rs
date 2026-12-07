@@ -26,6 +26,8 @@ pub enum SyntaxKind {
     Plus,
     Minus,
     Star,
+    StarStar,
+    Percent,
     Slash,
     Amp,
     Pipe,
@@ -81,7 +83,7 @@ pub enum SyntaxKind {
 
 impl SyntaxKind {
     /// Every kind, in declaration order (`ALL[k as usize] == k`).
-    pub const ALL: [SyntaxKind; 57] = {
+    pub const ALL: [SyntaxKind; 59] = {
         use SyntaxKind::*;
         [
             Whitespace,
@@ -102,6 +104,8 @@ impl SyntaxKind {
             Plus,
             Minus,
             Star,
+            StarStar,
+            Percent,
             Slash,
             Amp,
             Pipe,

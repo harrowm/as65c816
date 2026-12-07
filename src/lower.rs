@@ -194,6 +194,7 @@ pub(crate) enum Item {
     /// asar's `base`: addresses count from here, but the bytes stay where they are.
     Base(Expr),
     /// asar's `pushpc` / `pullpc`: remember the position, and go back to it.
+    BaseOff,
     PushPc,
     PullPc,
     /// asar's `lorom`, `hirom`, ...: how addresses map to the ROM file.
@@ -1719,6 +1720,9 @@ impl Lowerer<'_> {
         }
         match name.as_str() {
             ".org" => Some(Item::Org(self.expr(&args[0], loc)?)),
+            ".base" if args[0].text().to_string().trim().eq_ignore_ascii_case("off") => {
+                Some(Item::BaseOff)
+            }
             ".base" => Some(Item::Base(self.expr(&args[0], loc)?)),
             ".pushpc" | ".pushbase" => Some(Item::PushPc),
             ".pullpc" | ".pullbase" => Some(Item::PullPc),
@@ -2062,6 +2066,8 @@ impl Lowerer<'_> {
                     Plus => BinOp::Add,
                     Minus => BinOp::Sub,
                     Star => BinOp::Mul,
+                    StarStar => BinOp::Pow,
+                    Percent => BinOp::Mod,
                     Slash => BinOp::Div,
                     Amp => BinOp::And,
                     Pipe => BinOp::Or,
