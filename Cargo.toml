@@ -25,8 +25,7 @@ default = ["cli"]
 cli = ["dep:clap"]
 
 [dependencies]
-# TEMPORARY: the 0.2.0 API, until m65c816-isa 0.2.0 is published (PR harrowm/m65c816#2).
-m65c816-isa = { git = "https://github.com/harrowm/m65c816", branch = "isa-0.2" }
+m65c816-isa = "0.2.0"
 logos = "0.16"
 rowan = "0.17"
 thiserror = "2"
@@ -34,7 +33,7 @@ clap = { version = "4", features = ["derive"], optional = true }
 annotate-snippets = "0.12.16"
 
 [dev-dependencies]
-m65c816 = "0.2.3"
+m65c816 = "0.2.4"
 assert_cmd = "2"
 
 [lints.rust]

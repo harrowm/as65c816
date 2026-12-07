@@ -1,44 +1,9 @@
 //! Encoding: `(mnemonic, addressing mode, operand)` to the instruction's bytes.
 //!
-//! This is the inverse of [`m65c816_isa::opcodes::OPCODES`]. The reverse table is built at
-//! compile time from that table, and the build fails if two opcodes share a
-//! `(mnemonic, mode)` pair.
+//! This is the inverse of [`m65c816_isa::opcodes::OPCODES`], using the ISA crate's
+//! `opcode_for` reverse lookup.
 
-use m65c816_isa::opcodes::{Mnemonic, Mode, OPCODES, length};
-
-const MNEMONIC_SLOTS: usize = 128;
-const MODE_SLOTS: usize = 32;
-const NONE: u16 = u16::MAX;
-
-const fn build_reverse() -> [[u16; MODE_SLOTS]; MNEMONIC_SLOTS] {
-    let mut table = [[NONE; MODE_SLOTS]; MNEMONIC_SLOTS];
-    let mut opcode = 0;
-    while opcode < 256 {
-        let (mnemonic, mode) = OPCODES[opcode];
-        let (m, d) = (mnemonic as usize, mode as usize);
-        assert!(
-            m < MNEMONIC_SLOTS && d < MODE_SLOTS,
-            "grow the reverse table"
-        );
-        assert!(
-            table[m][d] == NONE,
-            "two opcodes with the same mnemonic and mode"
-        );
-        table[m][d] = opcode as u16;
-        opcode += 1;
-    }
-    table
-}
-
-static REVERSE: [[u16; MODE_SLOTS]; MNEMONIC_SLOTS] = build_reverse();
-
-/// The opcode byte for a mnemonic in an addressing mode, if the CPU has one.
-pub fn opcode_for(mnemonic: Mnemonic, mode: Mode) -> Option<u8> {
-    match REVERSE[mnemonic as usize][mode as usize] {
-        NONE => None,
-        opcode => Some(opcode as u8),
-    }
-}
+use m65c816_isa::opcodes::{Mnemonic, Mode, length, opcode_for};
 
 /// An encoded instruction: one to four bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -114,23 +79,4 @@ pub fn encode(
         bytes,
         len: size + 1,
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// `build_reverse` normally runs only at compile time; run it again here, so the table is
-    /// checked at run time too (and coverage can see the code).
-    #[test]
-    fn reverse_table_is_the_inverse_of_the_opcode_table() {
-        let rebuilt = build_reverse();
-        assert!(rebuilt == REVERSE);
-        let filled = rebuilt
-            .iter()
-            .flatten()
-            .filter(|&&slot| slot != NONE)
-            .count();
-        assert_eq!(filled, 256);
-    }
 }

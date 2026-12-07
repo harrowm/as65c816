@@ -81,7 +81,7 @@ dependencies = [
  "clap",
  "logos",
  "m65c816",
- "m65c816-isa 0.2.0",
+ "m65c816-isa",
  "rowan",
  "thiserror",
 ]
@@ -240,23 +240,18 @@ dependencies = [
 
 [[package]]
 name = "m65c816"
-version = "0.2.3"
+version = "0.2.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f9954943331d70c2cd16ac582715782161e993b54fd1a826cb0e55111a33122c"
+checksum = "f21cf3aadab562035d0b5ffbbb63af0229d5a7a18bbb0094f276ee215f59d9bd"
 dependencies = [
- "m65c816-isa 0.1.0",
+ "m65c816-isa",
 ]
 
 [[package]]
 name = "m65c816-isa"
-version = "0.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "74255808668f920a69d8f89726c552ae569ebc52ab8e4cd08ba37c5f4348d16f"
-
-[[package]]
-name = "m65c816-isa"
 version = "0.2.0"
-source = "git+https://github.com/harrowm/m65c816?branch=isa-0.2#44c4d6b7ce34e2d130e14088e4392727c0a1d427"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "759015dfe54c30a3df56c30f1be8f206c9ee8f15ed186efcedf6670d502f49f8"
 
 [[package]]
 name = "memchr"
