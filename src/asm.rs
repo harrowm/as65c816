@@ -372,6 +372,9 @@ struct Pass<'a> {
     in_block: Option<(usize, i64)>,
     /// Where the last `prot` ended, so that another one carries on from it.
     prot_end: Option<i64>,
+    /// asar: `check bankcross`, and where the code since the last `org` began.
+    bank_check: Option<bool>,
+    region_start: i64,
     free_events: Vec<(Mapper, crate::freespace::Event)>,
     free_len: Vec<usize>,
     free_count: usize,
@@ -506,6 +509,8 @@ impl<'a> Pass<'a> {
             free_in: free.clone(),
             in_block: None,
             prot_end: None,
+            bank_check: Some(false),
+            region_start: if asar { 0x8000 } else { 0 },
             free_events: Vec::new(),
             free_len: Vec::new(),
             free_count: 0,
@@ -913,6 +918,21 @@ impl<'a> Pass<'a> {
                     }
                 }
             }
+            if let Some(half) = self.bank_check
+                && self.last
+                && !bytes.is_empty()
+            {
+                // Code that runs over the end of a bank (or of half of one).
+                let mask = 0x7FFF_0000 | if half { 0x8000 } else { 0 };
+                let end = self.pc + bytes.len() as i64;
+                if (end ^ self.region_start) & mask != 0 && ((end - 1) ^ self.region_start) & mask != 0 {
+                    self.error(
+                        "E0018",
+                        format!("the code crosses a bank border at ${end:06X}"),
+                        loc,
+                    );
+                }
+            }
             advance += hop;
             if self.mapper.hops_banks()
                 && !bytes.is_empty()
@@ -936,6 +956,9 @@ impl<'a> Pass<'a> {
             });
         }
         self.pc += advance;
+        if self.asar && self.bank_check.is_none() {
+            self.region_start = self.pc; // nothing to cross while the check is off
+        }
     }
 
     fn statement(&mut self, index: usize, stmt: &Stmt) {
@@ -992,10 +1015,12 @@ impl<'a> Pass<'a> {
                 loc,
             ),
             Item::Mapper(mapper) => self.mapper = *mapper,
+            Item::BankCheck(check) => self.bank_check = *check,
             Item::Base(expr) => {
                 if let Some((value, _)) = self.eval(expr, loc) {
                     self.shift += value - self.pc;
                     self.pc = value;
+                    self.region_start = value;
                 }
             }
             Item::BaseOff => {
@@ -1023,6 +1048,7 @@ impl<'a> Pass<'a> {
                     self.pc = pos;
                 }
                 self.shift = 0;
+                self.region_start = self.pc;
                 self.in_block = Some((id, self.pc));
             }
             Item::Prot(labels) => {
@@ -1068,6 +1094,7 @@ impl<'a> Pass<'a> {
                 Some((pc, shift, block)) => {
                     self.end_block();
                     (self.pc, self.shift, self.in_block) = (pc, shift, block);
+                    self.region_start = pc;
                 }
                 None => self.error("E0003", "`pullpc` without a `pushpc`", loc),
             },
@@ -1102,6 +1129,7 @@ impl<'a> Pass<'a> {
                     if (0..=0xFF_FFFF).contains(&value) {
                         self.pc = value;
                         self.shift = 0;
+                        self.region_start = value;
                     } else {
                         self.error(
                             "E0012",

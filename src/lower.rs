@@ -213,6 +213,8 @@ pub(crate) enum Item {
     PullPc,
     /// asar's `lorom`, `hirom`, ...: how addresses map to the ROM file.
     Mapper(crate::rom::Mapper),
+    /// asar's `check bankcross`: `None` (off), the full banks, or the half banks.
+    BankCheck(Option<bool>),
     /// asar's `pad`: fill (with a repeating pattern) until the address is reached.
     Pad(Expr, Vec<u8>),
     /// asar's `assert`: an error if the condition is false.
@@ -297,6 +299,7 @@ pub(crate) fn lower(
         asar_structs: HashMap::new(),
         char_table: HashMap::new(),
         macro_rest: Vec::new(),
+        warn_depth: 0,
         table_stack: Vec::new(),
         cur_struct: None,
     };
@@ -325,6 +328,9 @@ pub(crate) fn lower(
         lowerer.stmts.push(Stmt { loc, item });
     }
     lowerer.file(entry, None, None);
+    if lowerer.warn_depth > 0 {
+        lowerer.error("E0003", "`warnings push` without a `warnings pull`", None);
+    }
     Lowered {
         files: lowerer.files,
         stmts: lowerer.stmts,
@@ -489,6 +495,8 @@ struct Lowerer<'a> {
     table_stack: Vec<HashMap<char, i64>>,
     /// The extra arguments (`...`) of the macros being run.
     macro_rest: Vec<Vec<String>>,
+    /// `warnings push` without `pull` yet.
+    warn_depth: usize,
 }
 
 fn is_expr(kind: SyntaxKind) -> bool {

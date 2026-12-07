@@ -824,6 +824,33 @@ impl Lowerer<'_> {
                     "cleartable" => self.char_table.clear(),
                     _ => {}
                 }
+                let words: Vec<String> = rest
+                    .split_whitespace()
+                    .map(str::to_ascii_lowercase)
+                    .collect();
+                if word == "warnings" && words.first().is_some_and(|w| w == "push") {
+                    self.warn_depth += 1;
+                } else if word == "warnings" && words.first().is_some_and(|w| w == "pull") {
+                    if self.warn_depth == 0 {
+                        self.error("E0003", "`warnings pull` without a `warnings push`", Some(loc));
+                    } else {
+                        self.warn_depth -= 1;
+                    }
+                } else if word == "check" && words.first().is_some_and(|w| w == "bankcross") {
+                    let check = match words.get(1).map(String::as_str) {
+                        Some("off") => Some(None),
+                        Some("on" | "full") => Some(Some(false)),
+                        Some("half") => Some(Some(true)),
+                        _ => None,
+                    };
+                    if let Some(check) = check {
+                        self.flush(ctx, current);
+                        self.stmts.push(Stmt {
+                            loc,
+                            item: Item::BankCheck(check),
+                        });
+                    }
+                }
                 if word == "includeonce" {
                     self.once.insert(normalize_path(&ctx.name));
                 }
@@ -875,10 +902,20 @@ impl Lowerer<'_> {
             );
             return;
         }
+        let quoted = value.trim();
+        if quoted.len() >= 2
+            && quoted.starts_with('"')
+            && quoted.ends_with('"')
+            && quoted[1..quoted.len() - 1].replace("\\\"", "").contains('"')
+        {
+            let loc = self.line_loc(ctx.id, line);
+            self.error("E0003", "the quotes in this value do not match", Some(loc));
+            return;
+        }
         let verbatim = |v: &str| {
             let v = v.trim();
             if v.len() >= 2 && v.starts_with('"') && v.ends_with('"') {
-                v[1..v.len() - 1].replace("\"\"", "\"")
+                v[1..v.len() - 1].to_string()
             } else {
                 v.to_string()
             }
