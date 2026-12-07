@@ -18,6 +18,8 @@ pub(super) struct AsarMacro {
     params: Vec<String>,
     /// The last parameter is `...`: any number of further arguments.
     variadic: bool,
+    /// The file it was written in, which is where file names in it are relative to.
+    file: String,
     body: Vec<String>,
 }
 
@@ -419,7 +421,11 @@ impl Lowerer<'_> {
         let mut stmts: Vec<Line> = Vec::new();
         let mut pending: Option<Line> = None;
         for (n, raw) in text.lines().enumerate() {
-            let code = code_of(raw);
+            let code = match raw.trim_start().strip_prefix(";@") {
+                // `;@xkas` is a statement written as a comment.
+                Some(command) if command.trim().eq_ignore_ascii_case("xkas") => command.trim(),
+                _ => code_of(raw),
+            };
             let mut parts = statements_of(code);
             if let Some((line, mut head)) = pending.take() {
                 // A line that ended in a comma goes on with this one.
@@ -531,6 +537,36 @@ impl Lowerer<'_> {
             let (word, rest) = keyword(raw);
             let loc_id = ctx.id;
             let active = ctx.active();
+            if active && word == "xkas" && rest.is_empty() {
+                if ctx.id.0 != 0 && !self.xkas {
+                    let loc = self.line_loc(ctx.id, line);
+                    self.error("E0003", "`;@xkas` can only be in the first file", Some(loc));
+                } else if !self.xkas {
+                    self.xkas = true;
+                    // Labels are far unless they are known to be near.
+                    let loc = self.line_loc(ctx.id, line);
+                    self.flush(ctx, current);
+                    self.stmts.push(Stmt {
+                        loc,
+                        item: Item::OptimizeBank(0x100),
+                    });
+                }
+                continue;
+            }
+            if active && word == "rep" {
+                self.flush(ctx, current);
+                if let Some(n) = self.asar_eval(ctx.id, line, rest) {
+                    // (In xkas mode, `rep 0` is once and `rep -1` is never.)
+                    self.repeat_next = Some(if self.xkas && n == 0 { 1 } else { n.max(0) });
+                }
+                continue;
+            }
+            if active && let Some(n) = self.repeat_next.take() {
+                for _ in 0..n {
+                    self.asar_statement(ctx, raw, line, current, depth);
+                }
+                continue;
+            }
             match word.as_str() {
                 "if" | "elseif" | "else" | "endif" => {
                     self.asar_conditional(ctx, &word, rest, line, current);
@@ -576,7 +612,7 @@ impl Lowerer<'_> {
                     continue;
                 }
                 match word.as_str() {
-                    "macro" => self.asar_define_macro(ctx, rest, body, line),
+                    "macro" => self.asar_define_macro(ctx, rest, body, line, current),
                     "while" => self.asar_while(ctx, rest, body, line, current, depth),
                     _ => self.asar_for(ctx, rest, body, line, current, depth),
                 }
@@ -712,7 +748,14 @@ impl Lowerer<'_> {
     }
 
     /// `macro name(a, b)`
-    fn asar_define_macro(&mut self, ctx: &mut Ctx, head: &str, body: &[Line], line: usize) {
+    fn asar_define_macro(
+        &mut self,
+        ctx: &mut Ctx,
+        head: &str,
+        body: &[Line],
+        line: usize,
+        current: &str,
+    ) {
         let loc = self.line_loc(ctx.id, line);
         let (name, params) = match head.split_once('(') {
             Some((name, rest)) => (name.trim(), rest.trim_end().trim_end_matches(')')),
@@ -734,6 +777,7 @@ impl Lowerer<'_> {
             name.to_ascii_lowercase(),
             AsarMacro {
                 variadic,
+                file: current.to_string(),
                 params,
                 body: body.iter().map(|(_, s)| s.clone()).collect(),
             },
@@ -906,6 +950,12 @@ impl Lowerer<'_> {
                 }
                 return;
             }
+            "incbin" | "incsrc" if self.xkas && !rest.starts_with('"') => {
+                let path = rest.replace('\\', "/");
+                let path = path.trim_start_matches("./");
+                let quoted = format!("{word} \"{path}\"");
+                return self.asar_statement(ctx, &quoted, line, current, depth + 1);
+            }
             "undef" => {
                 self.flush(ctx, current);
                 let name = rest.trim().trim_matches('"').trim_start_matches('!');
@@ -917,6 +967,37 @@ impl Lowerer<'_> {
                 if let Some(v) = self.asar_eval(ctx.id, line, rest) {
                     self.struct_pos = v;
                 }
+            }
+            "incbin" if rest.contains("->") => {
+                // `incbin "file" -> label`: the file goes in free space of its own.
+                let Some((file, label)) = rest.split_once("->") else {
+                    return;
+                };
+                let file = file.trim().trim_matches('"').to_string();
+                self.flush(ctx, current);
+                let bytes = match self.loader.load(&file, Some(current)) {
+                    Ok(loaded) => loaded.bytes,
+                    Err(e) => {
+                        self.error("E0004", e.to_string(), Some(loc));
+                        return;
+                    }
+                };
+                let name = self.asar_define_label(label.trim(), false, false);
+                self.known.insert(name.clone());
+                for item in [
+                    Item::PushPc,
+                    Item::FreeSpace {
+                        code: false,
+                        align: false,
+                        banks: false,
+                    },
+                    Item::Label(name),
+                    Item::Bytes(bytes),
+                    Item::PullPc,
+                ] {
+                    self.stmts.push(Stmt { loc, item });
+                }
+                return;
             }
             "incbin" if rest.contains("..") => {
                 // `incbin "file":from..to`
@@ -1047,6 +1128,7 @@ impl Lowerer<'_> {
 
     /// `%name(args)`
     fn asar_call(&mut self, ctx: &mut Ctx, call: &str, line: usize, current: &str, depth: usize) {
+        self.flush(ctx, current); // an included file may define it
         let loc = self.line_loc(ctx.id, line);
         let (name, args) = match call.split_once('(') {
             Some((name, rest)) => (name.trim(), rest.trim_end().trim_end_matches(')')),
@@ -1091,7 +1173,15 @@ impl Lowerer<'_> {
             body.extend(statements_of(&text).into_iter().map(|s| (line, s)));
         }
         self.macro_rest.push(rest);
-        self.exec(ctx, &body, current, depth + 1);
+        let file = def.file.clone();
+        if file != current {
+            // Its file names are relative to its own file.
+            self.flush(ctx, current);
+            self.exec(ctx, &body, &file, depth + 1);
+            self.flush(ctx, &file);
+        } else {
+            self.exec(ctx, &body, &file, depth + 1);
+        }
         self.macro_rest.pop();
     }
 

@@ -203,6 +203,8 @@ pub(crate) enum Item {
     FreeSpace {
         code: bool,
         align: bool,
+        /// The block must fit in a bank (`incbin file -> label` need not).
+        banks: bool,
     },
     /// `autoclean JML label` (opcode 0x5C), `JSL` (0x22) or `dl` (none): free the block the old
     /// ROM pointed to, and point at the new one.
@@ -311,6 +313,8 @@ pub(crate) fn lower(
         char_table: HashMap::new(),
         macro_rest: Vec::new(),
         warn_depth: 0,
+        xkas: false,
+        repeat_next: None,
         struct_pos: 0x8000,
         table_stack: Vec::new(),
         cur_struct: None,
@@ -512,6 +516,9 @@ struct Lowerer<'a> {
     macro_rest: Vec<Vec<String>>,
     /// `warnings push` without `pull` yet.
     warn_depth: usize,
+    /// asar's `;@xkas` mode, and a `rep N` waiting for the statement it repeats.
+    xkas: bool,
+    repeat_next: Option<i64>,
     /// asar: where the last `org` or `base` put the program counter (a struct without an
     /// address starts there).
     struct_pos: i64,
@@ -1813,6 +1820,7 @@ impl Lowerer<'_> {
                 Some(Item::FreeSpace {
                     code: name == ".freecode" || has("ram"),
                     align: has("align"),
+                    banks: true,
                 })
             }
             ".prot" => {

@@ -390,6 +390,9 @@ struct Pass<'a> {
     dp_base: i64,
     opt_bank: i64,
     block_code: bool,
+    /// Whether the block must fit in a bank, and how many bytes went into one that need not.
+    block_banks: bool,
+    block_bytes: usize,
     label_block: HashMap<String, usize>,
     region_start: i64,
     free_events: Vec<(Mapper, crate::freespace::Event)>,
@@ -533,6 +536,8 @@ impl<'a> Pass<'a> {
             dp_base: 0,
             opt_bank: -1,
             block_code: false,
+            block_banks: true,
+            block_bytes: 0,
             label_block: HashMap::new(),
             region_start: if asar { 0x8000 } else { 0 },
             free_events: Vec::new(),
@@ -901,13 +906,19 @@ impl<'a> Pass<'a> {
             if self.free_len.len() <= id {
                 self.free_len.resize(id + 1, 0);
             }
-            self.free_len[id] = usize::try_from(self.pc - start).unwrap_or(0);
+            self.free_len[id] = if self.block_banks {
+                usize::try_from(self.pc - start).unwrap_or(0)
+            } else {
+                self.block_bytes
+            };
+            self.block_banks = true;
         }
     }
 
     /// Place bytes at the current address and move on.
     fn emit(&mut self, bytes: &[u8], loc: Loc) {
         let mut advance = bytes.len() as i64;
+        self.block_bytes += bytes.len();
         if self.object {
             self.secs[self.cur].bytes.extend_from_slice(bytes);
         } else if self.asar {
@@ -943,6 +954,7 @@ impl<'a> Pass<'a> {
                 }
             }
             if let Some(half) = self.bank_check
+                && (self.block_banks || self.in_block.is_none())
                 && self.last
                 && !bytes.is_empty()
             {
@@ -1061,7 +1073,7 @@ impl<'a> Pass<'a> {
                 self.shift = 0;
                 self.region_start = self.pc;
             }
-            Item::FreeSpace { code, align } => {
+            Item::FreeSpace { code, align, banks } => {
                 self.end_block();
                 let id = self.free_count;
                 self.free_count += 1;
@@ -1070,6 +1082,7 @@ impl<'a> Pass<'a> {
                     crate::freespace::Event::Alloc {
                         code: *code,
                         align: *align,
+                        banks: *banks,
                     },
                 ));
                 let pos = self.free_in.pos.get(id).copied().unwrap_or(0x8000);
@@ -1085,6 +1098,8 @@ impl<'a> Pass<'a> {
                 self.region_start = self.pc;
                 self.in_block = Some((id, self.pc));
                 self.block_code = *code;
+                self.block_banks = *banks;
+                self.block_bytes = 0;
             }
             Item::Prot(labels) => {
                 if self.prot_end == Some(self.pc) {

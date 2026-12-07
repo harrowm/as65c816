@@ -360,9 +360,10 @@ impl Rom {
         size: usize,
         is_code: bool,
         align: bool,
+        banks: bool,
         fsbyte: u8,
     ) -> Option<i64> {
-        let pc = self.get_pc_freespace(size, is_code, true, true, align, fsbyte)?;
+        let pc = self.get_pc_freespace(size, is_code, true, banks, align, fsbyte)?;
         self.mapper.to_snes(pc as i64)
     }
 }
@@ -373,7 +374,11 @@ pub enum Event {
     /// `autoclean address`.
     Remove(i64),
     /// A `freespace` block starts (its number is how many came before).
-    Alloc { code: bool, align: bool },
+    Alloc {
+        code: bool,
+        align: bool,
+        banks: bool,
+    },
     /// `autoclean JML label` and friends, at this address; `op` is the opcode the old ROM must
     /// have there (none for `dl`).
     Clean { at: i64, op: Option<u8> },
@@ -428,12 +433,13 @@ pub fn plan(original: &[u8], events: &[(Mapper, Event)], lens: &[usize]) -> Plan
                     }
                 }
             }
-            Event::Alloc { code, align } => {
+            Event::Alloc { code, align, banks } => {
                 let len = lens.get(pos.len()).copied().unwrap_or(0);
                 pos.push(if len == 0 {
                     0x8000
                 } else {
-                    rom.get_snes_freespace(len, *code, *align, 0).unwrap_or(-1)
+                    rom.get_snes_freespace(len, *code, *align, *banks, 0)
+                        .unwrap_or(-1)
                 });
             }
         }
@@ -455,7 +461,7 @@ mod tests {
     #[test]
     fn a_block_goes_in_the_first_room_and_the_rom_grows() {
         let mut r = rom();
-        let at = r.get_snes_freespace(4, true, false, 0).unwrap();
+        let at = r.get_snes_freespace(4, true, false, true, 0).unwrap();
         // Past the first 512 KiB, so the file grew to 1 MiB (and the header says so).
         assert_eq!(r.data.len(), 0x10_0000);
         assert_eq!(r.data[0x7FD7], 0x0A);
@@ -465,14 +471,14 @@ mod tests {
         assert_eq!(r.data[0x8_0004], 3);
         assert_eq!(r.data[0x8_0006], !3);
         // A second block does not overlap the first.
-        let next = r.get_snes_freespace(4, true, false, 0).unwrap();
+        let next = r.get_snes_freespace(4, true, false, true, 0).unwrap();
         assert_eq!(r.mapper.to_pc(next), Some(0x8_0014));
     }
 
     #[test]
     fn removing_a_block_clears_it_and_makes_it_findable_as_free() {
         let mut r = rom();
-        let at = r.get_snes_freespace(10, true, false, 0).unwrap();
+        let at = r.get_snes_freespace(10, true, false, true, 0).unwrap();
         let pc = r.mapper.to_pc(at).unwrap();
         r.data[pc] = 0xEA;
         assert_eq!(r.rats_start(at), r.mapper.to_snes(pc as i64 - 8));
@@ -484,7 +490,7 @@ mod tests {
     #[test]
     fn resizing_rewrites_the_tag() {
         let mut r = rom();
-        let at = r.get_snes_freespace(10, false, false, 0).unwrap();
+        let at = r.get_snes_freespace(10, false, false, true, 0).unwrap();
         r.resize_rats(at, 4);
         let tag = r.mapper.to_pc(at).unwrap() - 8;
         assert_eq!(&r.data[tag + 4..tag + 8], [3, 0, 0xFC, 0xFF]);
