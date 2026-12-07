@@ -1,0 +1,300 @@
+# as65c816: plan
+
+A fully featured, class-leading assembler for the 65C816, written in Rust.
+
+**Positioning:** *the assembler that never silently emits the wrong bytes.* Correctness,
+diagnostics and tooling are the edge; feature breadth is table stakes.
+
+Sibling project: `../m65c816` (cycle-accurate 65C816 core, owned by the same author, 96% line
+coverage, 5M SingleStepTests, full mutation testing). This plan reuses it heavily (section 9).
+
+## 0. Corrections to the original notes
+
+- **The 65C816 has no illegal opcodes.** All 256 opcodes are defined. The only quirks are `WDM`
+  ($42, reserved, 2 bytes) and the signature byte of `COP`/`BRK`. "Illegal opcodes" is an NMOS 6502
+  concept (LAX, SAX, DCP...). Treat it as an optional later target (`--cpu 6502-nmos`), not as
+  65816 scope. What we do need is the full 6502 / 65C02 / 65816 instruction-set ladder, selectable
+  per file or per region.
+- "Extensive 65c816 CPU emulation testing" is already built: it is `m65c816`. We use it, we do not
+  rewrite it.
+
+## 1. Market comparison
+
+| Tool | Strengths | Weaknesses |
+|---|---|---|
+| **ca65/ld65** (cc65) | Real linker, segments, relocatable objects, strong macros, mature | Verbose linker config; M/X tracking awkward (`.a8`/`.i16`, `.smart`); poor diagnostics |
+| **asar** | De facto SNES patcher: patch-in-place, good macros, `autoclean` freespace | Patch-oriented, not a general toolchain; weak diagnostics; no linker |
+| **WLA-DX** | Multi-CPU, linker, many SNES features | Idiosyncratic syntax, cryptic errors |
+| **64tass** | Excellent expression language, macros, listings, conditionals | Weak outside C64; no linking |
+| **bass / xkas** | Simple, hackable | Minimal; no real error recovery |
+| **Merlin32 / ORCA/M** | Apple IIgs native; OMF output (ORCA) | Dated, platform-bound |
+| **Macro Assembler AS / vasm** | Many CPUs | 65816 is second-class |
+
+Gaps nobody fills well:
+1. Reliable, *visible* M/X width tracking (most 816 bugs are a wrong immediate width).
+2. Good diagnostics (spans, suggestions, fix-its).
+3. Modern tooling: LSP, formatter, structured debug symbols, library API.
+4. Verified correctness: machine-checked encoding of every opcode and mode.
+5. One tool for SNES, Apple IIgs and bare metal (today: three tools).
+
+Caveat: this table is from memory; verify against current releases before publishing any claim.
+
+## 2. Core language
+
+- **CPU:** all 256 opcodes, every addressing mode, all mnemonic aliases (`BLT`/`BGE`,
+  `TAD`/`TCD`, `CPA`, `INA`/`INC A`, `SWA`/`XBA`, `TXA`...). 6502 and 65C02 subsets via `.cpu`.
+- **Operand size control:** `<` (direct page), `!` (absolute), `>` (long), plus `.b`/`.w`/`.l`
+  suffixes. Auto-optimised by default; `--no-optimise` to pin sizes.
+- **Width tracking (headline feature):**
+  - `REP`/`SEP` immediates tracked statically through straight-line code.
+  - Explicit `.a8 .a16 .i8 .i16` and `.assume` at hand-off points.
+  - Conflicting widths at branch merges give a **warning**, never a silent guess.
+  - Optional label annotations (`label: ; @a16 @i8`).
+  - Listing shows the inferred M/X on every line.
+- Native/emulation-mode awareness (`XCE` idiom).
+- `MVN`/`MVP` with configurable operand order; warn on the common swapped-bank mistake.
+- Direct-page and bank tracking (`.dp $xxxx`, `.db`) so `lda $12` vs `lda $0012` resolves correctly.
+- Branch relaxation: `BRA` to `BRL` to `JMP`, with out-of-range errors that suggest the fix.
+- `WDM`, `COP`, `BRK` with explicit signature byte (and an assembler-wide default).
+
+## 3. Expressions, symbols, macros
+
+- Integer expressions (64-bit internal), bitwise ops, `bank()`, `hi()`/`lo()`, `sizeof`, string
+  and char functions.
+- Local labels (`@x`), anonymous labels (`+`/`-`), scoped namespaces/procs, cheap locals.
+- Macros with typed and default parameters; `.if/.else/.elseif`; `.rept`/`.for`; `.include`;
+  `.incbin` with offset and length. Recursion limits; macro-expansion traces in errors.
+- `struct`/`enum`/`union` with offsets.
+- Compile-time tables (`.table`), character maps.
+
+## 4. Linking and memory
+
+- Two modes: **flat** (single file in, binary out: the asar/64tass workflow) and **relocatable**
+  (object files plus linker). Flat first; the object format is designed in from day one.
+- Declarative memory map (TOML) with presets: `lorom`, `hirom`, `exhirom`, `sa1`, `iigs-omf`, `flat`.
+- Segment/bank placement, overflow detection, freespace allocation, bank-crossing warnings.
+- Far-mode helpers for cross-bank `JSL`/`JML` and `PHK`/`PLB`.
+
+## 5. Outputs
+
+- Raw binary, Intel HEX, S-record.
+- SNES ROM with header and checksum computed.
+- Apple IIgs OMF and ProDOS system files.
+- IPS/BPS patch output (covers asar's niche).
+- Symbol files: MLB (Mesen), `.sym` (bsnes), WLA-compatible, JSON.
+- Listing (address, bytes, source, inferred M/X), map file, `-MD` dependency file.
+- Byte-for-byte reproducible builds.
+
+## 6. Diagnostics (the differentiator)
+
+- Rust-style errors with spans, multi-line labels and suggested fixes, e.g.
+  > `lda #$1234` assembles as 1 byte because A is 8-bit here (set by `sep #$20` at line 12).
+  > Use `rep #$20` first, or `lda.w #$1234`.
+- `--message-format=json` and SARIF.
+- Error recovery: report many errors per run.
+- Lints (allow/warn/deny): unreachable code, unused labels, suspicious bank crossings, redundant
+  `REP`/`SEP`, "immediate truncated".
+
+## 7. Tooling and CLI
+
+- `as65c816 build | check | fmt | dis | lsp`.
+- LSP: go-to-definition, hover (encoding and cycle counts), rename, semantic highlighting of M/X state.
+- Formatter; disassembler with round-trip support; cycle counter and size reports.
+- Library crate with stable API; WASM build for a web playground.
+- Optional compatibility mode accepting a subset of asar and ca65 syntax (migration path).
+- CLI: `-o`, `--target`, `--map`, `-D NAME=VAL`, `-I`, `--sym`, `--listing`, `build.toml`,
+  sensible exit codes, `NO_COLOR`.
+
+```
+as65c816 build main.s -o game.sfc --map lorom --sym mesen --listing
+```
+
+## 8. Testing strategy
+
+Most of this is inherited from `m65c816` (section 9); the assembler adds the layers above it.
+
+1. **Exhaustive encoding tests:** all 256 opcodes x every mode x both M/X states. Generated from
+   the shared opcode table, checked against an *independent* oracle (see risk in section 9).
+2. **Round-trip property tests** (`proptest`): assemble, disassemble, reassemble, bytes identical.
+3. **Execution tests:** assemble programs, run them on `m65c816` (dev-dependency), assert on
+   registers/memory. Reuse the existing SNES test harness (`tests/common/snes.rs`), Dormann's
+   functional/interrupt tests, krom and gilyon ROMs.
+4. **Binary-identical corpus tests:** assemble the *sources* of the test ROMs that `m65c816`
+   already runs (Dormann `.a65`/ca65 sources, gilyon `snes-tests`, ca65 decimal test) and compare
+   to the known-good binaries. This is a free, real-world conformance corpus.
+5. **Differential testing** against ca65, asar and WLA-DX on a shared corpus; triage every divergence.
+6. **Fuzzing** (`cargo-fuzz`) on lexer, parser, expression evaluator: no panics, ever.
+7. **Mutation testing** (`cargo-mutants`): reuse the sharded `mutants.yml` and the
+   `.cargo/mutants.toml` exclusion discipline from `m65c816`. Run on PRs against changed files plus
+   a full manual/nightly run. Publish the score as a badge; target 100% caught or documented
+   equivalent, as in `m65c816`.
+8. Snapshot tests for diagnostics (`insta`); golden ROM tests.
+9. Coverage floors (`coverage-floors.txt` + `scripts/check_coverage.sh`, ratcheting up only),
+   `clippy -D warnings`, `#![forbid(unsafe_code)]`, cross-platform CI matrix, `miri` where applicable.
+
+## 9. Reuse from `../m65c816`
+
+I surveyed the crate (5.2k lines; `no_std` + alloc; MIT OR Apache-2.0; edition 2024; owned by us).
+
+### 9.1 Code worth sharing
+
+| Item | Where | Use here |
+|---|---|---|
+| `Mnemonic`, `Mode`, `OPCODES: [(Mnemonic, Mode); 256]`, `length(opcode, m8, x8)` | `src/opcodes.rs` | The encoder is the inverse of this table: (mnemonic, mode) to opcode, plus operand size |
+| `disassemble(read, addr, m8, x8)` | `src/disasm.rs` | Seed of `as65c816 dis`, listing generation, round-trip tests. Needs extending for aliases, labels, relative targets across banks |
+| `Model` (WDC 65C816, 65C802, Ricoh 5A22) | `src/model.rs`, `variant.rs` | Assembler `--cpu` selection (65C802 = 16-bit address mask; 5A22 = SNES) |
+| `Cpu`, `Bus`, `RamBus` | `src/lib.rs`, `bus.rs` | Execution-based tests (dev-dependency only) |
+| `registers::flags` | `src/registers.rs` | Names for `REP`/`SEP` mask constants and the M/X tracker |
+| `tests/common/snes.rs` (tiny SNES harness) | tests | Run assembled SNES ROMs in tests |
+| `scripts/fetch_tests.sh`, `make_badge.sh`, `check_coverage.sh`, `coverage-floors.txt` | scripts | Copy as-is, adapt paths |
+| `.github/workflows/{ci,mutants}.yml`, `.cargo/mutants.toml` | CI | Copy and adapt (sharded round-robin, prepare job, progress ticker, `REQUIRE_TEST_DATA`) |
+| `rustfmt.toml`, clippy settings, `CLAUDE.md` conventions | repo | Keep both repos consistent |
+| `testdata/` sources (Dormann, amb5l ca65, krom, gilyon) | fetch script | Corpus for binary-identical tests (item 4 above) |
+
+Not reusable: `dispatch.rs`, `instructions.rs`, `control.rs`, `addressing.rs` (cycle-level
+execution; irrelevant to assembly).
+
+### 9.2 Decision: shared ISA crate, option 1 (DECIDED)
+
+`m65c816-isa` is a new crate, published separately, kept as a **workspace member of the
+`m65c816` repo** (`m65c816/isa/`) so one CI and one mutation run cover both and a table change
+is atomic with the emulator change that needs it. (A separate repo would add a second CI for no
+gain; it can still be split later because the crate is published on its own.)
+
+```
+m65c816/                      repo harrowm/m65c816 (workspace)
+  isa/   m65c816-isa 0.1.0    no_std + alloc, zero dependencies
+         opcodes.rs  Mnemonic, Mode, OPCODES[256], length()
+         disasm.rs   disassemble()
+         flags.rs    processor status masks
+  src/   m65c816 0.2.3        depends on m65c816-isa; re-exports opcodes, disasm, flags,
+                              so every existing public path still works (apple2gs-rs unaffected)
+as65c816/                     this repo: depends on m65c816-isa; m65c816 only as a dev-dependency
+```
+
+`Model` (WDC 65C816 / 65C802 / Ricoh 5A22) deliberately stays in `m65c816`: it is
+`#[non_exhaustive]`, which only works within one crate, and the assembler needs a different
+target enum anyway (it also targets 6502 and 65C02).
+
+Status: refactor done on branch `isa-crate` of `m65c816`; all tests pass; not yet published.
+
+Why the extraction pays off: the emulator's 5M SingleStepTests validate the table's
+mnemonic/mode/length for every opcode, so the assembler inherits a *proven* table.
+
+**Risk to manage:** the assembler and the emulator share one table, so a table error is invisible
+to emulator-vs-assembler tests. Mitigation: the SingleStepTests validate behaviour, and we add an
+independent *syntax* oracle (differential tests against ca65/asar/WLA-DX, and the WDC datasheet
+mnemonics) for names and aliases, which the emulator does not check.
+
+**Planned `m65c816-isa` 0.2 additions for the assembler** (all zero-dependency):
+alias spellings (`BLT`, `BGE`, `INA`, `TAD`...), `Mnemonic`/`Mode` text parse and display,
+a `CpuLevel` (6502 / 65C02 / 65C816) saying which opcodes exist on which, and the
+`(Mnemonic, Mode) -> opcode` reverse table (generated, as `m65c816` generates its dispatch).
+
+## 10. Architecture
+
+Pipeline: lexer to lossless CST parser (needed by formatter and LSP) to macro expansion to
+semantic analysis with M/X dataflow to multi-pass layout (iterate to a fixed point for branch
+relaxation) to encode to link.
+
+- Opcode table is data (shared ISA crate), never hand-written match arms.
+- `#![forbid(unsafe_code)]`; hand-written recursive-descent parser for better errors.
+- Workspace layout (proposed): `as65c816-core` (lib), `as65c816-cli`, `as65c816-lsp`, later `as65c816-wasm`.
+- Edition 2024, MSRV 1.85 (match `m65c816`), MIT OR Apache-2.0.
+
+## 11. Non-goals for v1
+
+Other CPUs, a built-in emulator/debugger (we *use* `m65c816`), C-like high-level constructs.
+
+## 12. Milestones
+
+1. **M0:** repo scaffold, CI (fmt, clippy, tests, coverage floors, sharded mutation workflow copied
+   from `m65c816`), shared-ISA decision (section 9.2).
+2. **M1:** flat assembler: labels, expressions, all 256 opcodes; exhaustive encoding tests;
+   round-trip tests; Dormann/gilyon binary-identical corpus tests; mutation testing green.
+3. **M2:** macros, conditionals, includes, scopes; M/X tracking engine; diagnostics framework.
+4. **M3:** memory maps, SNES output and header/checksum, symbol files, listings.
+5. **M4:** relocatable objects and linker; Apple IIgs target.
+6. **M5:** disassembler CLI, formatter, LSP, asar/ca65 compatibility mode.
+7. **M6:** differential testing vs ca65/asar/WLA-DX; docs; 1.0.
+
+## 13. Open decisions
+
+1. **Primary audience:** SNES homebrew, Apple IIgs (shared with `apple2gs-rs`), or general embedded?
+   Drives memory-map and output priority.
+2. ~~Shared ISA crate~~ DECIDED: option 1 (section 9.2).
+3. **Linker in v1?** Flat first, object format designed in; linker at M4.
+4. **Syntax:** own clean syntax, or a superset of asar's or ca65's? A compatibility mode is
+   planned either way (section 7).
+5. ~~Names~~ DECIDED: crate and binary `as65c816` (free on crates.io as of 2026-12-07); directory renamed to match. `m65c816-isa` is also free/now owned by us.
+
+## 14. Crate survey: what to reuse (checked against crates.io on 2026-12-07)
+
+Downloads are all-time / last 90 days; "upd" is the last release. Versions and activity were read
+from the crates.io API. API details (especially for `annotate-snippets`) should be confirmed in a
+one-day spike before we commit.
+
+### Recommended stack
+
+| Need | Choice | Why |
+|---|---|---|
+| **Lexer** | `logos` 0.16 (116M / 41M, upd 2026-12-06) | Derive-based, very fast, actively released. Assembler quirks (`<` `!` `>` prefixes, `.b/.w/.l` suffixes, `@local`, `+`/`-` anonymous labels, `*` as PC) are handled by token kinds plus a column-1 flag; the parser disambiguates. Fuzz-friendly. |
+| **Parser** | **Hand-written recursive descent + Pratt for expressions** | Best error recovery and messages; assembler grammar is small and line-oriented; macros and column-sensitive labels fight generator tools. |
+| **Syntax tree** | `rowan` 0.17 (28M / 8.5M, upd 2026-11) + `text-size` 1.1 | Lossless green/red CST, the rust-analyzer design. Gives the formatter and LSP trivia (comments, whitespace) for free. Spans are `TextRange`. |
+| **Diagnostics rendering** | `annotate-snippets` 0.12 (87M / 40M, upd 2026-11) | The renderer rustc itself uses, so output looks like `rustc`, and it is the most actively maintained. Rendering only: we define our own `Diagnostic` type (code, severity, labels, notes, fix-its) so it also serialises to JSON, SARIF and LSP. |
+| **Error enums** | `thiserror` 2.0 | Standard, tiny. |
+| **CLI** | `clap` 4.6 (derive) | De facto standard; completions and man pages; colour via `anstream`/`anstyle`, which honour `NO_COLOR`. |
+| **Config** | `toml` 1.2 + `serde` | `build.toml` and memory-map files. |
+| **JSON** | `serde_json` | `--message-format=json`, symbol JSON, SARIF. |
+| **Maps and ordering** | `indexmap` 2.14 + `rustc-hash` 2.1 | **Deterministic iteration order** (needed for reproducible output and stable listings) and fast hashing. |
+| **Interning** | `string-interner` 0.20 (upd 2026-04) | Symbol names. (`lasso` is fine but last released 2024-08.) |
+| **Typed arenas / ids** | `la-arena` 0.3 (optional) | Index-based symbol and macro tables; skip `bumpalo` unless profiling asks. |
+| **Bit flags** | `bitflags` 2.13 | Only in the assembler crate; the ISA crate stays dependency-free. |
+| **Paths** | `camino` 1.2 | UTF-8 paths: simpler include resolution and deterministic output. |
+| **Checksums** | `crc32fast` 1.5 | IPS/BPS (BPS carries CRC32s). SNES header checksum is a plain sum: no crate needed. |
+| **LSP** | `lsp-server` 0.10 (rust-analyzer's, sync, upd 2026-10) + `lsp-types` 0.97 | No async runtime needed for an assembler-sized workload. NB `lsp-types` last released 2024-06: check the maintained forks before the LSP milestone. Avoid `tower-lsp` (last release 2023-08); `tower-lsp-server` 0.23 is its maintained continuation if we ever want async. |
+| **WASM** | `wasm-bindgen` 0.2 | Web playground, M5+. |
+
+### Testing and quality tools
+
+| Purpose | Choice |
+|---|---|
+| Snapshot tests (diagnostics, listings, symbol files) | `insta` 1.49 (`expect-test` 1.5 is the lighter inline alternative) |
+| Property tests | `proptest` 1.12 |
+| Fuzzing | `cargo-fuzz` with `libfuzzer-sys` 0.4 and `arbitrary` 1.5 |
+| CLI tests | `assert_cmd` 2.2 and `trycmd` 1.2 |
+| Benchmarks | `criterion` 0.8 (or `divan` 0.1) |
+| Mutation testing | `cargo-mutants` 27.1 (already used in `m65c816`) |
+| Coverage | `cargo-llvm-cov` 0.9 (already used) |
+| Faster local test runs | `cargo-nextest` |
+| Execution oracle | `m65c816` (dev-dependency) |
+
+### Considered and rejected
+
+| Crate | Why not |
+|---|---|
+| `chumsky` 0.14 | Excellent recovery, but a combinator parser that builds its own AST, not a lossless CST; heavy compile times; harder to give column-sensitive, macro-aware assembler syntax custom messages. |
+| `winnow` 1.0 / `nom` 8 | Fine toolkits, but they would still leave us writing the recovery and the CST. (`nom`'s last release is 2025-01.) |
+| `lalrpop`, `pest` | Grammar-file generators: poor error recovery, awkward for macros and context-sensitive lexing. |
+| `ariadne` 0.6, `codespan-reporting` 0.13 | Good renderers, but `annotate-snippets` matches rustc and is the most actively developed. Fallback if the spike disappoints. |
+| `miette` 7.6 | App-level error reporting with a large dependency tree; last release 2025-04. |
+| `cstree` 0.14 | Rowan variant with interning, but only 82k downloads; `rowan` has the ecosystem. |
+| `salsa` 0.28 | Incremental computation framework. Overkill: whole-file reanalysis of assembler sources takes milliseconds. Revisit only if LSP latency demands it. |
+| `object` 0.41 | ELF/COFF writer. No standard 65816 relocation types, so no tooling interop win; we define a small versioned object format (modelled on ca65's and WLA's). |
+| `ihex` 3.0, `srec` 0.2 | Last released 2020; the formats are ~60 lines each, we write and test them ourselves. |
+| `pretty` 0.12 | Pretty-printing algebra; a line-oriented assembler formatter does not need it. |
+| `phf`, `strum` | Mnemonic lookup is a generated `match` on lowercase bytes in `m65c816-isa`; keeping that crate dependency-free is worth more than the convenience. |
+
+### Code generation
+
+Encoding is table lookup, so there is no code-generation crate to choose. We follow the
+`m65c816` precedent: **generated source checked in**, produced by a script from the table
+(`scripts/gen_dispatch.py` there), so builds need no `build.rs` and diffs are reviewable. The
+reverse table `(Mnemonic, Mode) -> opcode` and the mnemonic parser are generated into
+`m65c816-isa` the same way, with a test that regenerates and diffs in CI.
+
+### Dependency policy
+
+`m65c816-isa`: zero dependencies, `no_std`. `as65c816-core`: the minimum (logos, rowan,
+text-size, indexmap, rustc-hash, string-interner, thiserror, serde where needed). The CLI crate
+adds clap, annotate-snippets, toml. Run `cargo deny` and `cargo audit` in CI.

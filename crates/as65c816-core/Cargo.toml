@@ -1,0 +1,19 @@
+[package]
+name = "as65c816-core"
+description = "The 65C816 assembler library: encoding, and (soon) parsing, macros, layout and linking"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false # until the first useful release
+
+[dependencies]
+m65c816-isa.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+m65c816.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,28 @@
+[workspace]
+resolver = "3"
+members = ["crates/as65c816-core", "crates/as65c816"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/harrowm/as65c816"
+
+[workspace.dependencies]
+m65c816-isa = "0.1.0"
+thiserror = "2"
+clap = { version = "4", features = ["derive"] }
+# dev
+m65c816 = "0.2.3"
+assert_cmd = "2"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+# Tests are tight loops over the whole opcode space: optimise them.
+[profile.test]
+opt-level = 3
