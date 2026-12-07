@@ -72,6 +72,9 @@ pub enum EvalError {
     BadShift(i64),
 }
 
+/// A function the caller provides: the value, or `None` if it has no function of that name.
+pub type HostFunctions<'a> = dyn Fn(&str, &[i64]) -> Option<Result<i64, EvalError>> + 'a;
+
 /// What an expression can see.
 pub struct Env<'a> {
     pub symbols: &'a HashMap<String, i64>,
@@ -81,7 +84,7 @@ pub struct Env<'a> {
     pub lenient: bool,
     /// Functions the caller provides (those that read the ROM): the value, or `None` if it has no
     /// such function.
-    pub funcs: Option<&'a dyn Fn(&str, &[i64]) -> Option<Result<i64, EvalError>>>,
+    pub funcs: Option<&'a HostFunctions<'a>>,
 }
 
 /// A name's value. A name may be several candidates joined by `\u{2}`, most specific first (asar's

@@ -1720,7 +1720,13 @@ impl Lowerer<'_> {
         }
         match name.as_str() {
             ".org" => Some(Item::Org(self.expr(&args[0], loc)?)),
-            ".base" if args[0].text().to_string().trim().eq_ignore_ascii_case("off") => {
+            ".base"
+                if args[0]
+                    .text()
+                    .to_string()
+                    .trim()
+                    .eq_ignore_ascii_case("off") =>
+            {
                 Some(Item::BaseOff)
             }
             ".base" => Some(Item::Base(self.expr(&args[0], loc)?)),
