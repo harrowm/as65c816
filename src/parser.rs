@@ -668,6 +668,10 @@ impl<'a> Parser<'a> {
             Some(Ident | DotIdent) => {
                 self.start_at(checkpoint, NameRef);
                 self.bump();
+                // asar: `a.b.c` is one name (a struct member, say).
+                while self.asar && self.at(DotIdent) {
+                    self.bump();
+                }
                 self.finish();
             }
             Some(Star) => {

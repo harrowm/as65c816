@@ -294,6 +294,10 @@ pub(crate) fn lower(
         ns_saved: Vec::new(),
         mapper: crate::rom::Mapper::default(),
         sublabels: Vec::new(),
+        asar_structs: HashMap::new(),
+        char_table: HashMap::new(),
+        table_stack: Vec::new(),
+        cur_struct: None,
     };
     if lowerer.cache.asar {
         // What asar defines for every program.
@@ -476,6 +480,12 @@ struct Lowerer<'a> {
     /// asar: the memory map as far as reading has got.
     mapper: crate::rom::Mapper,
     sublabels: Vec<String>,
+    /// asar's structs: name -> (where the next one extends from, size, size with the extensions).
+    asar_structs: HashMap<String, (i64, i64, i64)>,
+    cur_struct: Option<asar::AsarStruct>,
+    /// asar's character table (`'a' = $01`), and the ones `pushtable` saved.
+    char_table: HashMap<char, i64>,
+    table_stack: Vec<HashMap<char, i64>>,
 }
 
 fn is_expr(kind: SyntaxKind) -> bool {
@@ -1912,7 +1922,23 @@ impl Lowerer<'_> {
                 };
                 let mut items = Vec::new();
                 for arg in &args {
-                    if arg.kind() == SyntaxKind::StringLit {
+                    if arg.kind() == SyntaxKind::StringLit
+                        && self.cache.asar
+                        && (width != 1 || !self.char_table.is_empty())
+                    {
+                        // Each character is a value (through the table), as wide as the data.
+                        for c in self.string(arg)?.chars() {
+                            let value = self
+                                .char_table
+                                .get(&c)
+                                .copied()
+                                .unwrap_or_else(|| i64::from(u32::from(c)));
+                            items.push(DataItem::Value(Expr::Num {
+                                value: value & ((1i64 << (8 * width)) - 1),
+                                digits: None,
+                            }));
+                        }
+                    } else if arg.kind() == SyntaxKind::StringLit {
                         if width != 1 {
                             self.error(
                                 "E0003",
@@ -2014,6 +2040,15 @@ impl Lowerer<'_> {
             }
             ("bank", 1) => Some(Expr::Unary(UnOp::Bank, Box::new(self.expr(&args[0], loc)?))),
             ("pc", 0) => Some(Expr::Pc),
+            ("sizeof" | "objectsize", 1) => {
+                let key = text_of(self, &args[0])?;
+                let key = key.trim();
+                let Some(&(_, size, object)) = self.asar_structs.get(key) else {
+                    self.error("E0003", format!("there is no struct `{key}`"), Some(loc));
+                    return None;
+                };
+                number(if name == "sizeof" { size } else { object })
+            }
             _ => {
                 let texts: Vec<String> = args.iter().map(|a| a.text().to_string()).collect();
                 let Some(body) = self.asar_function_text(&name, &texts) else {
@@ -2059,8 +2094,13 @@ impl Lowerer<'_> {
                 let token = first_significant(node)?;
                 if token.kind() == Char {
                     let body = unescape(strip_quotes(token.text()));
+                    let c = body.chars().next()?;
                     return Some(Expr::Num {
-                        value: i64::from(u32::from(body.chars().next()?)),
+                        value: self
+                            .char_table
+                            .get(&c)
+                            .copied()
+                            .unwrap_or_else(|| i64::from(u32::from(c))),
                         digits: None,
                     });
                 }
@@ -2097,11 +2137,20 @@ impl Lowerer<'_> {
                 Some(Expr::Name(format!("\u{1}{text}{n}")))
             }
             NameRef if self.cache.asar => {
-                let text = first_significant(node)?.text().to_string();
+                let text: String = node
+                    .children_with_tokens()
+                    .filter_map(|e| e.into_token())
+                    .map(|t| t.text().to_string())
+                    .collect();
                 Some(Expr::Name(self.asar_ref(&text)))
             }
             NameRef => {
-                let name = self.scoped(first_significant(node)?.text());
+                let whole: String = node
+                    .children_with_tokens()
+                    .filter_map(|e| e.into_token())
+                    .map(|t| t.text().to_string())
+                    .collect();
+                let name = self.scoped(&whole);
                 Some(Expr::Name(self.alias.get(&name).cloned().unwrap_or(name)))
             }
             Call => self.call(node, loc),

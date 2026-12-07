@@ -21,7 +21,7 @@ enum Tok {
     Number,
     #[regex(r#""([^"\\\r\n]|\\.)*""#)]
     Str,
-    #[regex(r"'([^'\\\r\n]|\\.)'")]
+    #[regex(r"'([^\\\r\n]|\\.)'")]
     Char,
     #[token("#")]
     Hash,

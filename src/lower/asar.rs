@@ -22,6 +22,14 @@ pub(super) struct AsarMacro {
 /// A statement and the line it was on.
 type Line = (usize, String);
 
+/// The struct being defined.
+pub(super) struct AsarStruct {
+    key: String,
+    parent: Option<String>,
+    base: i64,
+    pos: i64,
+}
+
 /// What `exec` builds up: plain statements waiting to be parsed.
 struct Ctx {
     /// The name shown in diagnostics.
@@ -50,6 +58,19 @@ pub(super) fn code_of(line: &str) -> &str {
             '"' => quote = !quote,
             '\\' if quote => {
                 chars.next();
+            }
+            '\'' if !quote => {
+                // A character constant: `';'` has no comment in it.
+                let mut ahead = line[i + 1..].chars();
+                match (ahead.next(), ahead.next(), ahead.next()) {
+                    (Some('\\'), Some(_), Some('\'')) => {
+                        chars.nth(2);
+                    }
+                    (Some(c), Some('\''), _) if c != '\\' => {
+                        chars.nth(1);
+                    }
+                    _ => {}
+                }
             }
             ';' if !quote => return &line[..i],
             _ => {}
@@ -211,6 +232,175 @@ impl Lowerer<'_> {
         }
     }
 
+    /// `name[index].member` of a struct: the member's address plus `index` objects.
+    fn expand_struct_index(&self, text: &str) -> Option<String> {
+        if self.asar_structs.is_empty() || !text.contains('[') {
+            return None;
+        }
+        let bytes = text.as_bytes();
+        let is_name = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'.';
+        let mut out = String::new();
+        let mut last = 0;
+        let mut i = 0;
+        let mut changed = false;
+        while i < bytes.len() {
+            if bytes[i] == b'[' {
+                let mut s = i;
+                while s > last && is_name(bytes[s - 1]) {
+                    s -= 1;
+                }
+                let key = &text[s..i];
+                if let Some(&(_, _, object)) = self.asar_structs.get(key) {
+                    // The matching bracket.
+                    let mut depth = 0;
+                    let mut close = None;
+                    for (j, b) in bytes.iter().enumerate().skip(i) {
+                        match b {
+                            b'[' => depth += 1,
+                            b']' => {
+                                depth -= 1;
+                                if depth == 0 {
+                                    close = Some(j);
+                                    break;
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    if let Some(close) = close {
+                        let mut end = close + 1;
+                        while end < bytes.len() && is_name(bytes[end]) {
+                            end += 1;
+                        }
+                        let member = &text[close + 1..end];
+                        let index = &text[i + 1..close];
+                        out.push_str(&text[last..s]);
+                        out.push_str(&format!("{key}{member}+({index})*{object}"));
+                        last = end;
+                        i = end;
+                        changed = true;
+                        continue;
+                    }
+                }
+            }
+            i += 1;
+        }
+        out.push_str(&text[last..]);
+        changed.then_some(out)
+    }
+
+    /// A name for a place in a struct: a constant, known at once.
+    fn struct_label(&mut self, ctx: &mut Ctx, line: usize, name: &str, value: i64, current: &str) {
+        self.flush(ctx, current);
+        let loc = self.line_loc(ctx.id, line);
+        let name = format!("{}{name}", self.asar_prefix());
+        self.consts.insert(name.clone(), value);
+        self.known.insert(name.clone());
+        let item = Item::Assign(
+            name,
+            Expr::Num {
+                value,
+                digits: None,
+            },
+        );
+        self.stmts.push(Stmt { loc, item });
+    }
+
+    /// `struct`, `endstruct`, and what goes between them. True if the statement was one of those.
+    fn asar_struct_line(&mut self, ctx: &mut Ctx, raw: &str, line: usize, current: &str) -> bool {
+        let loc = self.line_loc(ctx.id, line);
+        let (word, rest) = keyword(raw);
+        if word == "struct" && self.cur_struct.is_none() {
+            let words: Vec<&str> = rest.split_whitespace().collect();
+            let Some(name) = words.first().map(|n| n.to_string()) else {
+                self.error("E0003", "a struct needs a name", Some(loc));
+                return true;
+            };
+            let (key, parent, pos) = if words.get(1).is_some_and(|w| w.eq_ignore_ascii_case("extends")) {
+                let parent = words.get(2).copied().unwrap_or("").to_string();
+                match self.asar_structs.get(&parent) {
+                    Some(&(end, _, _)) => (format!("{parent}.{name}"), Some(parent), end),
+                    None => {
+                        self.error("E0003", format!("there is no struct `{parent}`"), Some(loc));
+                        return true;
+                    }
+                }
+            } else {
+                let base = rest[name.len()..].trim();
+                let base = if base.is_empty() {
+                    0
+                } else {
+                    self.asar_eval(ctx.id, line, base).unwrap_or(0)
+                };
+                (name, None, base)
+            };
+            self.struct_label(ctx, line, &key, pos, current);
+            self.cur_struct = Some(AsarStruct {
+                key,
+                parent,
+                base: pos,
+                pos,
+            });
+            return true;
+        }
+        if self.cur_struct.is_none() {
+            return false;
+        }
+        if word == "endstruct" {
+            let align = rest
+                .to_ascii_lowercase()
+                .strip_prefix("align")
+                .map(|a| a.trim().to_string());
+            let align = match align {
+                Some(a) => self.asar_eval(ctx.id, line, &a).unwrap_or(1).max(1),
+                None => 1,
+            };
+            if let Some(s) = self.cur_struct.take() {
+                let size = align * ((s.pos - s.base + align - 1) / align);
+                if let Some(parent) = &s.parent
+                    && let Some(entry) = self.asar_structs.get_mut(parent)
+                    && entry.2 < entry.1 + size
+                {
+                    entry.2 = entry.1 + size;
+                }
+                self.asar_structs.insert(s.key, (s.pos, size, size));
+            }
+            return true;
+        }
+        // A member: `.name`, `.name:`, then perhaps `skip N`.
+        let (label, after) = match raw.strip_prefix('.') {
+            Some(body) => {
+                let end = body
+                    .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '.'))
+                    .unwrap_or(body.len());
+                let after = body[end..].trim_start();
+                (Some(body[..end].to_string()), after.strip_prefix(':').unwrap_or(after).trim())
+            }
+            None => (None, raw.trim()),
+        };
+        if let Some(label) = label {
+            let (key, pos) = {
+                let s = self.cur_struct.as_ref().expect("in a struct");
+                (s.key.clone(), s.pos)
+            };
+            self.struct_label(ctx, line, &format!("{key}.{label}"), pos, current);
+        }
+        let (word, rest) = keyword(after);
+        if word == "skip" {
+            let amount = self.asar_eval(ctx.id, line, rest).unwrap_or(0);
+            if let Some(s) = self.cur_struct.as_mut() {
+                s.pos += amount;
+            }
+        } else if !after.is_empty() {
+            self.error(
+                "E0003",
+                "only labels and `skip` go inside a struct",
+                Some(loc),
+            );
+        }
+        true
+    }
+
     /// Read the file `id` (already loaded) in asar's dialect.
     pub(super) fn asar_file(&mut self, id: FileId, current: &str) {
         let text = self.files[id.0 as usize].text.clone();
@@ -304,6 +494,8 @@ impl Lowerer<'_> {
     /// The value of an expression written in text, which must be known now.
     pub(super) fn asar_eval(&mut self, ctx_id: FileId, line: usize, text: &str) -> Option<i64> {
         let loc = self.line_loc(ctx_id, line);
+        let indexed = self.expand_struct_index(text);
+        let text = indexed.as_deref().unwrap_or(text);
         let parsed = self.cache.parse(&format!("db {text}"));
         let syntax = parsed.syntax();
         let node = syntax
@@ -576,6 +768,25 @@ impl Lowerer<'_> {
             self.asar_call(ctx, call, line, current, depth);
             return;
         }
+        let indexed = self.expand_struct_index(raw);
+        let raw = indexed.as_deref().unwrap_or(raw);
+        if self.asar_struct_line(ctx, raw, line, current) {
+            return;
+        }
+        // `'a' = $01`: what a character stands for in strings and character constants.
+        if let Some(rest) = raw.strip_prefix('\'') {
+            let mut chars = rest.chars();
+            if let (Some(c), Some('\''), after) = (chars.next(), chars.next(), chars.as_str())
+                && let Some(value) = after.trim_start().strip_prefix('=')
+            {
+                self.flush(ctx, current);
+                let text = self.expand_defines(value.trim(), 0);
+                if let Some(v) = self.asar_eval(ctx.id, line, &text) {
+                    self.char_table.insert(c, v);
+                }
+                return;
+            }
+        }
         let rewritten = rewrite_free_space(raw);
         let raw = rewritten.as_deref().unwrap_or(raw);
         if raw.contains('\n') {
@@ -592,6 +803,16 @@ impl Lowerer<'_> {
             // Settings and checks that change nothing in the bytes.
             "warnings" | "check" | "asar" | "optimize" | "warn" | "print" | "arch"
             | "includeonce" | "pushtable" | "pulltable" | "cleartable" => {
+                match word.as_str() {
+                    "pushtable" => self.table_stack.push(self.char_table.clone()),
+                    "pulltable" => {
+                        if let Some(table) = self.table_stack.pop() {
+                            self.char_table = table;
+                        }
+                    }
+                    "cleartable" => self.char_table.clear(),
+                    _ => {}
+                }
                 if word == "includeonce" {
                     self.once.insert(normalize_path(&ctx.name));
                 }
@@ -608,6 +829,7 @@ impl Lowerer<'_> {
                     ))
                 });
                 if let Some((file, from, to)) = range {
+                    self.flush(ctx, current);
                     let (from, to) = (
                         self.asar_eval(ctx.id, line, &from),
                         self.asar_eval(ctx.id, line, &to),
