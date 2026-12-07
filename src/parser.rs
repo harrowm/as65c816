@@ -424,7 +424,9 @@ impl<'a> Parser<'a> {
     }
 }
 
-const PREFIX_BP: u8 = 14;
+/// Unary operators bind tighter than every binary one (the loosest binary level is 9, whose
+/// binding power is 18 and 19).
+const PREFIX_BP: u8 = 20;
 
 /// Left and right binding power of a binary operator (all left-associative).
 fn binding_power(kind: SyntaxKind) -> Option<(u8, u8)> {

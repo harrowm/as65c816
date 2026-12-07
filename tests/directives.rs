@@ -343,3 +343,17 @@ fn byte_selectors_still_work_beside_comparisons() {
         [0xA9, 0x34, 0xA9, 0x12]
     );
 }
+
+#[test]
+fn unary_operators_bind_tighter_than_binary_ones() {
+    // `<` `>` `^` select a byte of what follows, then the arithmetic goes on: as ca65 reads it.
+    assert_eq!(bytes(".dw <$80FF+2, >$80FF+1"), [0x01, 0x01, 0x81, 0x00]);
+    assert_eq!(bytes(".dl ^$12FF00+$10000"), [0x12, 0x00, 0x01]);
+    assert_eq!(bytes(".db (<$80FF)+0, <($80FF+2)"), [0xFF, 0x01]);
+    assert_eq!(
+        bytes(".dw -2*3, ~0*2, -2<<1, 1+-2+3"),
+        [0xFA, 0xFF, 0xFE, 0xFF, 0xFC, 0xFF, 0x02, 0x00]
+    );
+    // A label too, since that is how it is used: `lda #>table+1`.
+    assert_eq!(bytes(".org $8000\n lda #>t+1\nt: nop"), [0xA9, 0x81, 0xEA]);
+}

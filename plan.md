@@ -398,3 +398,18 @@ adds clap, annotate-snippets, toml. Run `cargo deny` and `cargo audit` in CI.
     instructions, directives and the document's names.
   - Not yet: hover, rename, references, workspace-wide symbols, semantic tokens, cross-file
     definition.
+- **Differential testing against ca65** (`tests/differential.rs`, needs `ca65`/`ld65` from cc65;
+  CI installs it on Linux and sets `REQUIRE_CA65=1` so it cannot silently skip): every opcode in all
+  four M/X widths, 30 random programs with `rep`/`sep`, and 25 programs with labels, forward and
+  backward references, branches, data and byte selectors must give identical bytes. It found a real
+  bug on its first label run: when I renumbered the operator levels for the comparison operators, the
+  unary operators fell below `+ - * /`, so `lda #>table+1` meant `>(table+1)`. Unary operators now bind
+  tighter than every binary one, as in ca65, and there is a regression test.
+  Known, deliberate dialect differences (also pinned by a test, so a change shows up):
+  - direct page vs absolute follows the *digits written* here (`$0012` is absolute) and the *value* in ca65;
+  - `brk` and `cop` carry a signature byte here (`brk` is 2 bytes, `brk #$12` / `cop #$12` take `#`);
+    ca65's bare `brk` is 1 byte and its `cop`/`wdm` take no `#`;
+  - `mvn`/`mvp` operands are bank numbers here (`mvn $01,$02`), `#bank` in ca65.
+  Not yet differentially tested: macros, conditionals, structs (the syntaxes differ too much to share
+  source), asar and WLA-DX (not installed here), Dormann/gilyon binaries (need their own assemblers'
+  dialects).
