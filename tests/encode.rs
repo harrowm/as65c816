@@ -1,4 +1,5 @@
-use as65c816::encode::{EncodeError, encode, opcode_for};
+use as65c816::encode::{EncodeError, encode};
+use m65c816_isa::opcodes::opcode_for;
 use m65c816_isa::opcodes::{Mnemonic, Mode, OPCODES, length};
 
 const FLAGS: [(bool, bool); 4] = [(true, true), (true, false), (false, true), (false, false)];

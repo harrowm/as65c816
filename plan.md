@@ -237,9 +237,16 @@ Other CPUs, a built-in emulator/debugger (we *use* `m65c816`), C-like high-level
 1. **M0 (done):** repo scaffold, CI (fmt, clippy, tests, coverage floors, sharded mutation workflow
    copied from `m65c816`), shared-ISA decision (section 9.2), encoder, `SourceLoader` /
    `DiagnosticSink` / `OutputFormat` boundaries (section 10.1).
-2. **M1 (next):** flat assembler: labels, expressions, all 256 opcodes; exhaustive encoding tests;
-   round-trip tests; Dormann/gilyon binary-identical corpus tests; mutation testing green.
-3. **M2:** macros, conditionals, includes, scopes; M/X tracking engine; diagnostics framework.
+2. **M1 (done, except the last two items):** flat assembler: labels, expressions, all 256 opcodes;
+   exhaustive encoding tests; round-trip tests (every opcode x every M/X). Still to do:
+   Dormann/gilyon binary-identical corpus tests; mutation testing green (deliberately left to the end).
+3. **M2 (done, same caveat on mutation testing):** conditionals (`.if/.elseif/.else/.endif/.ifdef/.ifndef`),
+   macros (`.macro/.endm`, instruction or `.name` call form), `.rept`, `@local` labels, `.struct` /
+   `.enum` (`Name::member`), `-D` defines, includes, M/X width mismatch warning W0001, rustc-style
+   snippet diagnostics (`--error-format human|short`). Known limits: M/X tracking is straight-line
+   (the lint only compares a branch with the label's widths when both are known); `.if`/`.rept`/struct
+   values must be known while reading (no labels); macro-call args in the instruction form are split at
+   top-level commas, and the `.name` form takes expressions and `#imm` only.
 4. **M3:** memory maps, SNES output and header/checksum, symbol files, listings.
 5. **M4:** relocatable objects and linker; Apple IIgs target.
 6. **M5:** disassembler CLI, formatter, LSP, asar/ca65 compatibility mode.

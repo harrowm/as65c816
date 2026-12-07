@@ -25,12 +25,15 @@ default = ["cli"]
 cli = ["dep:clap"]
 
 [dependencies]
-m65c816-isa = "0.1.0"
+m65c816-isa = "0.2.0"
+logos = "0.16"
+rowan = "0.17"
 thiserror = "2"
 clap = { version = "4", features = ["derive"], optional = true }
+annotate-snippets = "0.12.16"
 
 [dev-dependencies]
-m65c816 = "0.2.3"
+m65c816 = "0.2.4"
 assert_cmd = "2"
 
 [lints.rust]

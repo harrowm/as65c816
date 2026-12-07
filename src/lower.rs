@@ -1,0 +1,1363 @@
+//! Lowering: from the syntax trees of the entry file and everything it includes, to a flat list of
+//! statements the assembler passes can run over. This is where `.include` and `.incbin` are
+//! resolved (through the [`SourceLoader`]) and where every "this is not valid here" is reported.
+
+use std::collections::{HashMap, HashSet};
+
+use rowan::{NodeOrToken, TextRange};
+
+use crate::diag::{Diagnostic, DiagnosticSink, FileId, Span};
+use crate::expr::{BinOp, Env, Expr, UnOp, parse_number, unescape};
+use crate::lexer::lex;
+use crate::opcodes_ext::Force;
+use crate::parser::parse;
+use crate::source::SourceLoader;
+use crate::syntax::{SyntaxKind, SyntaxNode, SyntaxToken};
+use m65c816_isa::names;
+use m65c816_isa::opcodes::{Mnemonic, Mode};
+
+/// Includes nested deeper than this are an error (a cycle is caught earlier).
+const MAX_INCLUDE_DEPTH: usize = 32;
+
+/// A source file that was read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SourceFile {
+    pub name: String,
+    pub text: String,
+}
+
+impl SourceFile {
+    /// The 1-based line and column (in characters) of a byte offset.
+    pub fn line_col(&self, offset: u32) -> (usize, usize) {
+        let offset = (offset as usize).min(self.text.len());
+        let before = &self.text[..offset];
+        let line = before.matches('\n').count() + 1;
+        let line_start = before.rfind('\n').map_or(0, |i| i + 1);
+        (line, before[line_start..].chars().count() + 1)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Loc {
+    pub file: FileId,
+    pub range: TextRange,
+}
+
+impl Loc {
+    pub fn span(self) -> Span {
+        Span {
+            file: self.file,
+            start: self.range.start().into(),
+            end: self.range.end().into(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Index {
+    X,
+    Y,
+    S,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum IndirectKind {
+    /// `(e)`
+    Plain,
+    /// `(e,x)`
+    X,
+    /// `(e),y`
+    Y,
+    /// `(e,s),y`
+    StackY,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Operand {
+    None,
+    Immediate(Expr),
+    Plain {
+        force: Option<Force>,
+        expr: Expr,
+        index: Option<Index>,
+    },
+    Indirect {
+        expr: Expr,
+        kind: IndirectKind,
+    },
+    IndirectLong {
+        expr: Expr,
+        y: bool,
+    },
+    BlockMove(Expr, Expr),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Instr {
+    pub mnemonic: Mnemonic,
+    /// Set by an alias that fixes the mode (`INA` is `INC A`).
+    pub mode: Option<Mode>,
+    /// From a `.b`/`.w`/`.l` suffix on the mnemonic.
+    pub suffix: Option<Force>,
+    pub operand: Operand,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum DataItem {
+    Value(Expr),
+    Bytes(Vec<u8>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WidthChange {
+    A8,
+    A16,
+    I8,
+    I16,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Item {
+    Label(String),
+    Assign(String, Expr),
+    Org(Expr),
+    Data { width: u8, items: Vec<DataItem> },
+    Space { count: Expr, fill: Option<Expr> },
+    Width(WidthChange),
+    Bytes(Vec<u8>),
+    Instr(Instr),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Stmt {
+    pub loc: Loc,
+    pub item: Item,
+}
+
+pub(crate) struct Lowered {
+    pub files: Vec<SourceFile>,
+    pub stmts: Vec<Stmt>,
+    pub errors: usize,
+}
+
+/// Read `entry` and everything it includes. `defines` are `-D NAME=VALUE` constants.
+pub(crate) fn lower(
+    entry: &str,
+    loader: &dyn SourceLoader,
+    sink: &mut dyn DiagnosticSink,
+    defines: &[(String, i64)],
+) -> Lowered {
+    let mut lowerer = Lowerer {
+        loader,
+        sink,
+        files: Vec::new(),
+        stmts: Vec::new(),
+        errors: 0,
+        stack: Vec::new(),
+        consts: HashMap::new(),
+        known: HashSet::new(),
+        macros: HashMap::new(),
+        conds: Vec::new(),
+        scope: String::new(),
+        expansions: 0,
+        expansion_depth: 0,
+    };
+    for (name, value) in defines {
+        lowerer.consts.insert(name.clone(), *value);
+        lowerer.known.insert(name.clone());
+        // Entry is loaded first, so it will be file 0 (used only to locate a duplicate-define error).
+        let loc = Loc {
+            file: FileId(0),
+            range: TextRange::default(),
+        };
+        let item = Item::Assign(
+            name.clone(),
+            Expr::Num {
+                value: *value,
+                digits: None,
+            },
+        );
+        lowerer.stmts.push(Stmt { loc, item });
+    }
+    lowerer.file(entry, None, None);
+    Lowered {
+        files: lowerer.files,
+        stmts: lowerer.stmts,
+        errors: lowerer.errors,
+    }
+}
+
+#[derive(Clone)]
+struct MacroDef {
+    params: Vec<String>,
+    body: String,
+}
+
+/// A macro or `.rept` body being collected.
+struct Collect {
+    /// `Some((name, params))` for a macro; `None` for `.rept`.
+    macro_def: Option<(String, Vec<String>)>,
+    count: i64,
+    body: String,
+    /// Nested `.rept`s inside a `.rept`.
+    depth: usize,
+    loc: Loc,
+    /// `Some((is_enum, name))` for a `.struct` or `.enum`.
+    block: Option<(bool, String)>,
+}
+
+/// One `.if` level.
+struct Cond {
+    /// Is the enclosing code being assembled?
+    parent_active: bool,
+    /// Has a branch of this `.if` already been taken?
+    taken: bool,
+    active: bool,
+    seen_else: bool,
+}
+
+/// Macro expansions nested deeper than this are an error.
+const MAX_EXPANSION_DEPTH: usize = 32;
+
+struct Lowerer<'a> {
+    loader: &'a dyn SourceLoader,
+    sink: &'a mut dyn DiagnosticSink,
+    files: Vec<SourceFile>,
+    stmts: Vec<Stmt>,
+    errors: usize,
+    /// The names of the files being included, outermost first.
+    stack: Vec<String>,
+    /// Constants known while reading (`-D`, and `=` equates that need no labels): what `.if` can see.
+    consts: HashMap<String, i64>,
+    /// Every name defined so far (for `.ifdef`).
+    known: HashSet<String>,
+    macros: HashMap<String, MacroDef>,
+    conds: Vec<Cond>,
+    /// The scope of `@local` names: the last global label, plus a suffix inside macro expansions.
+    scope: String,
+    expansions: usize,
+    expansion_depth: usize,
+}
+
+fn is_expr(kind: SyntaxKind) -> bool {
+    use SyntaxKind::*;
+    matches!(
+        kind,
+        Literal | NameRef | PcRef | StringLit | Unary | Binary | Paren | ErrorNode
+    )
+}
+
+/// The first token child that is not whitespace, a comment or a newline.
+fn first_significant(node: &SyntaxNode) -> Option<SyntaxToken> {
+    node.children_with_tokens()
+        .filter_map(NodeOrToken::into_token)
+        .find(|t| !t.kind().is_trivia() && t.kind() != SyntaxKind::Newline)
+}
+
+fn token_of(node: &SyntaxNode, kind: SyntaxKind) -> Option<SyntaxToken> {
+    node.children_with_tokens()
+        .filter_map(NodeOrToken::into_token)
+        .find(|t| t.kind() == kind)
+}
+
+fn strip_quotes(text: &str) -> &str {
+    text.get(1..text.len().saturating_sub(1)).unwrap_or("")
+}
+
+impl Lowerer<'_> {
+    fn error(&mut self, code: &'static str, message: impl Into<String>, loc: Option<Loc>) {
+        let mut diagnostic = Diagnostic::error(code, message);
+        if let Some(loc) = loc {
+            diagnostic = diagnostic.with_span(loc.span());
+        }
+        self.errors += 1;
+        self.sink.report(diagnostic);
+    }
+
+    fn file(&mut self, request: &str, including: Option<&str>, at: Option<Loc>) {
+        if self.stack.len() >= MAX_INCLUDE_DEPTH {
+            self.error(
+                "E0005",
+                format!("includes are nested more than {MAX_INCLUDE_DEPTH} deep"),
+                at,
+            );
+            return;
+        }
+        let loaded = match self.loader.load(request, including) {
+            Ok(loaded) => loaded,
+            Err(e) => {
+                self.error("E0004", e.to_string(), at);
+                return;
+            }
+        };
+        if self.stack.contains(&loaded.name) {
+            self.error("E0005", format!("`{}` includes itself", loaded.name), at);
+            return;
+        }
+        let Ok(text) = String::from_utf8(loaded.bytes) else {
+            self.error("E0004", format!("`{}` is not valid UTF-8", loaded.name), at);
+            return;
+        };
+        let id = FileId(u32::try_from(self.files.len()).unwrap_or(u32::MAX));
+        self.files.push(SourceFile {
+            name: loaded.name.clone(),
+            text,
+        });
+        self.stack.push(loaded.name.clone());
+
+        let text = self.files[id.0 as usize].text.clone();
+        let parsed = parse(&text);
+        for e in &parsed.errors {
+            self.error(
+                "E0001",
+                e.message.clone(),
+                Some(Loc {
+                    file: id,
+                    range: e.range,
+                }),
+            );
+        }
+        self.run(id, parsed.syntax(), &loaded.name);
+        self.stack.pop();
+    }
+
+    fn statement(&mut self, node: &SyntaxNode, loc: Loc, current: &str) -> Option<Item> {
+        match node.kind() {
+            SyntaxKind::Label => {
+                let name = first_significant(node)?.text().to_string();
+                if !name.starts_with('@') {
+                    self.scope = name.clone(); // `@local` names belong to the last global label
+                }
+                let name = self.scoped(&name);
+                self.known.insert(name.clone());
+                Some(Item::Label(name))
+            }
+            SyntaxKind::Assign => {
+                let name = self.scoped(first_significant(node)?.text());
+                let value = self.expr(&node.children().next()?, loc)?;
+                self.known.insert(name.clone());
+                let env = Env {
+                    symbols: &self.consts,
+                    pc: 0,
+                    lenient: false,
+                };
+                if let Ok(known) = value.eval(&env, &mut false) {
+                    self.consts.insert(name.clone(), known);
+                }
+                Some(Item::Assign(name, value))
+            }
+            SyntaxKind::Instruction => self.instruction(node, loc),
+            SyntaxKind::Directive => self.directive(node, loc, current),
+            // An ErrorNode: already reported by the parser.
+            _ => None,
+        }
+    }
+
+    /// `@local` names get the current scope in front, so they cannot clash across scopes.
+    fn scoped(&self, name: &str) -> String {
+        if name.starts_with('@') {
+            format!("{}{}", self.scope, name)
+        } else {
+            name.to_string()
+        }
+    }
+
+    // --- the line-by-line driver: conditionals, macros, repeats ---
+
+    fn active(&self) -> bool {
+        self.conds.last().is_none_or(|c| c.active)
+    }
+
+    /// Lower every line of a parsed file (or macro expansion).
+    fn run(&mut self, id: FileId, root: SyntaxNode, current: &str) {
+        let cond_base = self.conds.len();
+        let mut collect: Option<Collect> = None;
+        for line in root.children() {
+            let loc = Loc {
+                file: id,
+                range: line.text_range(),
+            };
+            let label = line.children().find(|n| n.kind() == SyntaxKind::Label);
+            let item = line.children().find(|n| {
+                matches!(
+                    n.kind(),
+                    SyntaxKind::Instruction | SyntaxKind::Directive | SyntaxKind::Assign
+                )
+            });
+            let directive = item
+                .as_ref()
+                .filter(|n| n.kind() == SyntaxKind::Directive)
+                .and_then(first_significant)
+                .map(|t| t.text().to_ascii_lowercase());
+            let directive = directive.as_deref();
+
+            // Collecting the body of a macro or a `.rept`: keep the text, until its end.
+            if let Some(c) = collect.as_mut() {
+                let rept = c.macro_def.is_none() && c.block.is_none();
+                match directive {
+                    Some(".endstruct" | ".endenum") if c.block.is_some() => {
+                        let done = collect.take().expect("collecting");
+                        self.finish_block(done);
+                        continue;
+                    }
+                    Some(".rept") if rept => c.depth += 1,
+                    Some(".endr") if rept && c.depth > 0 => c.depth -= 1,
+                    Some(".endr") if rept => {
+                        let done = collect.take().expect("collecting");
+                        self.repeat(done, current);
+                        continue;
+                    }
+                    Some(".endm" | ".endmacro") if c.macro_def.is_some() => {
+                        let done = collect.take().expect("collecting");
+                        let (name, params) = done.macro_def.expect("macro");
+                        if name.is_empty() {
+                            continue; // refused when it started
+                        }
+                        self.macros.insert(
+                            name.to_ascii_lowercase(),
+                            MacroDef {
+                                params,
+                                body: done.body,
+                            },
+                        );
+                        continue;
+                    }
+                    Some(".macro") => {
+                        self.error(
+                            "E0003",
+                            "macros cannot be defined inside macros or repeats",
+                            Some(loc),
+                        );
+                    }
+                    _ => {}
+                }
+                c.body.push_str(&line.text().to_string());
+                continue;
+            }
+
+            if let (Some(name), Some(node)) = (directive, item.as_ref()) {
+                if matches!(
+                    name,
+                    ".if" | ".ifdef" | ".ifndef" | ".elseif" | ".else" | ".endif"
+                ) {
+                    self.conditional(name, node, loc);
+                    continue;
+                }
+            }
+            if !self.active() {
+                continue;
+            }
+            if let Some(label) = label {
+                let label_loc = Loc {
+                    file: id,
+                    range: label.text_range(),
+                };
+                if let Some(item) = self.statement(&label, label_loc, current) {
+                    self.stmts.push(Stmt {
+                        loc: label_loc,
+                        item,
+                    });
+                }
+            }
+            let Some(item) = item else { continue };
+            let item_loc = Loc {
+                file: id,
+                range: item.text_range(),
+            };
+            match directive {
+                Some(".macro") => collect = self.start_macro(&item, item_loc),
+                Some(".rept") => collect = self.start_rept(&item, item_loc),
+                Some(name @ (".struct" | ".enum")) => {
+                    collect = self.start_block(name == ".enum", &item, item_loc);
+                }
+                Some(".endm" | ".endmacro" | ".endr" | ".endstruct" | ".endenum") => {
+                    self.error(
+                        "E0003",
+                        "this has no matching `.macro`, `.rept`, `.struct` or `.enum`",
+                        Some(item_loc),
+                    );
+                }
+                _ => {
+                    if let Some(statement) = self.statement(&item, item_loc, current) {
+                        self.stmts.push(Stmt {
+                            loc: item_loc,
+                            item: statement,
+                        });
+                    }
+                }
+            }
+        }
+        if let Some(c) = collect {
+            self.error(
+                "E0003",
+                "this `.macro` or `.rept` is never closed",
+                Some(c.loc),
+            );
+        }
+        if self.conds.len() > cond_base {
+            let loc = Loc {
+                file: id,
+                range: root.text_range(),
+            };
+            self.error("E0003", "an `.if` is never closed with `.endif`", Some(loc));
+            self.conds.truncate(cond_base);
+        }
+    }
+
+    /// A collector for a `.macro`/`.rept` that was refused: it swallows the body up to its end
+    /// so that the `.endm` is not reported a second time.
+    fn discarded(macro_def: bool, loc: Loc) -> Collect {
+        Collect {
+            macro_def: macro_def.then(|| (String::new(), Vec::new())),
+            count: 0,
+            body: String::new(),
+            depth: 0,
+            loc,
+            block: None,
+        }
+    }
+
+    fn start_block(&mut self, is_enum: bool, node: &SyntaxNode, loc: Loc) -> Option<Collect> {
+        let name = node
+            .children()
+            .next()
+            .filter(|n| n.kind() == SyntaxKind::NameRef)
+            .and_then(|n| first_significant(&n))
+            .map(|t| t.text().to_string());
+        let Some(name) = name else {
+            self.error(
+                "E0003",
+                "a name is needed: `.struct Name` or `.enum Name`",
+                Some(loc),
+            );
+            let mut c = Self::discarded(false, loc);
+            c.block = Some((is_enum, String::new()));
+            return Some(c);
+        };
+        let mut c = Self::discarded(false, loc);
+        c.block = Some((is_enum, name));
+        Some(c)
+    }
+
+    /// Define the constants of a finished `.struct` (`Name::member` = offset, `Name::size`) or
+    /// `.enum` (`Name::member` = value, `Name::count`).
+    fn finish_block(&mut self, done: Collect) {
+        let Some((is_enum, name)) = done.block else {
+            return;
+        };
+        if name.is_empty() {
+            return; // refused when it started
+        }
+        let id = FileId(u32::try_from(self.files.len()).unwrap_or(u32::MAX));
+        let label = format!(
+            "{} body (at line {})",
+            if is_enum { ".enum" } else { ".struct" },
+            {
+                self.files[done.loc.file.0 as usize]
+                    .line_col(done.loc.range.start().into())
+                    .0
+            }
+        );
+        self.files.push(SourceFile {
+            name: label,
+            text: done.body.clone(),
+        });
+        let parsed = parse(&done.body);
+        // Syntax errors in the body were reported when the file was read.
+        let mut next = 0i64; // the next offset or value
+        let mut members = 0i64;
+        for line in parsed.syntax().children() {
+            let loc = Loc {
+                file: id,
+                range: line.text_range(),
+            };
+            let errors_before = self.errors;
+            let mut member: Option<String> = None;
+            let mut value: Option<i64> = None;
+            let mut size: Option<i64> = None;
+            for node in line.children() {
+                match node.kind() {
+                    SyntaxKind::Label => {
+                        member = first_significant(&node).map(|t| t.text().to_string());
+                    }
+                    SyntaxKind::Assign if is_enum => {
+                        member = first_significant(&node).map(|t| t.text().to_string());
+                        let expr = node.children().next().and_then(|n| self.expr(&n, loc));
+                        value = expr.and_then(|e| self.known_value(&e, loc));
+                        if value.is_none() {
+                            member = None;
+                        }
+                    }
+                    SyntaxKind::Directive if !is_enum => {
+                        size = self.member_size(&node, loc);
+                    }
+                    SyntaxKind::ErrorNode => {}
+                    _ => self.error(
+                        "E0003",
+                        if is_enum {
+                            "an `.enum` holds only names, or `name = value`"
+                        } else {
+                            "a `.struct` holds only `name .ds N`, `.byte`, `.word` and `.long` members"
+                        },
+                        Some(loc),
+                    ),
+                }
+            }
+            if is_enum {
+                let Some(member) = member else { continue };
+                let at = value.unwrap_or(next);
+                self.define_const(&format!("{name}::{member}"), at, loc);
+                next = at + 1;
+                members += 1;
+            } else if let Some(size) = size {
+                if let Some(member) = member {
+                    self.define_const(&format!("{name}::{member}"), next, loc);
+                }
+                next += size;
+            } else if member.is_some() && self.errors == errors_before {
+                self.error(
+                    "E0003",
+                    "a struct member needs a size: `name .ds N`",
+                    Some(loc),
+                );
+            }
+        }
+        let (last, total) = if is_enum {
+            ("count", members)
+        } else {
+            ("size", next)
+        };
+        self.define_const(&format!("{name}::{last}"), total, done.loc);
+    }
+
+    fn define_const(&mut self, name: &str, value: i64, loc: Loc) {
+        self.known.insert(name.to_string());
+        self.consts.insert(name.to_string(), value);
+        let item = Item::Assign(
+            name.to_string(),
+            Expr::Num {
+                value,
+                digits: None,
+            },
+        );
+        self.stmts.push(Stmt { loc, item });
+    }
+
+    fn known_value(&mut self, expr: &Expr, loc: Loc) -> Option<i64> {
+        let env = Env {
+            symbols: &self.consts,
+            pc: 0,
+            lenient: false,
+        };
+        match expr.eval(&env, &mut false) {
+            Ok(v) => Some(v),
+            Err(e) => {
+                self.error(
+                    "E0019",
+                    format!("{e} (a value here must be known while reading)"),
+                    Some(loc),
+                );
+                None
+            }
+        }
+    }
+
+    /// The size in bytes of a struct member: `.ds N`, or `.byte`/`.word`/`.long` with an optional count.
+    fn member_size(&mut self, node: &SyntaxNode, loc: Loc) -> Option<i64> {
+        let name = first_significant(node)?.text().to_ascii_lowercase();
+        let unit = match name.as_str() {
+            ".ds" | ".space" | ".byte" | ".db" => 1,
+            ".word" | ".dw" => 2,
+            ".long" | ".dl" => 3,
+            _ => {
+                self.error(
+                    "E0003",
+                    format!("`{name}` cannot be in a `.struct`"),
+                    Some(loc),
+                );
+                return None;
+            }
+        };
+        let count = match node.children().next() {
+            Some(arg) => {
+                let expr = self.expr(&arg, loc)?;
+                self.known_value(&expr, loc)?
+            }
+            None if name == ".ds" || name == ".space" => {
+                self.error("E0003", format!("`{name}` needs a size"), Some(loc));
+                return None;
+            }
+            None => 1,
+        };
+        if !(0..=0x100_0000).contains(&count) {
+            self.error(
+                "E0012",
+                format!("member count {count} is out of range"),
+                Some(loc),
+            );
+            return None;
+        }
+        Some(count * unit)
+    }
+
+    fn start_macro(&mut self, node: &SyntaxNode, loc: Loc) -> Option<Collect> {
+        let args: Vec<SyntaxNode> = node.children().collect();
+        let names: Option<Vec<String>> = args
+            .iter()
+            .map(|a| {
+                (a.kind() == SyntaxKind::NameRef)
+                    .then(|| first_significant(a).map(|t| t.text().to_string()))
+                    .flatten()
+            })
+            .collect();
+        let Some(mut names) = names.filter(|n| !n.is_empty()) else {
+            self.error(
+                "E0003",
+                "`.macro` needs a name, then parameter names: `.macro name a, b`",
+                Some(loc),
+            );
+            return Some(Self::discarded(true, loc));
+        };
+        let name = names.remove(0);
+        if names::lookup(&name).is_some() {
+            self.error(
+                "E0003",
+                format!("`{name}` is an instruction; choose another macro name"),
+                Some(loc),
+            );
+            return Some(Self::discarded(true, loc));
+        }
+        Some(Collect {
+            macro_def: Some((name, names)),
+            count: 0,
+            body: String::new(),
+            depth: 0,
+            loc,
+            block: None,
+        })
+    }
+
+    fn start_rept(&mut self, node: &SyntaxNode, loc: Loc) -> Option<Collect> {
+        let Some(count) = self.const_eval(node.children().next().as_ref(), loc, ".rept") else {
+            return Some(Self::discarded(false, loc));
+        };
+        if !(0..=65536).contains(&count) {
+            self.error(
+                "E0012",
+                format!("`.rept` count {count} is out of range (0..65536)"),
+                Some(loc),
+            );
+            return Some(Self::discarded(false, loc));
+        }
+        Some(Collect {
+            macro_def: None,
+            count,
+            body: String::new(),
+            depth: 0,
+            loc,
+            block: None,
+        })
+    }
+
+    fn repeat(&mut self, collect: Collect, _current: &str) {
+        for _ in 0..collect.count {
+            self.expand("rept", collect.body.clone(), collect.loc);
+        }
+    }
+
+    /// Evaluate an expression that must be known while reading the source (`.if`, `.rept`).
+    fn const_eval(&mut self, node: Option<&SyntaxNode>, loc: Loc, what: &str) -> Option<i64> {
+        let expr = self.expr(node?, loc)?;
+        let env = Env {
+            symbols: &self.consts,
+            pc: 0,
+            lenient: false,
+        };
+        match expr.eval(&env, &mut false) {
+            Ok(value) => Some(value),
+            Err(crate::expr::EvalError::Undefined(name)) => {
+                self.error(
+                    "E0019",
+                    format!("`{what}` needs a value known at this point, but `{name}` is not (use numbers, `=` equates and -D defines, not labels)"),
+                    Some(loc),
+                );
+                None
+            }
+            Err(e) => {
+                self.error("E0016", e.to_string(), Some(loc));
+                None
+            }
+        }
+    }
+
+    fn conditional(&mut self, name: &str, node: &SyntaxNode, loc: Loc) {
+        let first_arg = node.children().next();
+        match name {
+            ".if" | ".ifdef" | ".ifndef" => {
+                let parent_active = self.active();
+                let truth = if !parent_active {
+                    false
+                } else if name == ".if" {
+                    self.const_eval(first_arg.as_ref(), loc, ".if")
+                        .is_some_and(|v| v != 0)
+                } else {
+                    let defined = first_arg
+                        .as_ref()
+                        .filter(|a| a.kind() == SyntaxKind::NameRef)
+                        .and_then(first_significant)
+                        .map(|t| self.known.contains(&self.scoped(t.text())));
+                    match defined {
+                        Some(d) => d == (name == ".ifdef"),
+                        None => {
+                            self.error("E0003", format!("`{name}` needs a name"), Some(loc));
+                            false
+                        }
+                    }
+                };
+                self.conds.push(Cond {
+                    parent_active,
+                    taken: truth,
+                    active: parent_active && truth,
+                    seen_else: false,
+                });
+            }
+            ".elseif" | ".else" => {
+                let Some(frame) = self.conds.last() else {
+                    self.error(
+                        "E0003",
+                        format!("`{name}` without a matching `.if`"),
+                        Some(loc),
+                    );
+                    return;
+                };
+                if frame.seen_else {
+                    self.error("E0003", format!("`{name}` after `.else`"), Some(loc));
+                    return;
+                }
+                let (parent_active, taken) = (frame.parent_active, frame.taken);
+                let truth = if !parent_active || taken {
+                    false
+                } else if name == ".elseif" {
+                    self.const_eval(first_arg.as_ref(), loc, ".elseif")
+                        .is_some_and(|v| v != 0)
+                } else {
+                    true
+                };
+                let frame = self.conds.last_mut().expect("checked");
+                frame.active = parent_active && truth;
+                frame.taken |= truth;
+                frame.seen_else = name == ".else";
+            }
+            _ => {
+                if self.conds.pop().is_none() {
+                    self.error("E0003", "`.endif` without a matching `.if`", Some(loc));
+                }
+            }
+        }
+    }
+
+    // --- macros ---
+
+    /// Split macro arguments at top-level commas.
+    fn split_args(text: &str) -> Vec<String> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Vec::new();
+        }
+        let (mut args, mut current, mut depth, mut quote) =
+            (Vec::new(), String::new(), 0i32, None::<char>);
+        for c in text.chars() {
+            match (quote, c) {
+                (Some(q), c) if c == q => quote = None,
+                (Some(_), _) => {}
+                (None, '"' | '\'') => quote = Some(c),
+                (None, '(' | '[') => depth += 1,
+                (None, ')' | ']') => depth -= 1,
+                (None, ',') if depth == 0 => {
+                    args.push(current.trim().to_string());
+                    current.clear();
+                    continue;
+                }
+                _ => {}
+            }
+            current.push(c);
+        }
+        args.push(current.trim().to_string());
+        args
+    }
+
+    /// Run a macro: substitute the arguments for the parameter names, and lower the result.
+    fn invoke(&mut self, name: &str, args: Vec<String>, loc: Loc) {
+        let def = self.macros[&name.to_ascii_lowercase()].clone();
+        if args.len() != def.params.len() {
+            self.error(
+                "E0003",
+                format!(
+                    "macro `{name}` takes {} argument(s), not {}",
+                    def.params.len(),
+                    args.len()
+                ),
+                Some(loc),
+            );
+            return;
+        }
+        let mut text = String::new();
+        for token in lex(&def.body) {
+            match def
+                .params
+                .iter()
+                .position(|p| token.kind == SyntaxKind::Ident && p == token.text)
+            {
+                Some(i) => text.push_str(&args[i]),
+                None => text.push_str(token.text),
+            }
+        }
+        self.expand(name, text, loc);
+    }
+
+    /// Parse `text` as a file of its own, and lower it in a fresh `@local` scope.
+    fn expand(&mut self, label: &str, text: String, at: Loc) {
+        if self.expansion_depth >= MAX_EXPANSION_DEPTH {
+            self.error("E0005", format!("macros are nested more than {MAX_EXPANSION_DEPTH} deep (does `{label}` call itself?)"), Some(at));
+            return;
+        }
+        let (line, _) = self.files[at.file.0 as usize].line_col(at.range.start().into());
+        let name = format!(
+            "{label} (expanded at {}:{line})",
+            self.files[at.file.0 as usize].name
+        );
+        let id = FileId(u32::try_from(self.files.len()).unwrap_or(u32::MAX));
+        self.files.push(SourceFile {
+            name: name.clone(),
+            text: text.clone(),
+        });
+        let parsed = parse(&text);
+        for e in &parsed.errors {
+            self.error(
+                "E0001",
+                e.message.clone(),
+                Some(Loc {
+                    file: id,
+                    range: e.range,
+                }),
+            );
+        }
+        let outer_scope = self.scope.clone();
+        self.scope = format!("{outer_scope}~{}", self.expansions);
+        self.expansions += 1;
+        self.expansion_depth += 1;
+        self.run(id, parsed.syntax(), &name);
+        self.expansion_depth -= 1;
+        self.scope = outer_scope;
+    }
+
+    // --- instructions ---
+
+    fn instruction(&mut self, node: &SyntaxNode, loc: Loc) -> Option<Item> {
+        let name = first_significant(node)?;
+        if self.macros.contains_key(&name.text().to_ascii_lowercase()) {
+            let operand = node.children().find(|c| !is_expr(c.kind()));
+            let args = operand.map_or_else(Vec::new, |o| Self::split_args(&o.text().to_string()));
+            self.invoke(name.text(), args, loc);
+            return None;
+        }
+        let Some(resolved) = names::lookup(name.text()) else {
+            self.error(
+                "E0002",
+                format!("unknown instruction `{}`", name.text()),
+                Some(loc),
+            );
+            return None;
+        };
+        let suffix = match token_of(node, SyntaxKind::DotIdent) {
+            None => None,
+            Some(t) => match t.text().to_ascii_lowercase().as_str() {
+                ".b" => Some(Force::Direct),
+                ".w" => Some(Force::Absolute),
+                ".l" => Some(Force::Long),
+                other => {
+                    self.error(
+                        "E0003",
+                        format!("unknown size suffix `{other}` (use .b, .w or .l)"),
+                        Some(loc),
+                    );
+                    return None;
+                }
+            },
+        };
+        let operand = match node.children().find(|c| !is_expr(c.kind())) {
+            None => Operand::None,
+            Some(op) => self.operand(&op, loc)?,
+        };
+        Some(Item::Instr(Instr {
+            mnemonic: resolved.mnemonic,
+            mode: resolved.mode,
+            suffix,
+            operand,
+        }))
+    }
+
+    fn index(&mut self, token: &SyntaxToken, loc: Loc) -> Option<Index> {
+        match token.text().to_ascii_lowercase().as_str() {
+            "x" => Some(Index::X),
+            "y" => Some(Index::Y),
+            "s" => Some(Index::S),
+            other => {
+                self.error(
+                    "E0003",
+                    format!("`{other}` is not an index register (use x, y or s)"),
+                    Some(loc),
+                );
+                None
+            }
+        }
+    }
+
+    /// The identifier tokens (index registers) of an operand node, split at the closing bracket:
+    /// those inside it, and those after it.
+    fn registers(&mut self, node: &SyntaxNode, loc: Loc) -> Option<(Vec<Index>, Vec<Index>)> {
+        let (mut inside, mut after) = (Vec::new(), Vec::new());
+        let mut closed = false;
+        for token in node
+            .children_with_tokens()
+            .filter_map(NodeOrToken::into_token)
+        {
+            match token.kind() {
+                SyntaxKind::RParen | SyntaxKind::RBracket => closed = true,
+                SyntaxKind::Ident => {
+                    let index = self.index(&token, loc)?;
+                    if closed {
+                        after.push(index)
+                    } else {
+                        inside.push(index)
+                    }
+                }
+                _ => {}
+            }
+        }
+        Some((inside, after))
+    }
+
+    fn operand(&mut self, node: &SyntaxNode, loc: Loc) -> Option<Operand> {
+        use SyntaxKind::*;
+        let exprs: Vec<SyntaxNode> = node.children().filter(|c| is_expr(c.kind())).collect();
+        match node.kind() {
+            OperandImmediate => Some(Operand::Immediate(self.expr(exprs.first()?, loc)?)),
+            OperandBlockMove => {
+                let (a, b) = (
+                    self.expr(exprs.first()?, loc)?,
+                    self.expr(exprs.get(1)?, loc)?,
+                );
+                Some(Operand::BlockMove(a, b))
+            }
+            OperandPlain => {
+                let force = node
+                    .children()
+                    .find(|c| c.kind() == SizePrefix)
+                    .and_then(|p| first_significant(&p))
+                    .map(|t| match t.kind() {
+                        Lt => Force::Direct,
+                        Bang => Force::Absolute,
+                        _ => Force::Long,
+                    });
+                let expr = self.expr(exprs.first()?, loc)?;
+                let (_, after) = self.registers_plain(node, loc)?;
+                Some(Operand::Plain {
+                    force,
+                    expr,
+                    index: after,
+                })
+            }
+            OperandIndirect => {
+                let expr = self.expr(exprs.first()?, loc)?;
+                let (inside, after) = self.registers(node, loc)?;
+                let kind = match (inside.as_slice(), after.as_slice()) {
+                    ([], []) => IndirectKind::Plain,
+                    ([Index::X], []) => IndirectKind::X,
+                    ([], [Index::Y]) => IndirectKind::Y,
+                    ([Index::S], [Index::Y]) => IndirectKind::StackY,
+                    _ => {
+                        self.error(
+                            "E0003",
+                            "not an addressing mode: use (e), (e,x), (e),y or (e,s),y",
+                            Some(loc),
+                        );
+                        return None;
+                    }
+                };
+                Some(Operand::Indirect { expr, kind })
+            }
+            OperandIndirectLong => {
+                let expr = self.expr(exprs.first()?, loc)?;
+                let (inside, after) = self.registers(node, loc)?;
+                match (inside.as_slice(), after.as_slice()) {
+                    ([], []) => Some(Operand::IndirectLong { expr, y: false }),
+                    ([], [Index::Y]) => Some(Operand::IndirectLong { expr, y: true }),
+                    _ => {
+                        self.error(
+                            "E0003",
+                            "not an addressing mode: use [e] or [e],y",
+                            Some(loc),
+                        );
+                        None
+                    }
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// For a plain operand the index register, if any, is the identifier after the comma.
+    fn registers_plain(
+        &mut self,
+        node: &SyntaxNode,
+        loc: Loc,
+    ) -> Option<(Vec<Index>, Option<Index>)> {
+        let mut index = None;
+        for token in node
+            .children_with_tokens()
+            .filter_map(NodeOrToken::into_token)
+        {
+            if token.kind() == SyntaxKind::Ident {
+                index = Some(self.index(&token, loc)?);
+            }
+        }
+        Some((Vec::new(), index))
+    }
+
+    // --- directives ---
+
+    fn directive(&mut self, node: &SyntaxNode, loc: Loc, current: &str) -> Option<Item> {
+        let name = first_significant(node)?;
+        let name = name.text().to_ascii_lowercase();
+        let args: Vec<SyntaxNode> = node.children().collect();
+        // How many arguments each directive takes.
+        let (min, max) = match name.as_str() {
+            ".org" | ".include" => (1, 1),
+            ".a8" | ".a16" | ".i8" | ".i16" => (0, 0),
+            ".ds" | ".space" => (1, 2),
+            ".incbin" => (1, 3),
+            ".db" | ".byte" | ".dw" | ".word" | ".dl" | ".long" => (1, usize::MAX),
+            _ if self.macros.contains_key(&name[1..]) => {
+                let args = args
+                    .iter()
+                    .map(|a| a.text().to_string().trim().to_string())
+                    .collect();
+                self.invoke(&name[1..], args, loc);
+                return None;
+            }
+            _ => {
+                self.error("E0002", format!("unknown directive `{name}`"), Some(loc));
+                return None;
+            }
+        };
+        if !(min..=max).contains(&args.len()) {
+            let wanted = if min == max {
+                format!("{min}")
+            } else if max == usize::MAX {
+                format!("at least {min}")
+            } else {
+                format!("{min} to {max}")
+            };
+            self.error(
+                "E0003",
+                format!("`{name}` takes {wanted} argument(s), not {}", args.len()),
+                Some(loc),
+            );
+            return None;
+        }
+        match name.as_str() {
+            ".org" => Some(Item::Org(self.expr(&args[0], loc)?)),
+            ".a8" => Some(Item::Width(WidthChange::A8)),
+            ".a16" => Some(Item::Width(WidthChange::A16)),
+            ".i8" => Some(Item::Width(WidthChange::I8)),
+            ".i16" => Some(Item::Width(WidthChange::I16)),
+            ".ds" | ".space" => {
+                let count = self.expr(&args[0], loc)?;
+                let fill = match args.get(1) {
+                    Some(node) => Some(self.expr(node, loc)?),
+                    None => None,
+                };
+                Some(Item::Space { count, fill })
+            }
+            ".db" | ".byte" | ".dw" | ".word" | ".dl" | ".long" => {
+                let width = match name.as_str() {
+                    ".db" | ".byte" => 1,
+                    ".dw" | ".word" => 2,
+                    _ => 3,
+                };
+                let mut items = Vec::new();
+                for arg in &args {
+                    if arg.kind() == SyntaxKind::StringLit {
+                        if width != 1 {
+                            self.error(
+                                "E0003",
+                                format!("a string is only allowed in .db, not `{name}`"),
+                                Some(loc),
+                            );
+                            return None;
+                        }
+                        items.push(DataItem::Bytes(self.string(arg)?.into_bytes()));
+                    } else {
+                        items.push(DataItem::Value(self.expr(arg, loc)?));
+                    }
+                }
+                Some(Item::Data { width, items })
+            }
+            ".include" => {
+                let file = self.string_arg(&args[0], loc, "a file name in quotes")?;
+                self.file(&file, Some(current), Some(loc));
+                None // the included file's statements were added in place
+            }
+            ".incbin" => {
+                let file = self.string_arg(&args[0], loc, "a file name in quotes")?;
+                let number =
+                    |this: &mut Self, node: Option<&SyntaxNode>| -> Option<Option<usize>> {
+                        let Some(node) = node else { return Some(None) };
+                        match this.expr(node, loc)? {
+                            Expr::Num { value, .. } if value >= 0 => Some(Some(value as usize)),
+                            _ => {
+                                this.error(
+                                "E0003",
+                                "an .incbin offset and length must be plain non-negative numbers",
+                                Some(loc),
+                            );
+                                None
+                            }
+                        }
+                    };
+                let offset = number(self, args.get(1))?.unwrap_or(0);
+                let length = number(self, args.get(2))?;
+                let loaded = match self.loader.load(&file, Some(current)) {
+                    Ok(loaded) => loaded,
+                    Err(e) => {
+                        self.error("E0004", e.to_string(), Some(loc));
+                        return None;
+                    }
+                };
+                let bytes = loaded.bytes;
+                let end = length.map_or(bytes.len(), |l| offset.saturating_add(l));
+                if offset > bytes.len() || end > bytes.len() {
+                    self.error(
+                        "E0004",
+                        format!("`{}` has only {} byte(s)", loaded.name, bytes.len()),
+                        Some(loc),
+                    );
+                    return None;
+                }
+                Some(Item::Bytes(bytes[offset..end].to_vec()))
+            }
+            _ => None,
+        }
+    }
+
+    fn string(&mut self, node: &SyntaxNode) -> Option<String> {
+        let token = first_significant(node)?;
+        Some(unescape(strip_quotes(token.text())))
+    }
+
+    fn string_arg(&mut self, node: &SyntaxNode, loc: Loc, what: &str) -> Option<String> {
+        if node.kind() == SyntaxKind::StringLit {
+            self.string(node)
+        } else {
+            self.error("E0003", format!("expected {what}"), Some(loc));
+            None
+        }
+    }
+
+    // --- expressions ---
+
+    fn expr(&mut self, node: &SyntaxNode, loc: Loc) -> Option<Expr> {
+        use SyntaxKind::*;
+        match node.kind() {
+            Literal => {
+                let token = first_significant(node)?;
+                if token.kind() == Char {
+                    let body = unescape(strip_quotes(token.text()));
+                    return Some(Expr::Num {
+                        value: i64::from(u32::from(body.chars().next()?)),
+                        digits: None,
+                    });
+                }
+                match parse_number(token.text()) {
+                    Some((value, digits)) => Some(Expr::Num { value, digits }),
+                    None => {
+                        self.error(
+                            "E0006",
+                            format!("`{}` is not a valid number", token.text()),
+                            Some(loc),
+                        );
+                        None
+                    }
+                }
+            }
+            NameRef => Some(Expr::Name(self.scoped(first_significant(node)?.text()))),
+            PcRef => Some(Expr::Pc),
+            Paren => self.expr(&node.children().next()?, loc),
+            Unary => {
+                let op = match first_significant(node)?.kind() {
+                    Minus => UnOp::Neg,
+                    Plus => UnOp::Plus,
+                    Tilde => UnOp::Not,
+                    Lt => UnOp::Low,
+                    Gt => UnOp::High,
+                    _ => UnOp::Bank,
+                };
+                Some(Expr::Unary(
+                    op,
+                    Box::new(self.expr(&node.children().next()?, loc)?),
+                ))
+            }
+            Binary => {
+                let op = match first_significant(node)?.kind() {
+                    Plus => BinOp::Add,
+                    Minus => BinOp::Sub,
+                    Star => BinOp::Mul,
+                    Slash => BinOp::Div,
+                    Amp => BinOp::And,
+                    Pipe => BinOp::Or,
+                    Caret => BinOp::Xor,
+                    Shl => BinOp::Shl,
+                    _ => BinOp::Shr,
+                };
+                let mut operands = node.children();
+                let left = self.expr(&operands.next()?, loc)?;
+                let right = self.expr(&operands.next()?, loc)?;
+                Some(Expr::Binary(op, Box::new(left), Box::new(right)))
+            }
+            OperandImmediate => {
+                self.error(
+                    "E0003",
+                    "`#` is only allowed in an instruction or a macro call",
+                    Some(loc),
+                );
+                None
+            }
+            StringLit => {
+                self.error(
+                    "E0003",
+                    "a string is only allowed in .db, .include and .incbin",
+                    Some(loc),
+                );
+                None
+            }
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn split_args_respects_nesting() {
+        let split = Lowerer::split_args;
+        assert_eq!(split(""), Vec::<String>::new());
+        assert_eq!(split(" a , b "), ["a", "b"]);
+        assert_eq!(
+            split("(1,2), [3,4], \"x,y\", ','"),
+            ["(1,2)", "[3,4]", "\"x,y\"", "','"]
+        );
+    }
+}

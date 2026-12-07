@@ -1,0 +1,312 @@
+//! Expressions: what the parser's expression nodes are lowered to, and how they are evaluated.
+
+use std::collections::HashMap;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnOp {
+    Neg,
+    Not,
+    Plus,
+    /// `<e`: the low byte.
+    Low,
+    /// `>e`: the second byte.
+    High,
+    /// `^e`: the bank byte.
+    Bank,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BinOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    And,
+    Or,
+    Xor,
+    Shl,
+    Shr,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Expr {
+    /// A number. `digits` is the number of hex digits when it was written in hex (`$0012` has 4):
+    /// the width the programmer wrote, used to pick an addressing mode.
+    Num {
+        value: i64,
+        digits: Option<u8>,
+    },
+    Name(String),
+    /// `*`: the address of the current statement.
+    Pc,
+    Unary(UnOp, Box<Expr>),
+    Binary(BinOp, Box<Expr>, Box<Expr>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum EvalError {
+    #[error("undefined symbol `{0}`")]
+    Undefined(String),
+    #[error("division by zero")]
+    DivideByZero,
+    #[error("the value is too large")]
+    Overflow,
+    #[error("shift by {0} bits")]
+    BadShift(i64),
+}
+
+/// What an expression can see.
+pub struct Env<'a> {
+    pub symbols: &'a HashMap<String, i64>,
+    pub pc: i64,
+    /// While the layout is still settling, an undefined symbol is not an error: it is 0, and the
+    /// result is flagged unresolved.
+    pub lenient: bool,
+}
+
+impl Expr {
+    /// Evaluate. `unresolved` is set if a symbol was missing and `env.lenient` let it pass.
+    pub fn eval(&self, env: &Env, unresolved: &mut bool) -> Result<i64, EvalError> {
+        match self {
+            Expr::Num { value, .. } => Ok(*value),
+            Expr::Pc => Ok(env.pc),
+            Expr::Name(name) => match env.symbols.get(name) {
+                Some(&value) => Ok(value),
+                None if env.lenient => {
+                    *unresolved = true;
+                    Ok(0)
+                }
+                None => Err(EvalError::Undefined(name.clone())),
+            },
+            Expr::Unary(op, operand) => {
+                let v = operand.eval(env, unresolved)?;
+                match op {
+                    UnOp::Neg => v.checked_neg().ok_or(EvalError::Overflow),
+                    UnOp::Not => Ok(!v),
+                    UnOp::Plus => Ok(v),
+                    UnOp::Low => Ok(v & 0xFF),
+                    UnOp::High => Ok((v >> 8) & 0xFF),
+                    UnOp::Bank => Ok((v >> 16) & 0xFF),
+                }
+            }
+            Expr::Binary(op, left, right) => {
+                let (a, b) = (left.eval(env, unresolved)?, right.eval(env, unresolved)?);
+                match op {
+                    BinOp::Add => a.checked_add(b).ok_or(EvalError::Overflow),
+                    BinOp::Sub => a.checked_sub(b).ok_or(EvalError::Overflow),
+                    BinOp::Mul => a.checked_mul(b).ok_or(EvalError::Overflow),
+                    BinOp::Div if b == 0 => Err(EvalError::DivideByZero),
+                    BinOp::Div => a.checked_div(b).ok_or(EvalError::Overflow),
+                    BinOp::And => Ok(a & b),
+                    BinOp::Or => Ok(a | b),
+                    BinOp::Xor => Ok(a ^ b),
+                    BinOp::Shl | BinOp::Shr if !(0..64).contains(&b) => Err(EvalError::BadShift(b)),
+                    BinOp::Shl => a.checked_shl(b as u32).ok_or(EvalError::Overflow),
+                    BinOp::Shr => Ok(a >> b),
+                }
+            }
+        }
+    }
+
+    /// The hex digit count, if this is just a hex number (see [`Expr::Num`]).
+    pub fn literal_digits(&self) -> Option<u8> {
+        match self {
+            Expr::Num { digits, .. } => *digits,
+            _ => None,
+        }
+    }
+}
+
+/// Parse a number literal: `$ff`, `0xff`, `%101`, `0b101`, `123`, with `_` separators.
+/// Returns the value and, for hex, the digit count.
+pub fn parse_number(text: &str) -> Option<(i64, Option<u8>)> {
+    let clean: String = text.chars().filter(|&c| c != '_').collect();
+    let hex = clean
+        .strip_prefix('$')
+        .or_else(|| clean.strip_prefix("0x"))
+        .or_else(|| clean.strip_prefix("0X"));
+    if let Some(digits) = hex {
+        let value = i64::from_str_radix(digits, 16).ok()?;
+        return Some((value, Some(u8::try_from(digits.len()).unwrap_or(u8::MAX))));
+    }
+    let binary = clean
+        .strip_prefix('%')
+        .or_else(|| clean.strip_prefix("0b"))
+        .or_else(|| clean.strip_prefix("0B"));
+    if let Some(digits) = binary {
+        return Some((i64::from_str_radix(digits, 2).ok()?, None));
+    }
+    Some((clean.parse().ok()?, None))
+}
+
+/// Resolve the escapes of a string or character body (`\n \t \r \0 \\ \' \"`).
+pub fn unescape(body: &str) -> String {
+    let mut out = String::new();
+    let mut chars = body.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('n') => out.push('\n'),
+            Some('t') => out.push('\t'),
+            Some('r') => out.push('\r'),
+            Some('0') => out.push('\0'),
+            Some(other) => out.push(other),
+            None => out.push('\\'),
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn num(value: i64) -> Box<Expr> {
+        Box::new(Expr::Num {
+            value,
+            digits: None,
+        })
+    }
+
+    fn eval(expr: &Expr) -> Result<i64, EvalError> {
+        let symbols = HashMap::from([("five".to_string(), 5)]);
+        expr.eval(
+            &Env {
+                symbols: &symbols,
+                pc: 0x8000,
+                lenient: false,
+            },
+            &mut false,
+        )
+    }
+
+    #[test]
+    fn arithmetic() {
+        use BinOp::*;
+        let b = |op, l: Box<Expr>, r: Box<Expr>| Expr::Binary(op, l, r);
+        assert_eq!(eval(&b(Add, num(2), num(3))), Ok(5));
+        assert_eq!(eval(&b(Sub, num(2), num(3))), Ok(-1));
+        assert_eq!(eval(&b(Mul, num(4), num(3))), Ok(12));
+        assert_eq!(eval(&b(Div, num(7), num(2))), Ok(3));
+        assert_eq!(eval(&b(Div, num(-7), num(2))), Ok(-3));
+        assert_eq!(eval(&b(And, num(0b1100), num(0b1010))), Ok(0b1000));
+        assert_eq!(eval(&b(Or, num(0b1100), num(0b1010))), Ok(0b1110));
+        assert_eq!(eval(&b(Xor, num(0b1100), num(0b1010))), Ok(0b0110));
+        assert_eq!(eval(&b(Shl, num(1), num(4))), Ok(16));
+        assert_eq!(eval(&b(Shr, num(256), num(4))), Ok(16));
+        assert_eq!(eval(&b(Shr, num(-16), num(2))), Ok(-4));
+    }
+
+    #[test]
+    fn errors() {
+        use BinOp::*;
+        let b = |op, l: Box<Expr>, r: Box<Expr>| Expr::Binary(op, l, r);
+        assert_eq!(eval(&b(Div, num(1), num(0))), Err(EvalError::DivideByZero));
+        assert_eq!(eval(&b(Shl, num(1), num(64))), Err(EvalError::BadShift(64)));
+        assert_eq!(eval(&b(Shr, num(1), num(-1))), Err(EvalError::BadShift(-1)));
+        assert_eq!(
+            eval(&b(Add, num(i64::MAX), num(1))),
+            Err(EvalError::Overflow)
+        );
+        assert_eq!(
+            eval(&b(Sub, num(i64::MIN), num(1))),
+            Err(EvalError::Overflow)
+        );
+        assert_eq!(
+            eval(&b(Mul, num(i64::MAX), num(2))),
+            Err(EvalError::Overflow)
+        );
+        assert!(eval(&b(Shl, num(i64::MAX), num(1))).is_ok());
+        assert_eq!(
+            eval(&Expr::Unary(UnOp::Neg, num(i64::MIN))),
+            Err(EvalError::Overflow)
+        );
+        assert_eq!(
+            eval(&Expr::Name("nope".into())),
+            Err(EvalError::Undefined("nope".into()))
+        );
+        assert_eq!(EvalError::DivideByZero.to_string(), "division by zero");
+        assert_eq!(
+            EvalError::Undefined("x".into()).to_string(),
+            "undefined symbol `x`"
+        );
+    }
+
+    #[test]
+    fn unary_byte_selectors_and_symbols() {
+        let n = num(0x12_3456);
+        assert_eq!(eval(&Expr::Unary(UnOp::Low, n.clone())), Ok(0x56));
+        assert_eq!(eval(&Expr::Unary(UnOp::High, n.clone())), Ok(0x34));
+        assert_eq!(eval(&Expr::Unary(UnOp::Bank, n.clone())), Ok(0x12));
+        assert_eq!(eval(&Expr::Unary(UnOp::Neg, num(5))), Ok(-5));
+        assert_eq!(eval(&Expr::Unary(UnOp::Not, num(0))), Ok(-1));
+        assert_eq!(eval(&Expr::Unary(UnOp::Plus, num(5))), Ok(5));
+        assert_eq!(eval(&Expr::Name("five".into())), Ok(5));
+        assert_eq!(eval(&Expr::Pc), Ok(0x8000));
+    }
+
+    #[test]
+    fn lenient_evaluation_flags_missing_symbols() {
+        let symbols = HashMap::new();
+        let env = Env {
+            symbols: &symbols,
+            pc: 0,
+            lenient: true,
+        };
+        let mut unresolved = false;
+        let sum = Expr::Binary(BinOp::Add, Box::new(Expr::Name("later".into())), num(2));
+        assert_eq!(sum.eval(&env, &mut unresolved), Ok(2));
+        assert!(unresolved);
+        let mut unresolved = false;
+        assert_eq!(num(1).eval(&env, &mut unresolved), Ok(1));
+        assert!(!unresolved);
+    }
+
+    #[test]
+    fn number_literals() {
+        assert_eq!(parse_number("$ff"), Some((255, Some(2))));
+        assert_eq!(parse_number("$00_12"), Some((0x12, Some(4))));
+        assert_eq!(parse_number("0xFF"), Some((255, Some(2))));
+        assert_eq!(parse_number("0X1"), Some((1, Some(1))));
+        assert_eq!(parse_number("%1010"), Some((10, None)));
+        assert_eq!(parse_number("0b11"), Some((3, None)));
+        assert_eq!(parse_number("0B11"), Some((3, None)));
+        assert_eq!(parse_number("1_000"), Some((1000, None)));
+        assert_eq!(parse_number("0"), Some((0, None)));
+        assert_eq!(parse_number("$"), None);
+        assert_eq!(parse_number("$ffffffffffffffffff"), None);
+        assert_eq!(parse_number("99999999999999999999"), None);
+        assert_eq!(parse_number("%2"), None);
+    }
+
+    #[test]
+    fn digits_hint_only_for_a_bare_hex_literal() {
+        assert_eq!(
+            Expr::Num {
+                value: 1,
+                digits: Some(4)
+            }
+            .literal_digits(),
+            Some(4)
+        );
+        assert_eq!(
+            Expr::Num {
+                value: 1,
+                digits: None
+            }
+            .literal_digits(),
+            None
+        );
+        assert_eq!(Expr::Pc.literal_digits(), None);
+    }
+
+    #[test]
+    fn escapes() {
+        assert_eq!(unescape(r"a\nb\t\r\0\\\'\x"), "a\nb\t\r\0\\'x");
+        assert_eq!(unescape("plain"), "plain");
+        assert_eq!(unescape("trailing\\"), "trailing\\");
+    }
+}

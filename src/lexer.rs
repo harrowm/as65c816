@@ -1,0 +1,221 @@
+//! The lexer. It never fails and never drops a byte: anything it does not understand becomes an
+//! [`SyntaxKind::Error`] token, and the tokens' text always concatenates to the input.
+
+use logos::Logos;
+
+use crate::syntax::SyntaxKind;
+
+#[derive(Logos, Clone, Copy, Debug, PartialEq, Eq)]
+enum Tok {
+    #[regex(r"[ \t]+")]
+    Whitespace,
+    #[regex(r"\r?\n")]
+    Newline,
+    #[regex(r";[^\r\n]*", allow_greedy = true)]
+    Comment,
+    #[regex(r"[A-Za-z_@][A-Za-z0-9_]*(::[A-Za-z_][A-Za-z0-9_]*)*")]
+    Ident,
+    #[regex(r"\.[A-Za-z_][A-Za-z0-9_]*")]
+    DotIdent,
+    #[regex(r"\$[0-9A-Fa-f_]+|0[xX][0-9A-Fa-f_]+|%[01_]+|0[bB][01_]+|[0-9][0-9_]*")]
+    Number,
+    #[regex(r#""([^"\\\r\n]|\\.)*""#)]
+    Str,
+    #[regex(r"'([^'\\\r\n]|\\.)'")]
+    Char,
+    #[token("#")]
+    Hash,
+    #[token(",")]
+    Comma,
+    #[token("(")]
+    LParen,
+    #[token(")")]
+    RParen,
+    #[token("[")]
+    LBracket,
+    #[token("]")]
+    RBracket,
+    #[token(":")]
+    Colon,
+    #[token("+")]
+    Plus,
+    #[token("-")]
+    Minus,
+    #[token("*")]
+    Star,
+    #[token("/")]
+    Slash,
+    #[token("&")]
+    Amp,
+    #[token("|")]
+    Pipe,
+    #[token("^")]
+    Caret,
+    #[token("~")]
+    Tilde,
+    #[token("<")]
+    Lt,
+    #[token(">")]
+    Gt,
+    #[token("!")]
+    Bang,
+    #[token("=")]
+    Eq,
+    #[token("<<")]
+    Shl,
+    #[token(">>")]
+    Shr,
+}
+
+impl From<Tok> for SyntaxKind {
+    fn from(tok: Tok) -> SyntaxKind {
+        match tok {
+            Tok::Whitespace => SyntaxKind::Whitespace,
+            Tok::Newline => SyntaxKind::Newline,
+            Tok::Comment => SyntaxKind::Comment,
+            Tok::Ident => SyntaxKind::Ident,
+            Tok::DotIdent => SyntaxKind::DotIdent,
+            Tok::Number => SyntaxKind::Number,
+            Tok::Str => SyntaxKind::Str,
+            Tok::Char => SyntaxKind::Char,
+            Tok::Hash => SyntaxKind::Hash,
+            Tok::Comma => SyntaxKind::Comma,
+            Tok::LParen => SyntaxKind::LParen,
+            Tok::RParen => SyntaxKind::RParen,
+            Tok::LBracket => SyntaxKind::LBracket,
+            Tok::RBracket => SyntaxKind::RBracket,
+            Tok::Colon => SyntaxKind::Colon,
+            Tok::Plus => SyntaxKind::Plus,
+            Tok::Minus => SyntaxKind::Minus,
+            Tok::Star => SyntaxKind::Star,
+            Tok::Slash => SyntaxKind::Slash,
+            Tok::Amp => SyntaxKind::Amp,
+            Tok::Pipe => SyntaxKind::Pipe,
+            Tok::Caret => SyntaxKind::Caret,
+            Tok::Tilde => SyntaxKind::Tilde,
+            Tok::Lt => SyntaxKind::Lt,
+            Tok::Gt => SyntaxKind::Gt,
+            Tok::Bang => SyntaxKind::Bang,
+            Tok::Eq => SyntaxKind::Eq,
+            Tok::Shl => SyntaxKind::Shl,
+            Tok::Shr => SyntaxKind::Shr,
+        }
+    }
+}
+
+/// A token: its kind and the exact source text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Token<'a> {
+    pub kind: SyntaxKind,
+    pub text: &'a str,
+}
+
+/// Split `source` into tokens.
+pub fn lex(source: &str) -> Vec<Token<'_>> {
+    Tok::lexer(source)
+        .spanned()
+        .map(|(result, span)| Token {
+            kind: result.map_or(SyntaxKind::Error, SyntaxKind::from),
+            text: &source[span],
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use SyntaxKind::*;
+
+    fn kinds(source: &str) -> Vec<SyntaxKind> {
+        lex(source).into_iter().map(|t| t.kind).collect()
+    }
+
+    #[test]
+    fn a_line_of_assembly() {
+        assert_eq!(
+            kinds("loop: lda #$12,x ; hi\n"),
+            [
+                Ident, Colon, Whitespace, Ident, Whitespace, Hash, Number, Comma, Ident,
+                Whitespace, Comment, Newline
+            ]
+        );
+    }
+
+    #[test]
+    fn numbers() {
+        for text in [
+            "$ff", "$FF_00", "0xff", "%1010", "0b1010", "123", "1_000", "0",
+        ] {
+            assert_eq!(kinds(text), [Number], "{text}");
+        }
+        assert_eq!(kinds("$"), [Error]);
+    }
+
+    #[test]
+    fn strings_and_chars() {
+        assert_eq!(kinds(r#""a\"b""#), [Str]);
+        assert_eq!(kinds("'a'"), [Char]);
+        assert_eq!(kinds(r"'\n'"), [Char]);
+        assert_eq!(kinds("\"open"), [Error]);
+    }
+
+    #[test]
+    fn operators_and_brackets() {
+        assert_eq!(kinds("<<>>"), [Shl, Shr]);
+        assert_eq!(kinds("< > ! = ~ ^ | & / * + -"), {
+            let mut v = Vec::new();
+            for k in [
+                Lt, Gt, Bang, Eq, Tilde, Caret, Pipe, Amp, Slash, Star, Plus, Minus,
+            ] {
+                v.push(k);
+                v.push(Whitespace);
+            }
+            v.pop();
+            v
+        });
+        assert_eq!(
+            kinds("()[]#,:"),
+            [LParen, RParen, LBracket, RBracket, Hash, Comma, Colon]
+        );
+    }
+
+    #[test]
+    fn directives_and_size_suffixes() {
+        assert_eq!(kinds(".org"), [DotIdent]);
+        assert_eq!(kinds("lda.w"), [Ident, DotIdent]);
+        assert_eq!(kinds("@loop"), [Ident]);
+    }
+
+    #[test]
+    fn crlf_and_unknown_characters() {
+        assert_eq!(kinds("a\r\nb"), [Ident, Newline, Ident]);
+        assert_eq!(
+            kinds("a ` b"),
+            [Ident, Whitespace, Error, Whitespace, Ident]
+        );
+        assert_eq!(kinds("é"), [Error]);
+    }
+
+    #[test]
+    fn never_loses_a_byte() {
+        for source in [
+            "",
+            "   ",
+            "lda #$12 ; x\n\n  sta $10,x\n",
+            "\"unterminated",
+            "$ $$ 0x %",
+            "é\u{1F600}x",
+        ] {
+            let rebuilt: String = lex(source).iter().map(|t| t.text).collect();
+            assert_eq!(rebuilt, source);
+        }
+    }
+
+    #[test]
+    fn all_kinds_are_listed_in_order() {
+        for (i, kind) in SyntaxKind::ALL.iter().enumerate() {
+            assert_eq!(*kind as usize, i);
+        }
+        assert_eq!(SyntaxKind::ALL.len(), SyntaxKind::Paren as usize + 1);
+    }
+}
