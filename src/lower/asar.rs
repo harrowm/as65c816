@@ -468,11 +468,16 @@ impl Lowerer<'_> {
         ) else {
             return;
         };
+        let before = self.defines.get(&name).cloned();
         for n in from..to {
             self.defines.insert(name.clone(), n.to_string());
             self.exec(ctx, body, current, depth + 1);
         }
-        self.defines.insert(name, to.max(from).to_string());
+        // The loop's variable is the loop's own.
+        match before {
+            Some(v) => self.defines.insert(name, v),
+            None => self.defines.remove(&name),
+        };
     }
 
     /// `macro name(a, b)`
@@ -554,7 +559,7 @@ impl Lowerer<'_> {
             "warnings" | "check" | "asar" | "optimize" | "warn" | "print" | "arch"
             | "includeonce" | "pushtable" | "pulltable" | "cleartable" => {
                 if word == "includeonce" {
-                    self.once.insert(ctx.name.clone());
+                    self.once.insert(normalize_path(&ctx.name));
                 }
                 return;
             }
@@ -569,8 +574,14 @@ impl Lowerer<'_> {
                     ))
                 });
                 if let Some((file, from, to)) = range {
-                    let text = format!("incbin {file}, {from}, ({to})-({from})");
-                    self.emit_plain(ctx, line, &text);
+                    let (from, to) = (
+                        self.asar_eval(ctx.id, line, &from),
+                        self.asar_eval(ctx.id, line, &to),
+                    );
+                    if let (Some(from), Some(to)) = (from, to) {
+                        let text = format!("incbin {file}, {from}, {}", to - from);
+                        self.emit_plain(ctx, line, &text);
+                    }
                     return;
                 }
             }

@@ -32,6 +32,11 @@ impl Mapper {
         })
     }
 
+    /// Does writing past the end of a bank carry on at the `$8000` of the next (a LoROM-like map)?
+    pub fn hops_banks(self) -> bool {
+        matches!(self, Mapper::LoRom | Mapper::ExLoRom | Mapper::SfxRom)
+    }
+
     /// The ROM file offset of an address, if it is ROM at all.
     pub fn to_pc(self, addr: i64) -> Option<usize> {
         if !(0..=0xFF_FFFF).contains(&addr) {

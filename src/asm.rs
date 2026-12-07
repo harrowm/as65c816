@@ -333,8 +333,9 @@ struct Pass<'a> {
     pc_stack: Vec<(i64, i64)>,
     /// asar: the memory map, and the ROM being patched.
     mapper: Mapper,
-    /// The ROM file as patched so far (only in the last pass).
+    /// The ROM file as patched so far (only in the last pass), and as it was.
     rom: Vec<u8>,
+    original: std::rc::Rc<[u8]>,
     secs: Vec<Section>,
     cur: usize,
     /// Which section each label is in.
@@ -437,7 +438,7 @@ impl<'a> Pass<'a> {
             grew: false,
             diags: Vec::new(),
             image: Image::new(),
-            pc: 0,
+            pc: if asar { 0x8000 } else { 0 },
             m8: true,
             x8: true,
             m_known: true,
@@ -458,7 +459,8 @@ impl<'a> Pass<'a> {
             shift: 0,
             pc_stack: Vec::new(),
             mapper: Mapper::default(),
-            rom: rom.map(|r| r.to_vec()).unwrap_or_default(),
+            rom: rom.as_ref().map(|r| r.to_vec()).unwrap_or_default(),
+            original: rom.unwrap_or_else(|| std::rc::Rc::from(Vec::new())),
             secs: Vec::new(),
             cur: 0,
             sec_of_label: HashMap::new(),
@@ -598,10 +600,10 @@ impl<'a> Pass<'a> {
         }
     }
 
-    /// The byte of the ROM, as patched so far, at an address.
+    /// The byte of the ROM, as it was before this patch, at an address.
     fn rom_byte(&self, address: i64) -> Option<u8> {
         let pc = self.mapper.to_pc(address)?;
-        self.rom.get(pc).copied()
+        self.original.get(pc).copied()
     }
 
     /// asar's functions that look at the ROM or the memory map.
@@ -617,7 +619,9 @@ impl<'a> Pass<'a> {
             ("realbase", []) => Some(Ok(self.pc - self.shift)),
             ("read1" | "read2" | "read3" | "read4", [a]) => {
                 let n = usize::from(name.as_bytes()[4] - b'0');
-                Some(Ok(read(n, *a).unwrap_or(-1)))
+                Some(read(n, *a).ok_or_else(|| {
+                    EvalError::Custom(format!("${a:06X} is outside the ROM, so it cannot be read"))
+                }))
             }
             ("read1" | "read2" | "read3" | "read4", [a, default]) => {
                 let n = usize::from(name.as_bytes()[4] - b'0');
@@ -826,12 +830,24 @@ impl<'a> Pass<'a> {
 
     /// Place bytes at the current address and move on.
     fn emit(&mut self, bytes: &[u8], loc: Loc) {
+        let mut advance = bytes.len() as i64;
         if self.object {
             self.secs[self.cur].bytes.extend_from_slice(bytes);
-        } else if self.last && self.asar {
-            // asar patches a ROM file: each byte goes where the memory map says.
+        } else if self.asar {
+            // asar patches a ROM file: each byte goes where the memory map says. (Where a bank of
+            // a LoROM-like map ends, the next one starts at its $8000.)
+            let mut hop = 0;
             for (i, byte) in bytes.iter().enumerate() {
-                let address = self.pc - self.shift + i as i64;
+                if self.mapper.hops_banks()
+                    && i > 0
+                    && (self.pc - self.shift + i as i64 + hop) & 0xFFFF == 0
+                {
+                    hop += 0x8000;
+                }
+                let address = self.pc - self.shift + i as i64 + hop;
+                if !self.last {
+                    continue;
+                }
                 match self.mapper.to_pc(address) {
                     Some(at) => {
                         if self.rom.len() <= at {
@@ -849,6 +865,13 @@ impl<'a> Pass<'a> {
                     }
                 }
             }
+            advance += hop;
+            if self.mapper.hops_banks()
+                && !bytes.is_empty()
+                && (self.pc - self.shift + advance) & 0xFFFF == 0
+            {
+                advance += 0x8000;
+            }
         } else if self.last {
             // An address past u32 cannot be placed: `place` refuses it as out of range.
             let address = u32::try_from(self.pc - self.shift).unwrap_or(u32::MAX);
@@ -864,7 +887,7 @@ impl<'a> Pass<'a> {
                 bytes: bytes.to_vec(),
             });
         }
-        self.pc += bytes.len() as i64;
+        self.pc += advance;
     }
 
     fn statement(&mut self, index: usize, stmt: &Stmt) {

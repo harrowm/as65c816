@@ -56,6 +56,8 @@ pub enum Expr {
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum EvalError {
+    #[error("{0}")]
+    Custom(String),
     #[error("unknown function `{0}` (or wrong number of arguments)")]
     UnknownFunction(String),
     #[error("undefined symbol `{0}`")]

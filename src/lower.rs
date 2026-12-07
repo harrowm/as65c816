@@ -469,6 +469,21 @@ fn is_expr(kind: SyntaxKind) -> bool {
 }
 
 /// The first token child that is not whitespace, a comment or a newline.
+/// A path without `.` and `x/..` parts, so that one file has one name.
+fn normalize_path(path: &str) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    for part in path.split('/') {
+        match part {
+            "." => {}
+            ".." if parts.last().is_some_and(|p| *p != ".." && !p.is_empty()) => {
+                parts.pop();
+            }
+            other => parts.push(other),
+        }
+    }
+    parts.join("/")
+}
+
 /// A directive's name as this assembler knows it: lower case, with the dot (asar writes `org`,
 /// `incsrc`).
 fn canonical_directive(text: &str) -> String {
@@ -522,7 +537,8 @@ impl Lowerer<'_> {
                 return;
             }
         };
-        if self.once.contains(&loaded.name) {
+        let key = normalize_path(&loaded.name);
+        if self.once.contains(&key) {
             return;
         }
         if self.stack.contains(&loaded.name) {
@@ -1386,6 +1402,40 @@ impl Lowerer<'_> {
             }
             other => other,
         };
+        // asar's pseudo-opcodes: `inx #3` is three `inx`.
+        if self.cache.asar
+            && let Operand::Immediate(count) = &operand
+            && matches!(
+                resolved.mnemonic,
+                Mnemonic::INX
+                    | Mnemonic::INY
+                    | Mnemonic::DEX
+                    | Mnemonic::DEY
+                    | Mnemonic::ASL
+                    | Mnemonic::LSR
+                    | Mnemonic::ROL
+                    | Mnemonic::ROR
+                    | Mnemonic::NOP
+                    | Mnemonic::INC
+                    | Mnemonic::DEC
+            )
+        {
+            let count = count.clone();
+            let n = self.known_value(&count, loc)?;
+            let one = Item::Instr(Instr {
+                mnemonic: resolved.mnemonic,
+                mode: resolved.mode,
+                suffix,
+                operand: Operand::None,
+            });
+            for _ in 1..n {
+                self.stmts.push(Stmt {
+                    loc,
+                    item: one.clone(),
+                });
+            }
+            return (n > 0).then_some(one);
+        }
         Some(Item::Instr(Instr {
             mnemonic: resolved.mnemonic,
             mode: resolved.mode,
