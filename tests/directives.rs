@@ -241,3 +241,62 @@ fn macro_odds_and_ends() {
     let source = ".macro m a\n .db a\n.endm\n .m (1+2)*3\n .m \"x\"\n";
     assert_eq!(bytes(source), [9, b'x']);
 }
+
+#[test]
+fn structs_define_offsets_and_a_size() {
+    let source = ".struct Sprite\n x: .word\n y: .word\n flags: .byte\n pad: .ds 3\n tiles: .long 2\n.endstruct\n\
+                  .db Sprite::x, Sprite::y, Sprite::flags, Sprite::pad, Sprite::tiles, Sprite::size";
+    assert_eq!(bytes(source), [0, 2, 4, 5, 8, 14]);
+    // Members are ordinary constants: usable as operands and in expressions.
+    let source = ".struct P\nx: .word\ny: .word\n.endstruct\n lda $10+P::y\n";
+    assert_eq!(bytes(source), [0xA5, 0x12]);
+    // An unnamed `.ds` is padding.
+    assert_eq!(
+        bytes(".struct S\n .ds 4\nz: .byte\n.endstruct\n.db S::z, S::size"),
+        [4, 5]
+    );
+}
+
+#[test]
+fn enums_count_up_and_can_jump() {
+    let source = ".enum Colour\nred\ngreen\nblue = 10\nwhite\n.endenum\n.db Colour::red, Colour::green, Colour::blue, Colour::white, Colour::count";
+    assert_eq!(bytes(source), [0, 1, 10, 11, 4]);
+    assert_eq!(
+        bytes("base = 3\n.enum E\na = base\nb\n.endenum\n.db E::a, E::b"),
+        [3, 4]
+    );
+}
+
+#[test]
+fn struct_and_enum_errors() {
+    assert_eq!(codes(".struct\n.endstruct"), ["E0003"]);
+    assert_eq!(codes(".enum\n.endenum"), ["E0003"]);
+    assert_eq!(codes(".struct S\n x: .ds\n.endstruct"), ["E0003"]);
+    assert_eq!(codes(".struct S\n x: nop\n.endstruct"), ["E0003"]);
+    assert_eq!(codes(".struct S\n x: .org 1\n.endstruct"), ["E0003"]);
+    assert_eq!(codes(".struct S\nx:\n.endstruct"), ["E0003"]);
+    assert_eq!(codes(".struct S\n .ds -1\n.endstruct"), ["E0012"]);
+    assert_eq!(codes(".struct S\n .ds nowhere\n.endstruct"), ["E0019"]);
+    assert_eq!(codes(".enum E\na = nowhere\n.endenum"), ["E0019"]);
+    assert_eq!(codes(".enum E\n nop\n.endenum"), ["E0003"]);
+    assert_eq!(codes(".struct S\n.db 1"), ["E0003"]); // never closed
+    assert_eq!(codes(".endstruct"), ["E0003"]);
+    assert_eq!(
+        codes(".struct S\nx: .byte\n.endstruct\n.struct S\nx: .byte\n.endstruct"),
+        ["E0010", "E0010"]
+    );
+}
+
+#[test]
+fn syntax_errors_inside_bodies_are_reported() {
+    // In a macro: once where it is written, and once for the expansion that names the call site.
+    assert_eq!(
+        codes(".macro bad\n lda ($10\n.endm\n bad"),
+        ["E0001", "E0001"]
+    );
+    assert_eq!(
+        codes(".struct S\n x: .byte $\n.endstruct"),
+        ["E0001", "E0003"]
+    );
+    assert_eq!(codes(".enum E\na = (1\n.endenum"), ["E0001"]);
+}

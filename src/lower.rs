@@ -202,6 +202,8 @@ struct Collect {
     /// Nested `.rept`s inside a `.rept`.
     depth: usize,
     loc: Loc,
+    /// `Some((is_enum, name))` for a `.struct` or `.enum`.
+    block: Option<(bool, String)>,
 }
 
 /// One `.if` level.
@@ -391,8 +393,13 @@ impl Lowerer<'_> {
 
             // Collecting the body of a macro or a `.rept`: keep the text, until its end.
             if let Some(c) = collect.as_mut() {
-                let rept = c.macro_def.is_none();
+                let rept = c.macro_def.is_none() && c.block.is_none();
                 match directive {
+                    Some(".endstruct" | ".endenum") if c.block.is_some() => {
+                        let done = collect.take().expect("collecting");
+                        self.finish_block(done);
+                        continue;
+                    }
                     Some(".rept") if rept => c.depth += 1,
                     Some(".endr") if rept && c.depth > 0 => c.depth -= 1,
                     Some(".endr") if rept => {
@@ -400,12 +407,9 @@ impl Lowerer<'_> {
                         self.repeat(done, current);
                         continue;
                     }
-                    Some(".endm" | ".endmacro") if !rept => {
+                    Some(".endm" | ".endmacro") if c.macro_def.is_some() => {
                         let done = collect.take().expect("collecting");
                         let (name, params) = done.macro_def.expect("macro");
-                        if name.is_empty() {
-                            continue; // refused when it started
-                        }
                         if name.is_empty() {
                             continue; // refused when it started
                         }
@@ -463,10 +467,13 @@ impl Lowerer<'_> {
             match directive {
                 Some(".macro") => collect = self.start_macro(&item, item_loc),
                 Some(".rept") => collect = self.start_rept(&item, item_loc),
-                Some(".endm" | ".endmacro" | ".endr") => {
+                Some(name @ (".struct" | ".enum")) => {
+                    collect = self.start_block(name == ".enum", &item, item_loc);
+                }
+                Some(".endm" | ".endmacro" | ".endr" | ".endstruct" | ".endenum") => {
                     self.error(
                         "E0003",
-                        "this has no matching `.macro` or `.rept`",
+                        "this has no matching `.macro`, `.rept`, `.struct` or `.enum`",
                         Some(item_loc),
                     );
                 }
@@ -506,7 +513,191 @@ impl Lowerer<'_> {
             body: String::new(),
             depth: 0,
             loc,
+            block: None,
         }
+    }
+
+    fn start_block(&mut self, is_enum: bool, node: &SyntaxNode, loc: Loc) -> Option<Collect> {
+        let name = node
+            .children()
+            .next()
+            .filter(|n| n.kind() == SyntaxKind::NameRef)
+            .and_then(|n| first_significant(&n))
+            .map(|t| t.text().to_string());
+        let Some(name) = name else {
+            self.error(
+                "E0003",
+                "a name is needed: `.struct Name` or `.enum Name`",
+                Some(loc),
+            );
+            let mut c = Self::discarded(false, loc);
+            c.block = Some((is_enum, String::new()));
+            return Some(c);
+        };
+        let mut c = Self::discarded(false, loc);
+        c.block = Some((is_enum, name));
+        Some(c)
+    }
+
+    /// Define the constants of a finished `.struct` (`Name::member` = offset, `Name::size`) or
+    /// `.enum` (`Name::member` = value, `Name::count`).
+    fn finish_block(&mut self, done: Collect) {
+        let Some((is_enum, name)) = done.block else {
+            return;
+        };
+        if name.is_empty() {
+            return; // refused when it started
+        }
+        let id = FileId(u32::try_from(self.files.len()).unwrap_or(u32::MAX));
+        let label = format!(
+            "{} body (at line {})",
+            if is_enum { ".enum" } else { ".struct" },
+            {
+                self.files[done.loc.file.0 as usize]
+                    .line_col(done.loc.range.start().into())
+                    .0
+            }
+        );
+        self.files.push(SourceFile {
+            name: label,
+            text: done.body.clone(),
+        });
+        let parsed = parse(&done.body);
+        // Syntax errors in the body were reported when the file was read.
+        let mut next = 0i64; // the next offset or value
+        let mut members = 0i64;
+        for line in parsed.syntax().children() {
+            let loc = Loc {
+                file: id,
+                range: line.text_range(),
+            };
+            let errors_before = self.errors;
+            let mut member: Option<String> = None;
+            let mut value: Option<i64> = None;
+            let mut size: Option<i64> = None;
+            for node in line.children() {
+                match node.kind() {
+                    SyntaxKind::Label => {
+                        member = first_significant(&node).map(|t| t.text().to_string());
+                    }
+                    SyntaxKind::Assign if is_enum => {
+                        member = first_significant(&node).map(|t| t.text().to_string());
+                        let expr = node.children().next().and_then(|n| self.expr(&n, loc));
+                        value = expr.and_then(|e| self.known_value(&e, loc));
+                        if value.is_none() {
+                            member = None;
+                        }
+                    }
+                    SyntaxKind::Directive if !is_enum => {
+                        size = self.member_size(&node, loc);
+                    }
+                    SyntaxKind::ErrorNode => {}
+                    _ => self.error(
+                        "E0003",
+                        if is_enum {
+                            "an `.enum` holds only names, or `name = value`"
+                        } else {
+                            "a `.struct` holds only `name .ds N`, `.byte`, `.word` and `.long` members"
+                        },
+                        Some(loc),
+                    ),
+                }
+            }
+            if is_enum {
+                let Some(member) = member else { continue };
+                let at = value.unwrap_or(next);
+                self.define_const(&format!("{name}::{member}"), at, loc);
+                next = at + 1;
+                members += 1;
+            } else if let Some(size) = size {
+                if let Some(member) = member {
+                    self.define_const(&format!("{name}::{member}"), next, loc);
+                }
+                next += size;
+            } else if member.is_some() && self.errors == errors_before {
+                self.error(
+                    "E0003",
+                    "a struct member needs a size: `name .ds N`",
+                    Some(loc),
+                );
+            }
+        }
+        let (last, total) = if is_enum {
+            ("count", members)
+        } else {
+            ("size", next)
+        };
+        self.define_const(&format!("{name}::{last}"), total, done.loc);
+    }
+
+    fn define_const(&mut self, name: &str, value: i64, loc: Loc) {
+        self.known.insert(name.to_string());
+        self.consts.insert(name.to_string(), value);
+        let item = Item::Assign(
+            name.to_string(),
+            Expr::Num {
+                value,
+                digits: None,
+            },
+        );
+        self.stmts.push(Stmt { loc, item });
+    }
+
+    fn known_value(&mut self, expr: &Expr, loc: Loc) -> Option<i64> {
+        let env = Env {
+            symbols: &self.consts,
+            pc: 0,
+            lenient: false,
+        };
+        match expr.eval(&env, &mut false) {
+            Ok(v) => Some(v),
+            Err(e) => {
+                self.error(
+                    "E0019",
+                    format!("{e} (a value here must be known while reading)"),
+                    Some(loc),
+                );
+                None
+            }
+        }
+    }
+
+    /// The size in bytes of a struct member: `.ds N`, or `.byte`/`.word`/`.long` with an optional count.
+    fn member_size(&mut self, node: &SyntaxNode, loc: Loc) -> Option<i64> {
+        let name = first_significant(node)?.text().to_ascii_lowercase();
+        let unit = match name.as_str() {
+            ".ds" | ".space" | ".byte" | ".db" => 1,
+            ".word" | ".dw" => 2,
+            ".long" | ".dl" => 3,
+            _ => {
+                self.error(
+                    "E0003",
+                    format!("`{name}` cannot be in a `.struct`"),
+                    Some(loc),
+                );
+                return None;
+            }
+        };
+        let count = match node.children().next() {
+            Some(arg) => {
+                let expr = self.expr(&arg, loc)?;
+                self.known_value(&expr, loc)?
+            }
+            None if name == ".ds" || name == ".space" => {
+                self.error("E0003", format!("`{name}` needs a size"), Some(loc));
+                return None;
+            }
+            None => 1,
+        };
+        if !(0..=0x100_0000).contains(&count) {
+            self.error(
+                "E0012",
+                format!("member count {count} is out of range"),
+                Some(loc),
+            );
+            return None;
+        }
+        Some(count * unit)
     }
 
     fn start_macro(&mut self, node: &SyntaxNode, loc: Loc) -> Option<Collect> {
@@ -542,6 +733,7 @@ impl Lowerer<'_> {
             body: String::new(),
             depth: 0,
             loc,
+            block: None,
         })
     }
 
@@ -563,6 +755,7 @@ impl Lowerer<'_> {
             body: String::new(),
             depth: 0,
             loc,
+            block: None,
         })
     }
 
@@ -1150,5 +1343,21 @@ impl Lowerer<'_> {
             }
             _ => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn split_args_respects_nesting() {
+        let split = Lowerer::split_args;
+        assert_eq!(split(""), Vec::<String>::new());
+        assert_eq!(split(" a , b "), ["a", "b"]);
+        assert_eq!(
+            split("(1,2), [3,4], \"x,y\", ','"),
+            ["(1,2)", "[3,4]", "\"x,y\"", "','"]
+        );
     }
 }
