@@ -38,6 +38,8 @@ struct FreeState {
     pos: Vec<i64>,
     len: Vec<usize>,
     rom: Option<Vec<u8>>,
+    /// The block each label is in (a label moves with its block, so this does not change).
+    label_block: HashMap<String, usize>,
 }
 
 /// The settings a pass needs besides the program.
@@ -237,6 +239,7 @@ fn assemble_once(
             pos: Vec::new(),
             len: pass.free_len.clone(),
             rom: None,
+            label_block: pass.label_block.clone(),
         };
         free.len.resize(pass.free_count, 0);
         if pass.asar && pass.free_count + pass.free_events.len() > 0 {
@@ -378,6 +381,15 @@ struct Pass<'a> {
     prot_end: Option<i64>,
     /// asar: `check bankcross`, and where the code since the last `org` began.
     bank_check: Option<bool>,
+    /// asar's optimizer settings: dp (0 none, 1 ram, 2 always), address (0 default, 1 ram, 2
+    /// mirrors), the dp base, the bank assumed for code (-1: the one it is in), and whether the
+    /// free space block being filled is for code.
+    opt_dp: u8,
+    opt_addr: u8,
+    dp_base: i64,
+    opt_bank: i64,
+    block_code: bool,
+    label_block: HashMap<String, usize>,
     region_start: i64,
     free_events: Vec<(Mapper, crate::freespace::Event)>,
     free_len: Vec<usize>,
@@ -514,6 +526,12 @@ impl<'a> Pass<'a> {
             in_block: None,
             prot_end: None,
             bank_check: Some(false),
+            opt_dp: 0,
+            opt_addr: 0,
+            dp_base: 0,
+            opt_bank: -1,
+            block_code: false,
+            label_block: HashMap::new(),
             region_start: if asar { 0x8000 } else { 0 },
             free_events: Vec::new(),
             free_len: Vec::new(),
@@ -929,7 +947,9 @@ impl<'a> Pass<'a> {
                 // Code that runs over the end of a bank (or of half of one).
                 let mask = 0x7FFF_0000 | if half { 0x8000 } else { 0 };
                 let end = self.pc + bytes.len() as i64;
-                if (end ^ self.region_start) & mask != 0 && ((end - 1) ^ self.region_start) & mask != 0 {
+                if (end ^ self.region_start) & mask != 0
+                    && ((end - 1) ^ self.region_start) & mask != 0
+                {
                     self.error(
                         "E0018",
                         format!("the code crosses a bank border at ${end:06X}"),
@@ -969,6 +989,9 @@ impl<'a> Pass<'a> {
         let loc = stmt.loc;
         match &stmt.item {
             Item::Label(name) => {
+                if let Some((id, _)) = self.in_block {
+                    self.label_block.insert(name.clone(), id);
+                }
                 self.define(name, self.pc, loc);
                 self.labels.insert(name.clone());
                 if self.segment.is_some() || self.object {
@@ -1020,6 +1043,10 @@ impl<'a> Pass<'a> {
             ),
             Item::Mapper(mapper) => self.mapper = *mapper,
             Item::BankCheck(check) => self.bank_check = *check,
+            Item::OptimizeDp(v) => self.opt_dp = *v,
+            Item::OptimizeAddress(v) => self.opt_addr = *v,
+            Item::DpBase(v) => self.dp_base = *v,
+            Item::OptimizeBank(v) => self.opt_bank = *v,
             Item::Base(expr) => {
                 if let Some((value, _)) = self.eval(expr, loc) {
                     self.shift += value - self.pc;
@@ -1030,6 +1057,7 @@ impl<'a> Pass<'a> {
             Item::BaseOff => {
                 self.pc -= self.shift;
                 self.shift = 0;
+                self.region_start = self.pc;
             }
             Item::FreeSpace { code, align } => {
                 self.end_block();
@@ -1054,6 +1082,7 @@ impl<'a> Pass<'a> {
                 self.shift = 0;
                 self.region_start = self.pc;
                 self.in_block = Some((id, self.pc));
+                self.block_code = *code;
             }
             Item::Prot(labels) => {
                 if self.prot_end == Some(self.pc) {
@@ -1260,13 +1289,80 @@ impl<'a> Pass<'a> {
         self.emit(&vec![fill; count as usize], loc);
     }
 
+    /// asar: the free space block an address is in, if any.
+    fn block_of(&self, name: &str) -> Option<usize> {
+        name.split('\u{2}')
+            .find(|n| self.symbols.contains_key(*n))
+            .and_then(|n| self.free_in.label_block.get(n).copied())
+    }
+
+    /// asar: how many bytes an address takes as an operand, from where it is and what the
+    /// optimizer settings are (`getlenforlabel`). `None` is a label not seen yet.
+    fn label_len(&self, label: Option<i64>, there: Option<usize>) -> u8 {
+        let Some(label) = label else {
+            return 2;
+        };
+        let (bank, word) = ((label >> 16) & 0xFF, label & 0xFFFF);
+        let here = self.in_block.map(|(id, _)| id);
+        let relaxed = if self.opt_bank >= 0 {
+            self.opt_bank
+        } else if here.is_none() {
+            (self.pc >> 16) & 0xFF
+        } else if self.block_code {
+            0
+        } else {
+            0x40
+        };
+        let dp = (0..0x100).contains(&(word - self.dp_base));
+        let dp_ok = (self.opt_dp == 1 && bank == 0x7E)
+            || (self.opt_dp == 2 && (bank == 0x7E || bank & 0x40 == 0));
+        let absolute = relaxed & 0x40 == 0
+            && ((self.opt_addr >= 1 && bank == 0x7E && word < 0x2000)
+                || (self.opt_addr == 2 && bank & 0x40 == 0 && word < 0x8000));
+        if dp_ok && dp {
+            1
+        } else if absolute {
+            2
+        } else if self.opt_bank >= 0 {
+            if there.is_some() || bank != self.opt_bank {
+                3
+            } else {
+                2
+            }
+        } else if here.is_some() || there.is_some() {
+            if here == there { 2 } else { 3 }
+        } else if (label ^ self.pc) & 0xFF_0000 != 0 {
+            3
+        } else {
+            2
+        }
+    }
+
+    /// asar: the size class a name in an operand gives it.
+    fn label_class(&self, expr: &Expr) -> Option<u8> {
+        if !self.asar || expr.literal_digits().is_some() {
+            return None;
+        }
+        let mut names = Vec::new();
+        expr.names(&mut names);
+        if names.is_empty() {
+            return None;
+        }
+        let len = names
+            .iter()
+            .map(|n| self.label_len(crate::expr::lookup(&self.symbols, n), self.block_of(n)))
+            .max()?;
+        Some(len - 1)
+    }
+
     /// What, besides its value, says how big an operand is.
     fn hints(&self, expr: &Expr) -> Hints {
+        let label_class = self.label_class(expr);
         Hints {
             digits: expr.literal_digits().filter(|_| self.width_hints),
             bank_relative: self.bank_relative && expr.any_name(&|n| self.relocatable.contains(n)),
-            fixed_class: self.address_class(expr),
-            prefer_abs: self.asar && expr.literal_digits().is_none(),
+            fixed_class: self.address_class(expr).or(label_class),
+            prefer_abs: self.asar && expr.literal_digits().is_none() && label_class.is_none(),
             code_bank: self.asar.then_some(self.pc >> 16),
         }
     }
@@ -1769,7 +1865,12 @@ fn sized(
             mode,
             // A bank-relative address in a 16-bit operand: the bank byte is dropped.
             operand: if (hints.bank_relative || hints.code_bank.is_some()) && class < 2 {
-                value & 0xFFFF
+                value
+                    & if class == 0 && hints.code_bank.is_some() {
+                        0xFF
+                    } else {
+                        0xFFFF
+                    }
             } else {
                 value
             },

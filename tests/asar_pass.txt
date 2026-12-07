@@ -18,9 +18,11 @@ commabrokenquotes.asm
 datasize.asm
 datasize_freespace.asm
 dd.asm
+define-quotes.asm
 divbyforwardtable.asm
 elseif.asm
 emptysublabel.asm
+escaping.asm
 fastrom.asm
 fill.asm
 forloop.asm
@@ -32,6 +34,8 @@ functest3.asm
 global_label_error_duplicate.asm
 global_label_error_macrolabel.asm
 global_label_error_sublabel.asm
+global_label_success.asm
+half_bank_check.asm
 incbin.asm
 incbin_error.asm
 include-dir.asm
@@ -39,6 +43,7 @@ includeonce.asm
 incsrcloop.asm
 labela.asm
 labels_static_fail.asm
+labels_static_pass.asm
 macronoarg.asm
 mappers.asm
 misc.asm
@@ -47,6 +52,7 @@ namespaces.asm
 nesteddefines.asm
 nestedpushpcfreespace.asm
 optimization-warn.asm
+optimizer.asm
 prot.asm
 protonbankstart.asm
 pseudo-opcodes.asm
@@ -58,8 +64,14 @@ sa1altmapper.asm
 sa1freespace.asm
 setlabel.asm
 sfxfreespace.asm
+std.asm
+structs.asm
+tablefiles.asm
 trailingcomma.asm
 variadic_errors.asm
+variadic_syntax.asm
 warn-immediate.asm
 warnings-1.asm
+warnings-2.asm
+warnings-3.asm
 warnings-4.asm

@@ -89,7 +89,7 @@ pub struct Env<'a> {
 
 /// A name's value. A name may be several candidates joined by `\u{2}`, most specific first (asar's
 /// namespaces): the first that is defined wins.
-fn lookup(symbols: &HashMap<String, i64>, name: &str) -> Option<i64> {
+pub fn lookup(symbols: &HashMap<String, i64>, name: &str) -> Option<i64> {
     if name.contains('\u{2}') {
         name.split('\u{2}').find_map(|n| symbols.get(n).copied())
     } else {
@@ -144,6 +144,20 @@ impl Expr {
     }
 
     /// Does any symbol this refers to satisfy `f`?
+    /// Every name in the expression.
+    pub fn names<'e>(&'e self, out: &mut Vec<&'e str>) {
+        match self {
+            Expr::Name(name) => out.push(name),
+            Expr::Num { .. } | Expr::Pc => {}
+            Expr::Unary(_, e) => e.names(out),
+            Expr::Binary(_, a, b) => {
+                a.names(out);
+                b.names(out);
+            }
+            Expr::Func(_, args) => args.iter().for_each(|a| a.names(out)),
+        }
+    }
+
     pub fn any_name(&self, f: &impl Fn(&str) -> bool) -> bool {
         match self {
             Expr::Name(name) => f(name),

@@ -217,6 +217,12 @@ pub(crate) enum Item {
     Mapper(crate::rom::Mapper),
     /// asar's `check bankcross`: `None` (off), the full banks, or the half banks.
     BankCheck(Option<bool>),
+    /// asar's `optimize dp` (0 none, 1 ram, 2 always) and `optimize address` (0 default, 1 ram,
+    /// 2 mirrors), `dpbase`, and `bank` (-1 auto, 0x100 noassume).
+    OptimizeDp(u8),
+    OptimizeAddress(u8),
+    DpBase(i64),
+    OptimizeBank(i64),
     /// asar's `pad`: fill (with a repeating pattern) until the address is reached.
     Pad(Expr, Vec<u8>),
     /// asar's `assert`: an error if the condition is false.
@@ -302,6 +308,7 @@ pub(crate) fn lower(
         char_table: HashMap::new(),
         macro_rest: Vec::new(),
         warn_depth: 0,
+        struct_pos: 0x8000,
         table_stack: Vec::new(),
         cur_struct: None,
     };
@@ -502,6 +509,9 @@ struct Lowerer<'a> {
     macro_rest: Vec<Vec<String>>,
     /// `warnings push` without `pull` yet.
     warn_depth: usize,
+    /// asar: where the last `org` or `base` put the program counter (a struct without an
+    /// address starts there).
+    struct_pos: i64,
 }
 
 fn is_expr(kind: SyntaxKind) -> bool {
@@ -2048,7 +2058,9 @@ impl Lowerer<'_> {
                 let wanted = text_of(self, &args[0])?;
                 let truth = self.known.contains(&self.scoped(&wanted))
                     || (self.cache.asar
-                        && self.defines.contains_key(wanted.trim().trim_start_matches('!')));
+                        && self
+                            .defines
+                            .contains_key(wanted.trim().trim_start_matches('!')));
                 number(i64::from(truth))
             }
             ("stringsequal" | "stringsequalnocase", 2) => {

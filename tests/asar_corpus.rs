@@ -103,24 +103,14 @@ fn run(path: &Path, dummy: &[u8]) -> Result<(), String> {
                 .unwrap_or_default(),
         ],
     };
-    let mut assembly = assemble(
-        path.to_str().unwrap(),
-        &loader,
-        &mut sink,
-        &options,
-    );
+    let mut assembly = assemble(path.to_str().unwrap(), &loader, &mut sink, &options);
     for _ in 1..expect.runs {
         if !assembly.succeeded() {
             break;
         }
         options.rom = assembly.rom.take();
         sink = Diagnostics::new();
-        assembly = assemble(
-            path.to_str().unwrap(),
-            &loader,
-            &mut sink,
-            &options,
-        );
+        assembly = assemble(path.to_str().unwrap(), &loader, &mut sink, &options);
     }
     if expect.errors {
         return if assembly.succeeded() {

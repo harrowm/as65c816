@@ -320,7 +320,10 @@ impl Lowerer<'_> {
                 self.error("E0003", "a struct needs a name", Some(loc));
                 return true;
             };
-            let (key, parent, pos) = if words.get(1).is_some_and(|w| w.eq_ignore_ascii_case("extends")) {
+            let (key, parent, pos) = if words
+                .get(1)
+                .is_some_and(|w| w.eq_ignore_ascii_case("extends"))
+            {
                 let parent = words.get(2).copied().unwrap_or("").to_string();
                 match self.asar_structs.get(&parent) {
                     Some(&(end, _, _)) => (format!("{parent}.{name}"), Some(parent), end),
@@ -332,7 +335,7 @@ impl Lowerer<'_> {
             } else {
                 let base = rest[name.len()..].trim();
                 let base = if base.is_empty() {
-                    0
+                    self.struct_pos
                 } else {
                     self.asar_eval(ctx.id, line, base).unwrap_or(0)
                 };
@@ -378,7 +381,10 @@ impl Lowerer<'_> {
                     .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '.'))
                     .unwrap_or(body.len());
                 let after = body[end..].trim_start();
-                (Some(body[..end].to_string()), after.strip_prefix(':').unwrap_or(after).trim())
+                (
+                    Some(body[..end].to_string()),
+                    after.strip_prefix(':').unwrap_or(after).trim(),
+                )
             }
             None => (None, raw.trim()),
         };
@@ -812,8 +818,42 @@ impl Lowerer<'_> {
             _ if raw == "{" || raw == "}" => return,
             "function" => return self.asar_function(rest, loc),
             // Settings and checks that change nothing in the bytes.
-            "warnings" | "check" | "asar" | "optimize" | "warn" | "print" | "arch"
-            | "includeonce" | "pushtable" | "pulltable" | "cleartable" => {
+            "optimize" | "dpbase" | "bank" => {
+                let words: Vec<String> = rest
+                    .split_whitespace()
+                    .map(str::to_ascii_lowercase)
+                    .collect();
+                let first = words.first().map(String::as_str).unwrap_or("");
+                let second = words.get(1).map(String::as_str).unwrap_or("");
+                let item = match (word.as_str(), first, second) {
+                    ("optimize", "dp", "none") => Some(Item::OptimizeDp(0)),
+                    ("optimize", "dp", "ram") => Some(Item::OptimizeDp(1)),
+                    ("optimize", "dp", "always") => Some(Item::OptimizeDp(2)),
+                    ("optimize", "address", "default") => Some(Item::OptimizeAddress(0)),
+                    ("optimize", "address", "ram") => Some(Item::OptimizeAddress(1)),
+                    ("optimize", "address", "mirrors") => Some(Item::OptimizeAddress(2)),
+                    ("bank", "auto", _) => Some(Item::OptimizeBank(-1)),
+                    ("bank", "noassume", _) => Some(Item::OptimizeBank(0x100)),
+                    ("bank", _, _) | ("dpbase", _, _) => {
+                        self.flush(ctx, current);
+                        self.asar_eval(ctx.id, line, rest).map(|v| {
+                            if word == "bank" {
+                                Item::OptimizeBank(v)
+                            } else {
+                                Item::DpBase(v)
+                            }
+                        })
+                    }
+                    _ => None,
+                };
+                if let Some(item) = item {
+                    self.flush(ctx, current);
+                    self.stmts.push(Stmt { loc, item });
+                }
+                return;
+            }
+            "warnings" | "check" | "asar" | "warn" | "print" | "arch" | "includeonce"
+            | "pushtable" | "pulltable" | "cleartable" => {
                 match word.as_str() {
                     "pushtable" => self.table_stack.push(self.char_table.clone()),
                     "pulltable" => {
@@ -832,7 +872,11 @@ impl Lowerer<'_> {
                     self.warn_depth += 1;
                 } else if word == "warnings" && words.first().is_some_and(|w| w == "pull") {
                     if self.warn_depth == 0 {
-                        self.error("E0003", "`warnings pull` without a `warnings push`", Some(loc));
+                        self.error(
+                            "E0003",
+                            "`warnings pull` without a `warnings push`",
+                            Some(loc),
+                        );
                     } else {
                         self.warn_depth -= 1;
                     }
@@ -855,6 +899,12 @@ impl Lowerer<'_> {
                     self.once.insert(normalize_path(&ctx.name));
                 }
                 return;
+            }
+            "org" | "base" if !rest.eq_ignore_ascii_case("off") => {
+                self.flush(ctx, current);
+                if let Some(v) = self.asar_eval(ctx.id, line, rest) {
+                    self.struct_pos = v;
+                }
             }
             "incbin" if rest.contains("..") => {
                 // `incbin "file":from..to`
@@ -906,7 +956,9 @@ impl Lowerer<'_> {
         if quoted.len() >= 2
             && quoted.starts_with('"')
             && quoted.ends_with('"')
-            && quoted[1..quoted.len() - 1].replace("\\\"", "").contains('"')
+            && quoted[1..quoted.len() - 1]
+                .replace("\\\"", "")
+                .contains('"')
         {
             let loc = self.line_loc(ctx.id, line);
             self.error("E0003", "the quotes in this value do not match", Some(loc));
@@ -1032,7 +1084,13 @@ impl Lowerer<'_> {
 
     /// `<...[n]>` and `<!define>` in a macro's line, when the line is run (the defines and the
     /// index may change while the macro does).
-    fn resolve_varargs(&mut self, ctx: &mut Ctx, text: &str, line: usize, current: &str) -> Option<String> {
+    fn resolve_varargs(
+        &mut self,
+        ctx: &mut Ctx,
+        text: &str,
+        line: usize,
+        current: &str,
+    ) -> Option<String> {
         if !text.contains('<') || self.macro_rest.is_empty() {
             return None;
         }
