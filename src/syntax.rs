@@ -68,6 +68,8 @@ pub enum SyntaxKind {
     SizePrefix,
     Literal,
     NameRef,
+    /// `name(args)`: asar's function calls.
+    Call,
     PcRef,
     StringLit,
     Unary,
@@ -79,7 +81,7 @@ pub enum SyntaxKind {
 
 impl SyntaxKind {
     /// Every kind, in declaration order (`ALL[k as usize] == k`).
-    pub const ALL: [SyntaxKind; 56] = {
+    pub const ALL: [SyntaxKind; 57] = {
         use SyntaxKind::*;
         [
             Whitespace,
@@ -133,6 +135,7 @@ impl SyntaxKind {
             SizePrefix,
             Literal,
             NameRef,
+            Call,
             PcRef,
             StringLit,
             Unary,

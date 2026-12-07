@@ -104,7 +104,7 @@ fn run(path: &Path) -> Result<(), String> {
         let first = sink
             .iter()
             .find(|d| d.severity == Severity::Error)
-            .map(|d| d.message.clone())
+            .map(|d| as65c816::report::render(d, &assembly.files))
             .unwrap_or_default();
         return Err(format!("error: {first}"));
     }

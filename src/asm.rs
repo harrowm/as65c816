@@ -315,6 +315,10 @@ struct Pass<'a> {
     object: bool,
     /// asar's dialect: an immediate is as wide as it was written, not as wide as M/X says.
     asar: bool,
+    /// asar's `base`: how far the addresses the program sees are from where the bytes go. And
+    /// the positions `pushpc` saved.
+    shift: i64,
+    pc_stack: Vec<(i64, i64)>,
     secs: Vec<Section>,
     cur: usize,
     /// Which section each label is in.
@@ -434,6 +438,8 @@ impl<'a> Pass<'a> {
             transfers: Vec::new(),
             object,
             asar,
+            shift: 0,
+            pc_stack: Vec::new(),
             secs: Vec::new(),
             cur: 0,
             sec_of_label: HashMap::new(),
@@ -754,7 +760,7 @@ impl<'a> Pass<'a> {
             self.secs[self.cur].bytes.extend_from_slice(bytes);
         } else if self.last {
             // An address past u32 cannot be placed: `place` refuses it as out of range.
-            let address = u32::try_from(self.pc).unwrap_or(u32::MAX);
+            let address = u32::try_from(self.pc - self.shift).unwrap_or(u32::MAX);
             if let Err(e) = self.image.place(address, bytes) {
                 self.error("E0018", e.to_string(), loc);
             }
@@ -823,10 +829,44 @@ impl<'a> Pass<'a> {
                 "`.org` cannot be used inside a segment: the layout says where it goes",
                 loc,
             ),
+            Item::Base(expr) => {
+                if let Some((value, _)) = self.eval(expr, loc) {
+                    self.shift += value - self.pc;
+                    self.pc = value;
+                }
+            }
+            Item::PushPc => self.pc_stack.push((self.pc, self.shift)),
+            Item::PullPc => match self.pc_stack.pop() {
+                Some((pc, shift)) => (self.pc, self.shift) = (pc, shift),
+                None => self.error("E0003", "`pullpc` without a `pushpc`", loc),
+            },
+            Item::Pad(target, pattern) => {
+                if let Some((value, unresolved)) = self.eval(target, loc)
+                    && !unresolved
+                {
+                    let count = (value - self.pc).max(0) as usize;
+                    let bytes: Vec<u8> = (0..count).map(|i| pattern[i % pattern.len()]).collect();
+                    self.emit(&bytes, loc);
+                }
+            }
+            Item::Assert(cond, message) => {
+                if let Some((value, unresolved)) = self.eval(cond, loc)
+                    && !unresolved
+                    && value == 0
+                {
+                    let message = if message.is_empty() {
+                        "assertion failed"
+                    } else {
+                        message
+                    };
+                    self.error("E0030", message.to_string(), loc);
+                }
+            }
             Item::Org(expr) => {
                 if let Some((value, _)) = self.eval(expr, loc) {
                     if (0..=0xFF_FFFF).contains(&value) {
                         self.pc = value;
+                        self.shift = 0;
                     } else {
                         self.error(
                             "E0012",
@@ -959,6 +999,7 @@ impl<'a> Pass<'a> {
             digits: expr.literal_digits().filter(|_| self.width_hints),
             bank_relative: self.bank_relative && expr.any_name(&|n| self.relocatable.contains(n)),
             fixed_class: self.address_class(expr),
+            prefer_abs: self.asar && expr.literal_digits().is_none(),
         }
     }
 
@@ -969,8 +1010,10 @@ impl<'a> Pass<'a> {
         if self.asar
             && let Operand::Immediate(expr) = &instr.operand
         {
+            // A number is as wide as it was written; anything with a name in it is 16 bits.
             let wide = expr.literal_digits().is_some_and(|d| d > 2)
-                || !(-128..=255).contains(&chosen.operand);
+                || !(-128..=255).contains(&chosen.operand)
+                || expr.any_name(&|_| true);
             match chosen.mode {
                 Mode::ImmediateM => m8 = !wide,
                 Mode::ImmediateX => x8 = !wide,
@@ -1024,6 +1067,18 @@ impl<'a> Pass<'a> {
             self.error(
                 "E0003",
                 "the banks of a block move must be constants in an object file",
+                loc,
+            );
+            return;
+        }
+        if self.asar
+            && chosen.mode == Mode::Immediate8
+            && let Operand::Immediate(expr) = &instr.operand
+            && expr.literal_digits().is_some_and(|d| d > 2)
+        {
+            self.error(
+                "E0012",
+                "this operand is one byte: it cannot be written with more than two digits",
                 loc,
             );
             return;
@@ -1349,6 +1404,8 @@ struct Hints {
     /// In an object, an operand that depends on an address is as wide as that address was
     /// declared (0 direct page, 1 absolute, 2 long), whatever its value turns out to be.
     fixed_class: Option<u8>,
+    /// asar gives a name (not a number written out) the absolute form, whatever its value.
+    prefer_abs: bool,
 }
 
 /// Pick the smallest form in `list` that holds `value` (never below `floor`), promoting
@@ -1383,7 +1440,7 @@ fn sized(
     };
     // `$0012` was written with four digits: the programmer asked for an absolute address.
     let hinted = match hints.digits {
-        Some(0..=2) | None => 0,
+        Some(0..=2) | None => u8::from(hints.prefer_abs),
         Some(3..=4) => 1,
         Some(_) => 2,
     };

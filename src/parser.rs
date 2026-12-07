@@ -247,6 +247,9 @@ impl<'a> Parser<'a> {
             while matches!(self.peek(), Some(Plus | Minus)) {
                 self.bump();
             }
+            if self.at(Colon) {
+                self.bump();
+            }
             self.finish();
             self.skip_ws();
         }
@@ -286,6 +289,9 @@ impl<'a> Parser<'a> {
         let mut i = self.pos;
         while self.tokens.get(i).is_some_and(|t| t.kind == first) {
             i += 1;
+        }
+        if self.tokens.get(i).is_some_and(|t| t.kind == Colon) {
+            i += 1; // `-:` is a label too
         }
         while self.tokens.get(i).is_some_and(|t| t.kind == Whitespace) {
             i += 1;
@@ -585,6 +591,40 @@ impl<'a> Parser<'a> {
             Some(Number | Char) => {
                 self.start_at(checkpoint, Literal);
                 self.bump();
+                self.finish();
+            }
+            Some(Ident)
+                if self.asar
+                    && self
+                        .tokens
+                        .get(self.pos + 1)
+                        .is_some_and(|t| t.kind == LParen) =>
+            {
+                // `name(arg, ...)`
+                self.start_at(checkpoint, Call);
+                self.bump();
+                self.bump(); // (
+                self.skip_ws();
+                if !self.at(RParen) {
+                    loop {
+                        self.expr();
+                        self.skip_ws();
+                        if self.at(Comma) {
+                            self.bump();
+                        } else {
+                            break;
+                        }
+                    }
+                }
+                self.skip_ws();
+                self.expect(RParen, "expected `)`");
+                self.finish();
+            }
+            Some(Colon) if self.asar => {
+                // asar's `:label` is the bank of the label.
+                self.start_at(checkpoint, Unary);
+                self.bump();
+                self.expr_bp(PREFIX_BP);
                 self.finish();
             }
             Some(Ident) => {

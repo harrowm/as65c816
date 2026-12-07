@@ -1,0 +1,702 @@
+//! The front end for asar's dialect: the parts of the language that work on text before it is
+//! parsed. `!defines` are substituted, ` : ` separates statements, and `if`, `while`, `for`,
+//! `macro` and `%macro(...)` are carried out here; what is left is ordinary statements, which are
+//! parsed and lowered as usual.
+
+use super::*;
+
+/// How an `if` stands.
+struct Cond {
+    parent_active: bool,
+    taken: bool,
+    active: bool,
+}
+
+/// A macro, as asar has it: parameters named in `<angle brackets>` in the body.
+#[derive(Clone)]
+pub(super) struct AsarMacro {
+    params: Vec<String>,
+    body: Vec<String>,
+}
+
+/// A statement and the line it was on.
+type Line = (usize, String);
+
+/// What `exec` builds up: plain statements waiting to be parsed.
+struct Ctx {
+    /// The name shown in diagnostics.
+    name: String,
+    /// The file the text came from, to point errors at.
+    id: FileId,
+    /// Plain statements so far, each on a line of its own, at the line numbers they came from.
+    buf: String,
+    start: usize,
+    cur: usize,
+    conds: Vec<Cond>,
+}
+
+impl Ctx {
+    fn active(&self) -> bool {
+        self.conds.last().is_none_or(|c| c.active)
+    }
+}
+
+/// A line without its comment: `;` outside quotes starts one.
+pub(super) fn code_of(line: &str) -> &str {
+    let mut quote = false;
+    let mut chars = line.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
+        match c {
+            '"' => quote = !quote,
+            '\\' if quote => {
+                chars.next();
+            }
+            ';' if !quote => return &line[..i],
+            _ => {}
+        }
+    }
+    line
+}
+
+/// Split a line at ` : ` (a colon with a blank, or the end of the line, on each side).
+fn statements_of(code: &str) -> Vec<String> {
+    let bytes = code.as_bytes();
+    let mut out = Vec::new();
+    let (mut start, mut quote) = (0, false);
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'"' => quote = !quote,
+            b'\\' if quote => i += 1,
+            b':' if !quote => {
+                let before = i == 0 || bytes[i - 1].is_ascii_whitespace();
+                let after = i + 1 >= bytes.len() || bytes[i + 1].is_ascii_whitespace();
+                if before && after {
+                    out.push(code[start..i].trim().to_string());
+                    start = i + 1;
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    out.push(code[start..].trim().to_string());
+    out.retain(|s| !s.is_empty());
+    out
+}
+
+/// `!name`, `!{name}` at the start of `text`: the name and what follows it.
+fn define_name(text: &str) -> Option<(&str, &str)> {
+    let rest = text.strip_prefix('!')?;
+    if let Some(inner) = rest.strip_prefix('{') {
+        let end = inner.find('}')?;
+        return Some((&inner[..end], &inner[end + 1..]));
+    }
+    let end = rest
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .unwrap_or(rest.len());
+    (end > 0).then(|| (&rest[..end], &rest[end..]))
+}
+
+/// The first word of a statement, lower-cased, and the rest.
+fn keyword(stmt: &str) -> (String, &str) {
+    let end = stmt
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .unwrap_or(stmt.len());
+    (stmt[..end].to_ascii_lowercase(), stmt[end..].trim())
+}
+
+impl Lowerer<'_> {
+    /// Replace each `!name` that is defined by its text (again, inside that text); `\!` is a
+    /// plain `!`.
+    fn expand_defines(&self, text: &str, depth: usize) -> String {
+        if depth > 32 || !text.contains('!') {
+            return text.replace("\\!", "!");
+        }
+        let mut out = String::new();
+        let mut rest = text;
+        while let Some(at) = rest.find('!') {
+            if rest[..at].ends_with('\\') {
+                out.push_str(&rest[..at - 1]);
+                out.push('!');
+                rest = &rest[at + 1..];
+                continue;
+            }
+            out.push_str(&rest[..at]);
+            let tail = &rest[at..];
+            match define_name(tail) {
+                Some((name, after)) if self.defines.contains_key(name) => {
+                    let value = self.defines[name].clone();
+                    out.push_str(&self.expand_defines(&value, depth + 1));
+                    rest = after;
+                }
+                _ => {
+                    out.push('!');
+                    rest = &tail[1..];
+                }
+            }
+        }
+        out.push_str(rest);
+        out
+    }
+
+    /// Read the file `id` (already loaded) in asar's dialect.
+    pub(super) fn asar_file(&mut self, id: FileId, current: &str) {
+        let text = self.files[id.0 as usize].text.clone();
+        let mut stmts: Vec<Line> = Vec::new();
+        let mut pending: Option<Line> = None;
+        for (n, raw) in text.lines().enumerate() {
+            let code = code_of(raw);
+            let mut parts = statements_of(code);
+            if let Some((line, mut head)) = pending.take() {
+                // A line that ended in a comma goes on with this one.
+                head.push(' ');
+                head.push_str(parts.first().map_or("", String::as_str));
+                if !parts.is_empty() {
+                    parts.remove(0);
+                }
+                parts.insert(0, head);
+                if let Some(last) = parts.first().cloned()
+                    && last.ends_with(',')
+                    && parts.len() == 1
+                {
+                    pending = Some((line, last));
+                    continue;
+                }
+                stmts.push((line, parts.remove(0)));
+            } else if parts.len() == 1 && parts[0].ends_with(',') {
+                pending = Some((n, parts.remove(0)));
+                continue;
+            }
+            stmts.extend(parts.into_iter().map(|p| (n, p)));
+        }
+        if let Some(last) = pending {
+            stmts.push(last);
+        }
+        let mut ctx = Ctx {
+            name: self.files[id.0 as usize].name.clone(),
+            id,
+            buf: String::new(),
+            start: 0,
+            cur: 0,
+            conds: Vec::new(),
+        };
+        self.exec(&mut ctx, &stmts, current, 0);
+        self.flush(&mut ctx, current);
+        if !ctx.conds.is_empty() {
+            let loc = self.line_loc(ctx.id, stmts.last().map_or(0, |s| s.0));
+            self.error("E0003", "an `if` is never closed with `endif`", Some(loc));
+        }
+    }
+
+    fn line_loc(&self, id: FileId, line: usize) -> Loc {
+        let file = &self.files[id.0 as usize];
+        let start = file.line_start(line);
+        let end = file.line_start(line + 1).max(start);
+        Loc {
+            file: id,
+            range: TextRange::new(
+                u32::try_from(start).unwrap_or(0).into(),
+                u32::try_from(end).unwrap_or(0).into(),
+            ),
+        }
+    }
+
+    /// Parse and lower the plain statements gathered so far.
+    fn flush(&mut self, ctx: &mut Ctx, current: &str) {
+        if ctx.buf.is_empty() {
+            return;
+        }
+        let text = format!("{}{}", "\n".repeat(ctx.start), ctx.buf);
+        ctx.buf.clear();
+        let id = FileId(u32::try_from(self.files.len()).unwrap_or(u32::MAX));
+        self.files
+            .push(SourceFile::new(ctx.name.clone(), text.clone()));
+        let parsed = self.cache.parse(&text);
+        self.run(id, parsed.syntax(), parsed.errors, current);
+    }
+
+    fn emit_plain(&mut self, ctx: &mut Ctx, line: usize, text: &str) {
+        if ctx.buf.is_empty() {
+            ctx.start = line;
+            ctx.cur = line;
+        }
+        while ctx.cur < line {
+            ctx.buf.push('\n');
+            ctx.cur += 1;
+        }
+        ctx.buf.push_str(text);
+        ctx.buf.push('\n');
+        ctx.cur += 1;
+    }
+
+    /// The value of an expression written in text, which must be known now.
+    pub(super) fn asar_eval(&mut self, ctx_id: FileId, line: usize, text: &str) -> Option<i64> {
+        let loc = self.line_loc(ctx_id, line);
+        let parsed = self.cache.parse(&format!("db {text}"));
+        let syntax = parsed.syntax();
+        let node = syntax
+            .descendants()
+            .find(|n| n.kind() == SyntaxKind::Directive)?
+            .children()
+            .next();
+        let node = node?;
+        let expr = self.expr(&node, loc)?;
+        self.known_value(&expr, loc)
+    }
+
+    /// Carry out statements, in order.
+    fn exec(&mut self, ctx: &mut Ctx, stmts: &[Line], current: &str, depth: usize) {
+        let mut i = 0;
+        while i < stmts.len() {
+            let (line, raw) = (&stmts[i].0, stmts[i].1.as_str());
+            let line = *line;
+            i += 1;
+            let (word, rest) = keyword(raw);
+            let loc_id = ctx.id;
+            let active = ctx.active();
+            match word.as_str() {
+                "if" | "elseif" | "else" | "endif" => {
+                    self.asar_conditional(ctx, &word, rest, line, current);
+                    continue;
+                }
+                "while" | "for" | "macro" | "function" if false => {}
+                _ => {}
+            }
+            if matches!(word.as_str(), "while" | "for" | "macro") {
+                let (open, close) = match word.as_str() {
+                    "while" => ("while", "endwhile"),
+                    "for" => ("for", "endfor"),
+                    _ => ("macro", "endmacro"),
+                };
+                let mut level = 1;
+                let mut j = i;
+                while j < stmts.len() {
+                    let w = keyword(&stmts[j].1).0;
+                    if w == open {
+                        level += 1;
+                    } else if w == close {
+                        level -= 1;
+                        if level == 0 {
+                            break;
+                        }
+                    }
+                    j += 1;
+                }
+                if j >= stmts.len() {
+                    if active {
+                        let loc = self.line_loc(loc_id, line);
+                        self.error(
+                            "E0003",
+                            format!("`{open}` is never closed with `{close}`"),
+                            Some(loc),
+                        );
+                    }
+                    return;
+                }
+                let body = &stmts[i..j];
+                i = j + 1;
+                if !active {
+                    continue;
+                }
+                match word.as_str() {
+                    "macro" => self.asar_define_macro(ctx, rest, body, line),
+                    "while" => self.asar_while(ctx, rest, body, line, current, depth),
+                    _ => self.asar_for(ctx, rest, body, line, current, depth),
+                }
+                continue;
+            }
+            if !active {
+                continue;
+            }
+            self.asar_statement(ctx, raw, line, current, depth);
+        }
+    }
+
+    fn asar_conditional(
+        &mut self,
+        ctx: &mut Ctx,
+        word: &str,
+        rest: &str,
+        line: usize,
+        current: &str,
+    ) {
+        let loc = self.line_loc(ctx.id, line);
+        match word {
+            "if" => {
+                let parent_active = ctx.active();
+                let truth = parent_active && {
+                    self.flush(ctx, current);
+                    let text = self.expand_defines(rest, 0);
+                    self.asar_eval(ctx.id, line, &text).is_some_and(|v| v != 0)
+                };
+                ctx.conds.push(Cond {
+                    parent_active,
+                    taken: truth,
+                    active: parent_active && truth,
+                });
+            }
+            "elseif" | "else" => {
+                let Some(frame) = ctx.conds.last() else {
+                    self.error(
+                        "E0003",
+                        format!("`{word}` without a matching `if`"),
+                        Some(loc),
+                    );
+                    return;
+                };
+                let (parent_active, taken) = (frame.parent_active, frame.taken);
+                let truth = parent_active && !taken && {
+                    if word == "else" {
+                        true
+                    } else {
+                        self.flush(ctx, current);
+                        let text = self.expand_defines(rest, 0);
+                        self.asar_eval(ctx.id, line, &text).is_some_and(|v| v != 0)
+                    }
+                };
+                let frame = ctx.conds.last_mut().expect("checked");
+                frame.active = truth;
+                frame.taken |= truth;
+            }
+            _ => {
+                if ctx.conds.pop().is_none() {
+                    self.error("E0003", "`endif` without a matching `if`", Some(loc));
+                }
+            }
+        }
+    }
+
+    fn asar_while(
+        &mut self,
+        ctx: &mut Ctx,
+        cond: &str,
+        body: &[Line],
+        line: usize,
+        current: &str,
+        depth: usize,
+    ) {
+        for _ in 0..65536 {
+            self.flush(ctx, current);
+            let text = self.expand_defines(cond, 0);
+            if self.asar_eval(ctx.id, line, &text).is_none_or(|v| v == 0) {
+                return;
+            }
+            self.exec(ctx, body, current, depth + 1);
+        }
+        let loc = self.line_loc(ctx.id, line);
+        self.error(
+            "E0005",
+            "this `while` ran 65536 times: is it endless?",
+            Some(loc),
+        );
+    }
+
+    /// `for i = 0..5`
+    fn asar_for(
+        &mut self,
+        ctx: &mut Ctx,
+        head: &str,
+        body: &[Line],
+        line: usize,
+        current: &str,
+        depth: usize,
+    ) {
+        let loc = self.line_loc(ctx.id, line);
+        let text = self.expand_defines(head, 0);
+        let parsed = text.split_once('=').and_then(|(name, range)| {
+            let (from, to) = range.split_once("..")?;
+            Some((
+                name.trim().trim_start_matches('!').to_string(),
+                from.to_string(),
+                to.to_string(),
+            ))
+        });
+        let Some((name, from, to)) = parsed else {
+            self.error("E0003", "a `for` looks like `for i = 0..10`", Some(loc));
+            return;
+        };
+        self.flush(ctx, current);
+        let (Some(from), Some(to)) = (
+            self.asar_eval(ctx.id, line, &from),
+            self.asar_eval(ctx.id, line, &to),
+        ) else {
+            return;
+        };
+        for n in from..to {
+            self.defines.insert(name.clone(), n.to_string());
+            self.exec(ctx, body, current, depth + 1);
+        }
+        self.defines.insert(name, to.max(from).to_string());
+    }
+
+    /// `macro name(a, b)`
+    fn asar_define_macro(&mut self, ctx: &mut Ctx, head: &str, body: &[Line], line: usize) {
+        let loc = self.line_loc(ctx.id, line);
+        let (name, params) = match head.split_once('(') {
+            Some((name, rest)) => (name.trim(), rest.trim_end().trim_end_matches(')')),
+            None => (head.trim(), ""),
+        };
+        if name.is_empty() {
+            self.error("E0003", "a `macro` needs a name", Some(loc));
+            return;
+        }
+        let params = Self::split_args(params)
+            .into_iter()
+            .filter(|p| !p.is_empty())
+            .collect();
+        self.asar_macros.insert(
+            name.to_ascii_lowercase(),
+            AsarMacro {
+                params,
+                body: body.iter().map(|(_, s)| s.clone()).collect(),
+            },
+        );
+    }
+
+    /// One statement that is not a block.
+    fn asar_statement(
+        &mut self,
+        ctx: &mut Ctx,
+        raw: &str,
+        line: usize,
+        current: &str,
+        depth: usize,
+    ) {
+        let loc = self.line_loc(ctx.id, line);
+        if depth > 64 {
+            self.error(
+                "E0005",
+                "statements are nested more than 64 deep",
+                Some(loc),
+            );
+            return;
+        }
+        // `!name = text`
+        if let Some((name, after)) = define_name(raw) {
+            let after = after.trim_start();
+            for op in ["#=", "?=", "+=", ":=", "="] {
+                if let Some(value) = after.strip_prefix(op) {
+                    self.asar_define(ctx, name, op, value.trim(), line, current);
+                    return;
+                }
+            }
+        }
+        let text = self.expand_defines(raw, 0);
+        if text != raw {
+            // A define may have made several statements, or a define of its own.
+            for part in statements_of(&text) {
+                let (word, _) = keyword(&part);
+                if matches!(word.as_str(), "if" | "else" | "elseif" | "endif") {
+                    let rest = part[word.len()..].trim().to_string();
+                    self.asar_conditional(ctx, &word, &rest, line, current);
+                } else if ctx.active() {
+                    self.asar_statement(ctx, &part, line, current, depth + 1);
+                }
+            }
+            return;
+        }
+        if let Some(call) = raw.strip_prefix('%') {
+            self.asar_call(ctx, call, line, current, depth);
+            return;
+        }
+        let (word, rest) = keyword(raw);
+        match word.as_str() {
+            "function" => return self.asar_function(rest, loc),
+            // Settings and checks that change nothing in the bytes.
+            "warnings" | "check" | "asar" | "optimize" | "warn" | "print" | "arch"
+            | "includeonce" | "pushtable" | "pulltable" | "cleartable" => {
+                if word == "includeonce" {
+                    self.once.insert(ctx.name.clone());
+                }
+                return;
+            }
+            "incbin" if rest.contains("..") => {
+                // `incbin "file":from..to`
+                let range = rest.rsplit_once(':').and_then(|(file, range)| {
+                    let (from, to) = range.split_once("..")?;
+                    Some((
+                        file.trim().to_string(),
+                        from.trim().to_string(),
+                        to.trim().to_string(),
+                    ))
+                });
+                if let Some((file, from, to)) = range {
+                    let text = format!("incbin {file}, {from}, ({to})-({from})");
+                    self.emit_plain(ctx, line, &text);
+                    return;
+                }
+            }
+            _ => {}
+        }
+        self.emit_plain(ctx, line, raw);
+    }
+
+    fn asar_define(
+        &mut self,
+        ctx: &mut Ctx,
+        name: &str,
+        op: &str,
+        value: &str,
+        line: usize,
+        current: &str,
+    ) {
+        if matches!(name, "assembler" | "assembler_ver") {
+            let loc = self.line_loc(ctx.id, line);
+            self.error(
+                "E0010",
+                format!("`!{name}` is built in and cannot be redefined"),
+                Some(loc),
+            );
+            return;
+        }
+        let verbatim = |v: &str| {
+            let v = v.trim();
+            if v.len() >= 2 && v.starts_with('"') && v.ends_with('"') {
+                v[1..v.len() - 1].replace("\"\"", "\"")
+            } else {
+                v.to_string()
+            }
+        };
+        match op {
+            "=" | ":=" => {
+                let text = if op == ":=" {
+                    self.expand_defines(value, 0)
+                } else {
+                    verbatim(value)
+                };
+                self.defines.insert(name.to_string(), text);
+            }
+            "?=" => {
+                self.defines
+                    .entry(name.to_string())
+                    .or_insert_with(|| verbatim(value));
+            }
+            "+=" => {
+                let more = self.expand_defines(&verbatim(value), 0);
+                self.defines
+                    .entry(name.to_string())
+                    .or_default()
+                    .push_str(&more);
+            }
+            _ => {
+                // `#=`: the value of an expression, now.
+                self.flush(ctx, current);
+                let text = self.expand_defines(value, 0);
+                if let Some(n) = self.asar_eval(ctx.id, line, &text) {
+                    self.defines.insert(name.to_string(), n.to_string());
+                }
+            }
+        }
+    }
+
+    /// `function name(a, b) = expression`
+    fn asar_function(&mut self, rest: &str, loc: Loc) {
+        let Some((head, body)) = rest.split_once('=') else {
+            self.error(
+                "E0003",
+                "a `function` looks like `function f(a, b) = a + b`",
+                Some(loc),
+            );
+            return;
+        };
+        let Some((name, params)) = head.split_once('(') else {
+            self.error(
+                "E0003",
+                "a `function` needs parentheses after its name",
+                Some(loc),
+            );
+            return;
+        };
+        let params: Vec<String> = Self::split_args(params.trim_end().trim_end_matches(')'))
+            .into_iter()
+            .filter(|p| !p.is_empty())
+            .collect();
+        self.functions.insert(
+            name.trim().to_ascii_lowercase(),
+            (params, body.trim().to_string()),
+        );
+    }
+
+    /// `%name(args)`
+    fn asar_call(&mut self, ctx: &mut Ctx, call: &str, line: usize, current: &str, depth: usize) {
+        let loc = self.line_loc(ctx.id, line);
+        let (name, args) = match call.split_once('(') {
+            Some((name, rest)) => (name.trim(), rest.trim_end().trim_end_matches(')')),
+            None => (call.trim(), ""),
+        };
+        let Some(def) = self.asar_macros.get(&name.to_ascii_lowercase()).cloned() else {
+            self.error("E0002", format!("unknown macro `{name}`"), Some(loc));
+            return;
+        };
+        let mut args: Vec<String> = Self::split_args(args)
+            .into_iter()
+            .map(|a| {
+                if a.len() >= 2 && a.starts_with('"') && a.ends_with('"') {
+                    a[1..a.len() - 1].replace("\"\"", "\"")
+                } else {
+                    a
+                }
+            })
+            .collect();
+        if args.len() == 1 && args[0].is_empty() {
+            args.clear();
+        }
+        if args.len() != def.params.len() {
+            self.error(
+                "E0003",
+                format!(
+                    "macro `{name}` takes {} argument(s), not {}",
+                    def.params.len(),
+                    args.len()
+                ),
+                Some(loc),
+            );
+            return;
+        }
+        let body: Vec<Line> = def
+            .body
+            .iter()
+            .flat_map(|stmt| {
+                let mut text = stmt.clone();
+                for (p, a) in def.params.iter().zip(&args) {
+                    text = text.replace(&format!("<{p}>"), a);
+                }
+                statements_of(&text)
+            })
+            .map(|s| (line, s))
+            .collect();
+        self.exec(ctx, &body, current, depth + 1);
+    }
+
+    /// A user function's value: its text with the arguments in place of the parameters.
+    pub(super) fn asar_function_text(&self, name: &str, args: &[String]) -> Option<String> {
+        let (params, body) = self.functions.get(name)?;
+        if params.len() != args.len() {
+            return None;
+        }
+        let mut out = String::new();
+        let mut word = String::new();
+        let flush = |word: &mut String, out: &mut String| {
+            match params.iter().position(|p| p == word) {
+                Some(i) => {
+                    out.push('(');
+                    out.push_str(&args[i]);
+                    out.push(')');
+                }
+                None => out.push_str(word),
+            }
+            word.clear();
+        };
+        for c in body.chars() {
+            if c.is_ascii_alphanumeric() || c == '_' {
+                word.push(c);
+            } else {
+                flush(&mut word, &mut out);
+                out.push(c);
+            }
+        }
+        flush(&mut word, &mut out);
+        Some(out)
+    }
+}
