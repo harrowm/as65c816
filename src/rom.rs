@@ -57,7 +57,16 @@ pub enum Mapper {
 /// beyond any file).
 pub fn sa1_banks(blocks: [u8; 4]) -> [usize; 8] {
     let at = |i: usize| usize::from(blocks[i]) << 20;
-    [at(0), at(1), usize::MAX, usize::MAX, at(2), at(3), usize::MAX, usize::MAX]
+    [
+        at(0),
+        at(1),
+        usize::MAX,
+        usize::MAX,
+        at(2),
+        at(3),
+        usize::MAX,
+        usize::MAX,
+    ]
 }
 
 impl Mapper {

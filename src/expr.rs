@@ -266,7 +266,145 @@ pub fn parse_number(text: &str) -> Option<(i64, Option<u8>)> {
     if let Some(digits) = binary {
         return Some((i64::from_str_radix(digits, 2).ok()?, None));
     }
+    if clean.contains('.') {
+        // A fractional number (asar does its math in floating point): as an integer, one that is
+        // not whole is at least 1 away from zero, so that it still counts as "not zero".
+        let f: f64 = clean.parse().ok()?;
+        return Some((
+            f.trunc() as i64
+                + if f.fract() == 0.0 {
+                    0
+                } else {
+                    f.signum() as i64
+                },
+            None,
+        ));
+    }
     Some((clean.parse().ok()?, None))
+}
+
+/// A number from a sum of decimals (`0.01+0.01`), as asar's floating point math has it; `None` if
+/// it is not that simple.
+pub fn eval_float(text: &str) -> Option<f64> {
+    struct P<'a> {
+        s: &'a [u8],
+        i: usize,
+    }
+    impl P<'_> {
+        fn ws(&mut self) {
+            while self.s.get(self.i).is_some_and(u8::is_ascii_whitespace) {
+                self.i += 1;
+            }
+        }
+        fn sum(&mut self) -> Option<f64> {
+            let mut v = self.product()?;
+            loop {
+                self.ws();
+                match self.s.get(self.i) {
+                    Some(b'+') => {
+                        self.i += 1;
+                        v += self.product()?;
+                    }
+                    Some(b'-') => {
+                        self.i += 1;
+                        v -= self.product()?;
+                    }
+                    _ => return Some(v),
+                }
+            }
+        }
+        fn product(&mut self) -> Option<f64> {
+            let mut v = self.unary()?;
+            loop {
+                self.ws();
+                match self.s.get(self.i) {
+                    Some(b'*') if self.s.get(self.i + 1) != Some(&b'*') => {
+                        self.i += 1;
+                        v *= self.unary()?;
+                    }
+                    Some(b'/') => {
+                        self.i += 1;
+                        v /= self.unary()?;
+                    }
+                    _ => return Some(v),
+                }
+            }
+        }
+        fn unary(&mut self) -> Option<f64> {
+            self.ws();
+            match self.s.get(self.i)? {
+                b'-' => {
+                    self.i += 1;
+                    Some(-self.unary()?)
+                }
+                b'(' => {
+                    self.i += 1;
+                    let v = self.sum()?;
+                    self.ws();
+                    (self.s.get(self.i) == Some(&b')')).then(|| {
+                        self.i += 1;
+                        v
+                    })
+                }
+                _ => {
+                    let start = self.i;
+                    // A function of decimals: `round(x, places)`, `floor(x)`, `ceil(x)`.
+                    let name_end = self.s[start..]
+                        .iter()
+                        .position(|c| !c.is_ascii_alphabetic())
+                        .unwrap_or(0);
+                    if name_end > 0 && self.s.get(start + name_end) == Some(&b'(') {
+                        let name = std::str::from_utf8(&self.s[start..start + name_end]).ok()?;
+                        self.i = start + name_end + 1;
+                        let mut args = vec![self.sum()?];
+                        loop {
+                            self.ws();
+                            match self.s.get(self.i) {
+                                Some(b',') => {
+                                    self.i += 1;
+                                    args.push(self.sum()?);
+                                }
+                                Some(b')') => {
+                                    self.i += 1;
+                                    break;
+                                }
+                                _ => return None,
+                            }
+                        }
+                        return match (name, args.as_slice()) {
+                            ("round", [x]) => Some(x.round()),
+                            ("round", [x, n]) => {
+                                let scale = 10f64.powi(*n as i32);
+                                Some((x * scale).round() / scale)
+                            }
+                            ("floor", [x]) => Some(x.floor()),
+                            ("ceil", [x]) => Some(x.ceil()),
+                            _ => None,
+                        };
+                    }
+                    while self
+                        .s
+                        .get(self.i)
+                        .is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'.' || *c == b'$')
+                    {
+                        self.i += 1;
+                    }
+                    let word = std::str::from_utf8(&self.s[start..self.i]).ok()?;
+                    match word.strip_prefix('$') {
+                        Some(hex) => i64::from_str_radix(hex, 16).ok().map(|v| v as f64),
+                        None => word.parse().ok(),
+                    }
+                }
+            }
+        }
+    }
+    let mut p = P {
+        s: text.as_bytes(),
+        i: 0,
+    };
+    let v = p.sum()?;
+    p.ws();
+    (p.i == text.len()).then_some(v)
 }
 
 /// Resolve the escapes of a string or character body (`\n \t \r \0 \\ \' \"`).

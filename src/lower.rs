@@ -2110,28 +2110,41 @@ impl Lowerer<'_> {
                     numbers.push(self.known_value(&e, loc)?);
                 }
                 let current = self.files[loc.file.0 as usize].name.clone();
-                let bytes = self.loader.load(&file, Some(&current)).ok().map(|l| l.bytes);
+                let bytes = self
+                    .loader
+                    .load(&file, Some(&current))
+                    .ok()
+                    .map(|l| l.bytes);
                 let read = |width: usize, at: i64| -> Option<i64> {
                     let at = usize::try_from(at).ok()?;
                     let b = bytes.as_ref()?.get(at..at.checked_add(width)?)?;
                     Some(b.iter().rev().fold(0i64, |sum, b| sum << 8 | i64::from(*b)))
                 };
-                let width = name.as_bytes().last().filter(|b| b.is_ascii_digit()).map(|b| usize::from(b - b'0'));
+                let width = name
+                    .as_bytes()
+                    .last()
+                    .filter(|b| b.is_ascii_digit())
+                    .map(|b| usize::from(b - b'0'));
                 let value = match (name.as_str(), numbers.as_slice()) {
                     ("filesize", []) => bytes.as_ref().map_or(0, |b| b.len() as i64),
                     ("getfilestatus", []) => i64::from(bytes.is_none()),
-                    ("canreadfile", [at, len]) => i64::from(
-                        bytes.as_ref().is_some_and(|b| {
-                            usize::try_from(*at).ok().zip(usize::try_from(*len).ok()).is_some_and(|(a, l)| a.saturating_add(l) <= b.len())
-                        }),
-                    ),
+                    ("canreadfile", [at, len]) => i64::from(bytes.as_ref().is_some_and(|b| {
+                        usize::try_from(*at)
+                            .ok()
+                            .zip(usize::try_from(*len).ok())
+                            .is_some_and(|(a, l)| a.saturating_add(l) <= b.len())
+                    })),
                     (n, [at]) if n.starts_with("canreadfile") => {
                         i64::from(read(width?, *at).is_some())
                     }
                     (n, [at]) if n.starts_with("readfile") => match read(width?, *at) {
                         Some(v) => v,
                         None => {
-                            self.error("E0004", format!("cannot read from `{file}` at {at}"), Some(loc));
+                            self.error(
+                                "E0004",
+                                format!("cannot read from `{file}` at {at}"),
+                                Some(loc),
+                            );
                             return None;
                         }
                     },
@@ -2196,6 +2209,28 @@ impl Lowerer<'_> {
 
     fn expr(&mut self, node: &SyntaxNode, loc: Loc) -> Option<Expr> {
         use SyntaxKind::*;
+        // asar does its math in floating point: a sum of decimals is worked out as one.
+        if self.cache.asar && matches!(node.kind(), Binary | Call | Paren | Unary) {
+            let text = node.text().to_string();
+            let fractional = text
+                .as_bytes()
+                .windows(3)
+                .any(|w| w[0].is_ascii_digit() && w[1] == b'.' && w[2].is_ascii_digit());
+            if fractional && let Some(f) = crate::expr::eval_float(&text) {
+                // A whole number (give or take rounding) is that; anything else is at least one
+                // away from zero, so that it still counts as "not zero".
+                let near = f.round();
+                let value = if (f - near).abs() < 1e-9 {
+                    near as i64
+                } else {
+                    f.trunc() as i64 + f.signum() as i64
+                };
+                return Some(Expr::Num {
+                    value,
+                    digits: None,
+                });
+            }
+        }
         match node.kind() {
             Literal => {
                 let token = first_significant(node)?;

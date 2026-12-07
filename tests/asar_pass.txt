@@ -12,6 +12,7 @@ badrep.asm
 badsublabel.asm
 bank_shorthand.asm
 bankcross.asm
+bigincbin.asm
 builtindefinesfail.asm
 builtindefinespass.asm
 commabrokenquotes.asm
@@ -39,11 +40,14 @@ half_bank_check.asm
 incbin.asm
 incbin_error.asm
 include-dir.asm
+includehierarchy.asm
 includeonce.asm
 incsrcloop.asm
+incsrcxkas-1.asm
 labela.asm
 labels_static_fail.asm
 labels_static_pass.asm
+macrolabels.asm
 macronoarg.asm
 mappers.asm
 misc.asm
@@ -61,6 +65,7 @@ read.asm
 readoob.asm
 realbase.asm
 sa1altmapper.asm
+sa1bankswitch.asm
 sa1freespace.asm
 setlabel.asm
 sfxfreespace.asm
@@ -68,6 +73,9 @@ std.asm
 structs.asm
 tablefiles.asm
 trailingcomma.asm
+v140features.asm
+v150features.asm
+v160features.asm
 variadic_errors.asm
 variadic_syntax.asm
 warn-immediate.asm
@@ -75,3 +83,4 @@ warnings-1.asm
 warnings-2.asm
 warnings-3.asm
 warnings-4.asm
+xkasemu.asm

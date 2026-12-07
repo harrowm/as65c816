@@ -63,10 +63,16 @@ impl MacroLabels {
                 if next == '-' || next == '+' {
                     let run = chars[i + 1..].iter().take_while(|x| **x == next).count();
                     let defining = defines(i + 1 + run);
-                    let counter = if next == '-' { &mut self.minus } else { &mut self.plus };
+                    let counter = if next == '-' {
+                        &mut self.minus
+                    } else {
+                        &mut self.plus
+                    };
                     // A label is made by `?-:`; `?-` looks at the last of them, and `?+` the next.
                     let n = if defining || next == '+' {
-                        if defining { *counter += 1; }
+                        if defining {
+                            *counter += 1;
+                        }
                         *counter + usize::from(!defining)
                     } else {
                         (*counter + 1).saturating_sub(run)
@@ -513,12 +519,26 @@ impl Lowerer<'_> {
         let text = self.files[id.0 as usize].text.clone();
         let mut stmts: Vec<Line> = Vec::new();
         let mut pending: Option<Line> = None;
+        let mut joined: Option<(usize, String)> = None;
         for (n, raw) in text.lines().enumerate() {
             let code = match raw.trim_start().strip_prefix(";@") {
                 // `;@xkas` is a statement written as a comment.
                 Some(command) if command.trim().eq_ignore_ascii_case("xkas") => command.trim(),
                 _ => code_of(raw),
             };
+            // A line that ends in a backslash goes on with the next (the backslash is not kept).
+            let owned;
+            let mut code = code;
+            let start = joined.as_ref().map_or(n, |(s, _)| *s);
+            if let Some((_, head)) = joined.take() {
+                owned = format!("{head}{code}");
+                code = &owned;
+            }
+            if let Some(stem) = code.trim_end().strip_suffix('\\') {
+                joined = Some((start, stem.to_string()));
+                continue;
+            }
+            let n = start;
             let mut parts = statements_of(code);
             if let Some((line, mut head)) = pending.take() {
                 // A line that ended in a comma goes on with this one.
@@ -646,7 +666,7 @@ impl Lowerer<'_> {
                 }
                 continue;
             }
-            if active && word == "rep" {
+            if active && word == "rep" && !rest.starts_with('#') {
                 self.flush(ctx, current);
                 if let Some(n) = self.asar_eval(ctx.id, line, rest) {
                     // (In xkas mode, `rep 0` is once and `rep -1` is never.)
@@ -678,9 +698,11 @@ impl Lowerer<'_> {
                 let mut j = i;
                 while j < stmts.len() {
                     let w = keyword(&stmts[j].1).0;
-                    if w == open {
+                    // (asar lets an `endif` end a `while`, so an `if` inside counts as a level.)
+                    let legacy = open == "while";
+                    if w == open || (legacy && w == "if") {
                         level += 1;
-                    } else if w == close {
+                    } else if w == close || (legacy && w == "endif") {
                         level -= 1;
                         if level == 0 {
                             break;
@@ -1184,7 +1206,13 @@ impl Lowerer<'_> {
                 // `#=`: the value of an expression, now.
                 self.flush(ctx, current);
                 let text = self.expand_defines(value, 0);
-                if let Some(n) = self.asar_eval(ctx.id, line, &text) {
+                let fractional = text
+                    .as_bytes()
+                    .windows(3)
+                    .any(|w| w[0].is_ascii_digit() && w[1] == b'.' && w[2].is_ascii_digit());
+                if fractional && let Some(f) = crate::expr::eval_float(&text) {
+                    self.defines.insert(name.to_string(), f.to_string());
+                } else if let Some(n) = self.asar_eval(ctx.id, line, &text) {
                     self.defines.insert(name.to_string(), n.to_string());
                 }
             }

@@ -174,14 +174,23 @@ address, bytes and source.
 `--cpu 6502|65c02|65c816` refuses instructions the CPU does not have. `-D NAME[=value]` defines a
 constant, `-I dir` adds an include directory, `--error-format short` prints one line per error.
 
-## asar dialect (partial)
+## asar dialect
 
-`--asar` reads some of asar's syntax: instructions in column 0 (a label needs its colon), directives
-without a dot (`org`, `db`, `incsrc`, ...), anonymous `+`/`-` labels, bare `brk`/`cop`/`wdm`, and
-immediates sized by their digits (`#$0000` is 16 bits) as asar does. asar's own test suite is run
-against it (`tests/asar_corpus.rs`): every 65816 instruction form in `arch-65816.asm` matches. Most of
-the rest of that suite is about asar features that are not here yet (freespace, structs, namespaces,
-`%macro(...)` calls, `base`, `!defines`), and `tests/asar_pass.txt` records what passes today.
+`--asar` reads asar's language and patches a ROM the way asar does (`Options::rom` is the ROM to
+patch; `Assembly::rom` is the result, and `build` writes it). Supported: directives without a dot,
+`!defines` (text, `#=` math, `?=`, `+=`), `if`/`elseif`/`else`, `while`, `for`, `macro` (including
+`...` arguments, `?labels` and `<...[n]>`), `function`s, `namespace`, `.sub` labels, `global`, `+`/`-`
+labels, `struct`/`extends`/`sizeof`, character tables (`'a' = $01`), the memory maps (`lorom`,
+`hirom`, `exlorom`, `exhirom`, `sfxrom`, `sa1rom`, `norom`) with `base`, `pushpc`, `pad`/`fill`, bank
+crossing checks, the optimizer settings (`optimize dp`/`address`, `dpbase`, `bank`), `read1()` and
+the other ROM functions, and free space (`freecode`, `freedata`, `autoclean`, `prot`, RATS tags,
+`incbin file -> label`). Not supported: the SPC700 and Super FX architectures, `spcblock`, `table`
+files, and the text of `print`/`warn` output.
+
+asar's own test suite is the check (`tests/asar_corpus.rs`, run with `ASAR_TESTS_DIR` pointing at a
+checkout of asar): every test that is not for another CPU passes (86 of 94; the other eight are
+SPC700 and Super FX). Twenty-two of the 86 are tests that expect an error and get one, and the run
+says so. It compares the whole ROM, bytes and errors, but not warnings or printed text.
 
 ## Differences from other assemblers
 
