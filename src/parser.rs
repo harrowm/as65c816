@@ -206,17 +206,31 @@ impl<'a> Parser<'a> {
 
     fn directive(&mut self) {
         self.start(Directive);
+        let is_macro = self.tokens[self.pos].text.eq_ignore_ascii_case(".macro");
         self.bump(); // .name
         self.skip_ws();
         if !matches!(self.peek(), None | Some(Newline) | Some(Comment)) {
+            let mut first = true;
             loop {
-                self.expr();
+                self.skip_ws();
+                if self.at(Hash) {
+                    // `#expr`: only macro invocations take these.
+                    self.start(OperandImmediate);
+                    self.bump();
+                    self.expr();
+                    self.finish();
+                } else {
+                    self.expr();
+                }
                 self.skip_ws();
                 if self.at(Comma) {
                     self.bump();
+                } else if is_macro && first && self.at(Ident) {
+                    // `.macro name a, b`: the name is followed by the parameters, with no comma.
                 } else {
                     break;
                 }
+                first = false;
             }
         }
         self.finish();
@@ -575,6 +589,14 @@ mod tests {
         assert!(errors(".db 1, $2, \"hi\", 'c'\n.dw label, label+1\n").is_empty());
         let tree = parse(".db \"hi\"").syntax();
         assert!(tree.descendants().any(|n| n.kind() == StringLit));
+    }
+
+    #[test]
+    fn directive_arguments_may_be_immediates_for_macros() {
+        let tree = parse(".mymac #1, label, \"s\"").syntax();
+        let directive = tree.descendants().find(|n| n.kind() == Directive).unwrap();
+        let kinds: Vec<_> = directive.children().map(|c| c.kind()).collect();
+        assert_eq!(kinds, [OperandImmediate, NameRef, StringLit]);
     }
 
     #[test]

@@ -26,17 +26,20 @@ use crate::source::SourceLoader;
 const MAX_PASSES: usize = 32;
 
 /// What to assemble for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Options {
     /// Refuse instructions this CPU does not have.
     pub cpu: CpuLevel,
+    /// Constants defined before the first line is read (`-D NAME=VALUE`).
+    pub defines: Vec<(String, i64)>,
 }
 
 impl Default for Options {
     fn default() -> Self {
         Options {
             cpu: CpuLevel::W65C816,
+            defines: Vec::new(),
         }
     }
 }
@@ -65,7 +68,7 @@ pub fn assemble(
     sink: &mut dyn DiagnosticSink,
     options: &Options,
 ) -> Assembly {
-    let lowered = lower(entry, loader, sink);
+    let lowered = lower(entry, loader, sink, &options.defines);
     let mut result = Assembly {
         image: Image::new(),
         symbols: BTreeMap::new(),
