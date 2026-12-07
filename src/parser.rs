@@ -45,7 +45,85 @@ impl Parse {
 }
 
 pub fn parse(source: &str) -> Parse {
+    parse_with(source, false)
+}
+
+/// The directives asar writes without a dot.
+const ASAR_DIRECTIVES: &[&str] = &[
+    "org",
+    "base",
+    "db",
+    "dw",
+    "dl",
+    "dd",
+    "incsrc",
+    "incbin",
+    "fill",
+    "pad",
+    "skip",
+    "lorom",
+    "hirom",
+    "exlorom",
+    "exhirom",
+    "sa1rom",
+    "sfxrom",
+    "norom",
+    "fastrom",
+    "assert",
+    "print",
+    "warn",
+    "error",
+    "arch",
+    "check",
+    "if",
+    "else",
+    "elseif",
+    "endif",
+    "while",
+    "endwhile",
+    "macro",
+    "endmacro",
+    "namespace",
+    "struct",
+    "endstruct",
+    "freespace",
+    "freecode",
+    "freedata",
+    "prot",
+    "autoclean",
+    "table",
+    "cleartable",
+    "function",
+    "pushpc",
+    "pullpc",
+    "pushbase",
+    "pullbase",
+    "undef",
+    "math",
+    "warnings",
+    "bank",
+    "incsrc",
+    "padbyte",
+    "padword",
+    "padlong",
+    "paddword",
+    "fillbyte",
+    "fillword",
+    "filllong",
+    "filldword",
+    "optimize",
+    "asar",
+    "spc700",
+    "superfx",
+    "65816",
+    "mapper",
+];
+
+/// `asar` is the dialect of the asar assembler: a label needs its colon, so an instruction may
+/// start in column 0, and directives have no leading dot.
+pub fn parse_with(source: &str, asar: bool) -> Parse {
     let mut parser = Parser {
+        asar,
         tokens: lex(source),
         pos: 0,
         offset: TextSize::new(0),
@@ -60,6 +138,7 @@ pub fn parse(source: &str) -> Parse {
 }
 
 struct Parser<'a> {
+    asar: bool,
     tokens: Vec<Token<'a>>,
     pos: usize,
     offset: TextSize,
@@ -162,17 +241,27 @@ impl<'a> Parser<'a> {
         self.start(Line);
         let column_zero = self.at(Ident);
         self.skip_ws();
+        if self.asar && self.anonymous_run() {
+            // `+` or `--` alone on a line: an anonymous label.
+            self.start(Label);
+            while matches!(self.peek(), Some(Plus | Minus)) {
+                self.bump();
+            }
+            self.finish();
+            self.skip_ws();
+        }
         if self.at(Ident) {
             match self.peek_second_non_ws() {
                 Some(Colon) => self.label(),
                 Some(Eq | ColonEq) if column_zero => self.assign(),
                 Some(DotIdent) if column_zero && self.second_is_assignment_word() => self.assign(),
-                _ if column_zero => self.label(),
+                _ if column_zero && !self.asar => self.label(),
                 _ => {}
             }
             self.skip_ws();
         }
         match self.peek() {
+            Some(Ident) if self.asar && self.at_asar_directive() => self.directive(),
             Some(Ident) => self.instruction(),
             Some(DotIdent) => self.directive(),
             _ => {}
@@ -183,6 +272,33 @@ impl<'a> Parser<'a> {
         }
         self.end_of_line();
         self.finish();
+    }
+
+    /// At a run of `+`s or of `-`s that is the whole of an operand (asar's `bra +`, and a label
+    /// on a line of its own).
+    fn anonymous_run(&self) -> bool {
+        let Some(first) = self.tokens.get(self.pos).map(|t| t.kind) else {
+            return false;
+        };
+        if !matches!(first, Plus | Minus) {
+            return false;
+        }
+        let mut i = self.pos;
+        while self.tokens.get(i).is_some_and(|t| t.kind == first) {
+            i += 1;
+        }
+        while self.tokens.get(i).is_some_and(|t| t.kind == Whitespace) {
+            i += 1;
+        }
+        matches!(
+            self.tokens.get(i).map(|t| t.kind),
+            None | Some(Newline | Comment | Comma | RParen | RBracket)
+        )
+    }
+
+    fn at_asar_directive(&self) -> bool {
+        let word = self.tokens[self.pos].text.to_ascii_lowercase();
+        ASAR_DIRECTIVES.contains(&word.as_str())
     }
 
     /// Whatever is left on the line must be nothing: otherwise an error, and skip it.
@@ -452,6 +568,14 @@ impl<'a> Parser<'a> {
         let checkpoint = self.builder.checkpoint();
         self.skip_ws();
         match self.peek() {
+            Some(Minus | Plus) if self.asar && self.anonymous_run() => {
+                self.start_at(checkpoint, NameRef);
+                let first = self.peek();
+                while self.peek() == first {
+                    self.bump();
+                }
+                self.finish();
+            }
             Some(Minus | Plus | Tilde | Lt | Gt | Caret) => {
                 self.start_at(checkpoint, Unary);
                 self.bump();

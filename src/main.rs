@@ -161,6 +161,10 @@ struct BuildArgs {
     /// within its bank (`jsr label` stays a `jsr` even above $FFFF).
     #[arg(long)]
     ca65_sizing: bool,
+    /// Read asar's dialect: instructions may start in column 0 (a label needs its colon) and
+    /// directives have no leading dot. Partial: see the README.
+    #[arg(long)]
+    asar: bool,
     /// Make a relocatable object file for `link`, instead of an image.
     #[arg(long, conflicts_with = "config")]
     object: bool,
@@ -454,6 +458,7 @@ fn build(args: &BuildArgs) -> ExitCode {
         options.width_hints = false;
         options.bank_relative_labels = true;
     }
+    options.asar = args.asar;
     if args.object {
         // The layout is the linker's business.
         options.object = true;

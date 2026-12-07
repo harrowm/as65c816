@@ -11,7 +11,8 @@ use crate::diag::{Diagnostic, DiagnosticSink, FileId, Span};
 use crate::expr::{BinOp, Env, Expr, UnOp, parse_number, unescape};
 use crate::lexer::lex;
 use crate::opcodes_ext::Force;
-use crate::parser::{Parse, ParseError, parse};
+use crate::parser::{Parse, ParseError};
+
 use crate::source::SourceLoader;
 use crate::syntax::{SyntaxKind, SyntaxNode, SyntaxToken};
 use m65c816_isa::level::CpuLevel;
@@ -25,14 +26,23 @@ use m65c816_isa::opcodes::{Mnemonic, Mode};
 #[derive(Default)]
 pub(crate) struct ParseCache {
     parsed: HashMap<String, Parse>,
+    /// Read asar's dialect.
+    pub asar: bool,
 }
 
 impl ParseCache {
+    pub(crate) fn new(asar: bool) -> Self {
+        ParseCache {
+            asar,
+            ..ParseCache::default()
+        }
+    }
+
     fn parse(&mut self, text: &str) -> Parse {
         if let Some(found) = self.parsed.get(text) {
             return found.clone();
         }
-        let parsed = parse(text);
+        let parsed = crate::parser::parse_with(text, self.asar);
         self.parsed.insert(text.to_string(), parsed.clone());
         parsed
     }
@@ -228,6 +238,7 @@ pub(crate) fn lower(
         macros: HashMap::new(),
         conds: Vec::new(),
         scope: String::new(),
+        anonymous: HashMap::new(),
         probes,
         cache,
         probe_count: 0,
@@ -380,6 +391,8 @@ struct Lowerer<'a> {
     conds: Vec<Cond>,
     /// The scope of `@local` names: the last global label, plus a suffix inside macro expansions.
     scope: String,
+    /// asar's anonymous labels: how many of each (`+`, `--`, ...) have been defined so far.
+    anonymous: HashMap<String, usize>,
     /// Addresses found by the last round of assembling, for `.if` and friends that ask for `*`.
     probes: &'a HashMap<usize, i64>,
     cache: &'a mut ParseCache,
@@ -403,6 +416,17 @@ fn is_expr(kind: SyntaxKind) -> bool {
 }
 
 /// The first token child that is not whitespace, a comment or a newline.
+/// A directive's name as this assembler knows it: lower case, with the dot (asar writes `org`,
+/// `incsrc`).
+fn canonical_directive(text: &str) -> String {
+    let lower = text.to_ascii_lowercase();
+    let name = lower.strip_prefix('.').unwrap_or(&lower);
+    match name {
+        "incsrc" => ".include".to_string(),
+        _ => format!(".{name}"),
+    }
+}
+
 fn first_significant(node: &SyntaxNode) -> Option<SyntaxToken> {
     node.children_with_tokens()
         .filter_map(NodeOrToken::into_token)
@@ -465,6 +489,23 @@ impl Lowerer<'_> {
 
     fn statement(&mut self, node: &SyntaxNode, loc: Loc, current: &str) -> Option<Item> {
         match node.kind() {
+            SyntaxKind::Label
+                if matches!(
+                    first_significant(node)?.kind(),
+                    SyntaxKind::Plus | SyntaxKind::Minus
+                ) =>
+            {
+                let text: String = node
+                    .children_with_tokens()
+                    .filter_map(|e| e.into_token())
+                    .map(|t| t.text().to_string())
+                    .collect();
+                let count = self.anonymous.entry(text.clone()).or_insert(0);
+                *count += 1;
+                let name = format!("\u{1}{text}{count}");
+                self.known.insert(name.clone());
+                Some(Item::Label(name))
+            }
             SyntaxKind::Label => {
                 let name = first_significant(node)?.text().to_string();
                 if !name.starts_with('@') {
@@ -613,7 +654,7 @@ impl Lowerer<'_> {
                 .as_ref()
                 .filter(|n| n.kind() == SyntaxKind::Directive)
                 .and_then(first_significant)
-                .map(|t| t.text().to_ascii_lowercase());
+                .map(|t| canonical_directive(t.text()));
             let directive = directive.as_deref();
 
             // Collecting the body of a macro or a `.rept`: keep the text, until its end.
@@ -928,6 +969,7 @@ impl Lowerer<'_> {
             ".ds" | ".space" | ".byte" | ".db" => 1,
             ".word" | ".dw" => 2,
             ".long" | ".dl" | ".faraddr" => 3,
+            ".dd" => 4,
             _ => {
                 self.error(
                     "E0003",
@@ -1248,6 +1290,19 @@ impl Lowerer<'_> {
             {
                 Operand::Immediate(expr)
             }
+            // asar gives them the signature byte 0 when none is written.
+            Operand::None
+                if self.cache.asar
+                    && matches!(
+                        resolved.mnemonic,
+                        Mnemonic::BRK | Mnemonic::COP | Mnemonic::WDM
+                    ) =>
+            {
+                Operand::Immediate(Expr::Num {
+                    value: 0,
+                    digits: None,
+                })
+            }
             other => other,
         };
         Some(Item::Instr(Instr {
@@ -1468,7 +1523,7 @@ impl Lowerer<'_> {
 
     fn directive(&mut self, node: &SyntaxNode, loc: Loc, current: &str) -> Option<Item> {
         let name = first_significant(node)?;
-        let name = name.text().to_ascii_lowercase();
+        let name = canonical_directive(name.text());
         let args: Vec<SyntaxNode> = node.children().collect();
         if name == ".define" {
             self.define(node, loc);
@@ -1489,7 +1544,13 @@ impl Lowerer<'_> {
             | ".code" | ".data" | ".bss" => (0, 0),
             ".ds" | ".space" | ".res" | ".align" => (1, 2),
             ".incbin" => (1, 3),
-            ".db" | ".byte" | ".dw" | ".word" | ".dl" | ".long" | ".faraddr" => (1, usize::MAX),
+            ".db" | ".byte" | ".dw" | ".word" | ".dl" | ".long" | ".dd" | ".faraddr" => {
+                (1, usize::MAX)
+            }
+            // asar's memory map directives: they say how addresses map to the ROM file, which is
+            // the business of whoever reads the image.
+            ".lorom" | ".hirom" | ".exlorom" | ".exhirom" | ".sa1rom" | ".sfxrom" | ".norom"
+            | ".fastrom" => (0, 0),
             _ if self.macros.contains_key(&name[1..]) => {
                 let args = args
                     .iter()
@@ -1551,10 +1612,13 @@ impl Lowerer<'_> {
                 };
                 Some(Item::Space { count, fill })
             }
-            ".db" | ".byte" | ".dw" | ".word" | ".dl" | ".long" | ".faraddr" => {
+            ".lorom" | ".hirom" | ".exlorom" | ".exhirom" | ".sa1rom" | ".sfxrom" | ".norom"
+            | ".fastrom" => None,
+            ".db" | ".byte" | ".dw" | ".word" | ".dl" | ".long" | ".dd" | ".faraddr" => {
                 let width = match name.as_str() {
                     ".db" | ".byte" => 1,
                     ".dw" | ".word" => 2,
+                    ".dd" => 4,
                     _ => 3,
                 };
                 let mut items = Vec::new();
@@ -1669,6 +1733,26 @@ impl Lowerer<'_> {
                         None
                     }
                 }
+            }
+            NameRef
+                if matches!(
+                    first_significant(node)?.kind(),
+                    SyntaxKind::Plus | SyntaxKind::Minus
+                ) =>
+            {
+                // The nearest `-` before, or the next `+` after.
+                let text: String = node
+                    .children_with_tokens()
+                    .filter_map(|e| e.into_token())
+                    .map(|t| t.text().to_string())
+                    .collect();
+                let defined = self.anonymous.get(&text).copied().unwrap_or(0);
+                let n = if text.starts_with('+') {
+                    defined + 1
+                } else {
+                    defined
+                };
+                Some(Expr::Name(format!("\u{1}{text}{n}")))
             }
             NameRef => {
                 let name = self.scoped(first_significant(node)?.text());

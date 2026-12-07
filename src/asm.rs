@@ -35,6 +35,7 @@ struct Config {
     width_hints: bool,
     bank_relative: bool,
     object: bool,
+    asar: bool,
 }
 
 /// What to assemble for.
@@ -60,6 +61,8 @@ pub struct Options {
     /// section from address 0, and anything that depends on an address not yet known is left for
     /// the linker. Cannot be combined with a layout. Default off.
     pub object: bool,
+    /// Read asar's dialect (see `parser::parse_with`). Default off.
+    pub asar: bool,
 }
 
 impl Default for Options {
@@ -71,6 +74,7 @@ impl Default for Options {
             width_hints: true,
             bank_relative_labels: false,
             object: false,
+            asar: false,
         }
     }
 }
@@ -122,7 +126,7 @@ pub fn assemble(
     options: &Options,
 ) -> Assembly {
     let mut probes: HashMap<usize, i64> = HashMap::new();
-    let mut cache = ParseCache::default();
+    let mut cache = ParseCache::new(options.asar);
     for round in 0..MAX_ROUNDS {
         let mut diagnostics = Diagnostics::new();
         let (mut result, found) = assemble_once(
@@ -189,6 +193,7 @@ fn assemble_once(
         width_hints: options.width_hints,
         bank_relative: options.bank_relative_labels,
         object: options.object,
+        asar: options.asar,
     };
     let stmts = lowered.stmts;
     let mut floors = vec![0u8; stmts.len()];
@@ -308,6 +313,8 @@ struct Pass<'a> {
     /// Making an object: the sections (in order of first use), the one in use, and what is known
     /// about names before the code is laid out.
     object: bool,
+    /// asar's dialect: an immediate is as wide as it was written, not as wide as M/X says.
+    asar: bool,
     secs: Vec<Section>,
     cur: usize,
     /// Which section each label is in.
@@ -394,6 +401,7 @@ impl<'a> Pass<'a> {
             width_hints,
             bank_relative,
             object,
+            asar,
         } = config;
         let mut pass = Pass {
             cpu,
@@ -425,6 +433,7 @@ impl<'a> Pass<'a> {
             probes: HashMap::new(),
             transfers: Vec::new(),
             object,
+            asar,
             secs: Vec::new(),
             cur: 0,
             sec_of_label: HashMap::new(),
@@ -953,6 +962,24 @@ impl<'a> Pass<'a> {
         }
     }
 
+    /// The register widths an instruction is encoded with. In asar's dialect an immediate that is
+    /// written with more than two digits, or is over 255, is 16 bits whatever M and X say.
+    fn immediate_widths(&self, instr: &Instr, chosen: &Chosen) -> (bool, bool) {
+        let (mut m8, mut x8) = (self.m8, self.x8);
+        if self.asar
+            && let Operand::Immediate(expr) = &instr.operand
+        {
+            let wide = expr.literal_digits().is_some_and(|d| d > 2)
+                || !(-128..=255).contains(&chosen.operand);
+            match chosen.mode {
+                Mode::ImmediateM => m8 = !wide,
+                Mode::ImmediateX => x8 = !wide,
+                _ => {}
+            }
+        }
+        (m8, x8)
+    }
+
     fn instruction(&mut self, index: usize, instr: &Instr, loc: Loc) {
         // A bare `brk` is one byte on the 6502 and 65C02, as every assembler for them makes it.
         // (On the 65816 it is two: the opcode and a signature byte, which the CPU skips.)
@@ -1002,12 +1029,13 @@ impl<'a> Pass<'a> {
             return;
         }
         let reloc = self.reloc_expr(instr, chosen.mode);
+        let (m8, x8) = self.immediate_widths(instr, &chosen);
         let encoded = match encode(
             chosen.mnemonic,
             chosen.mode,
             if reloc.is_some() { 0 } else { chosen.operand },
-            self.m8,
-            self.x8,
+            m8,
+            x8,
         ) {
             Ok(encoded) => encoded,
             Err(e) => {
@@ -1016,7 +1044,7 @@ impl<'a> Pass<'a> {
                     self.error("E0012", e.to_string(), loc);
                 }
                 // Keep the layout stable: this instruction is as long as its opcode says.
-                let len = m65c816_isa::opcodes::length(opcode, self.m8, self.x8);
+                let len = m65c816_isa::opcodes::length(opcode, m8, x8);
                 self.pc += i64::from(len);
                 return;
             }
@@ -1166,6 +1194,10 @@ impl<'a> Pass<'a> {
                     }
                     if has(mn, Mode::Relative) || has(mn, Mode::RelativeLong) {
                         let (target, unresolved) = value_of(self, expr)?;
+                        if self.asar && mn == Mnemonic::PER && expr.literal_digits().is_some() {
+                            // asar takes a number here as the operand itself, not a place to go.
+                            return chosen(Mode::RelativeLong, target & 0xFFFF, floor, true);
+                        }
                         if self.object && self.mentions_address(expr) && self.external(expr) {
                             // The distance is the linker's to work out: 8 bits, unless the long
                             // form is the only one (`brl`) or was asked for.

@@ -174,6 +174,15 @@ address, bytes and source.
 `--cpu 6502|65c02|65c816` refuses instructions the CPU does not have. `-D NAME[=value]` defines a
 constant, `-I dir` adds an include directory, `--error-format short` prints one line per error.
 
+## asar dialect (partial)
+
+`--asar` reads some of asar's syntax: instructions in column 0 (a label needs its colon), directives
+without a dot (`org`, `db`, `incsrc`, ...), anonymous `+`/`-` labels, bare `brk`/`cop`/`wdm`, and
+immediates sized by their digits (`#$0000` is 16 bits) as asar does. asar's own test suite is run
+against it (`tests/asar_corpus.rs`): every 65816 instruction form in `arch-65816.asm` matches. Most of
+the rest of that suite is about asar features that are not here yet (freespace, structs, namespaces,
+`%macro(...)` calls, `base`, `!defines`), and `tests/asar_pass.txt` records what passes today.
+
 ## Differences from other assemblers
 
 Pinned by tests so they cannot change by accident: direct page versus absolute follows the digits
