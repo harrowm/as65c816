@@ -6,6 +6,7 @@ use std::process::ExitCode;
 
 use as65c816::diag::Diagnostics;
 use as65c816::disasm::{DisasmOptions, disassemble_bytes};
+use as65c816::format::format_source;
 use as65c816::ihex::IntelHex;
 use as65c816::listing::{Bsnes, Plain, SymbolFormat, labels_of, listing};
 use as65c816::output::{OutputFormat, RawBinary};
@@ -79,6 +80,21 @@ enum Command {
     Build(BuildArgs),
     /// Disassemble a binary into source that assembles back to the same bytes.
     Disasm(DisasmArgs),
+    /// Format source files in the one house style.
+    Fmt(FmtArgs),
+}
+
+#[derive(Args)]
+struct FmtArgs {
+    /// The files to format.
+    #[arg(required = true)]
+    files: Vec<PathBuf>,
+    /// Do not write anything; exit 1 if any file would change.
+    #[arg(long, conflicts_with = "write")]
+    check: bool,
+    /// Rewrite the files in place (default: print the result; one file only).
+    #[arg(short, long)]
+    write: bool,
 }
 
 #[derive(Args)]
@@ -203,6 +219,7 @@ fn main() -> ExitCode {
     match Cli::parse().command {
         Command::Build(args) => build(&args),
         Command::Disasm(args) => disasm(&args),
+        Command::Fmt(args) => fmt(&args),
     }
 }
 
@@ -352,4 +369,42 @@ fn disasm(args: &DisasmArgs) -> ExitCode {
             ExitCode::SUCCESS
         }
     }
+}
+
+fn fmt(args: &FmtArgs) -> ExitCode {
+    if !args.check && !args.write && args.files.len() > 1 {
+        eprintln!("error: to format several files, use --write or --check");
+        return ExitCode::from(2);
+    }
+    let mut changed = 0;
+    for path in &args.files {
+        let text = match std::fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(e) => {
+                eprintln!("error: cannot read `{}`: {e}", path.display());
+                return ExitCode::from(2);
+            }
+        };
+        let formatted = format_source(&text);
+        if formatted != text {
+            changed += 1;
+        }
+        if args.check {
+            if formatted != text {
+                eprintln!("would reformat `{}`", path.display());
+            }
+        } else if args.write {
+            if formatted != text {
+                if let Err(code) = write_file(path, formatted.as_bytes()) {
+                    return code;
+                }
+            }
+        } else {
+            print!("{formatted}");
+        }
+    }
+    if args.check && changed > 0 {
+        return ExitCode::from(1);
+    }
+    ExitCode::SUCCESS
 }

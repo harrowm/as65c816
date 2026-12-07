@@ -1327,7 +1327,15 @@ impl Lowerer<'_> {
                     Pipe => BinOp::Or,
                     Caret => BinOp::Xor,
                     Shl => BinOp::Shl,
-                    _ => BinOp::Shr,
+                    Shr => BinOp::Shr,
+                    EqEq => BinOp::Eq,
+                    NotEq => BinOp::Ne,
+                    Lt => BinOp::Lt,
+                    Gt => BinOp::Gt,
+                    LtEq => BinOp::Le,
+                    GtEq => BinOp::Ge,
+                    AndAnd => BinOp::LAnd,
+                    _ => BinOp::LOr,
                 };
                 let mut operands = node.children();
                 let left = self.expr(&operands.next()?, loc)?;

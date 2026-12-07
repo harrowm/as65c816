@@ -364,3 +364,20 @@ reverse table `(Mnemonic, Mode) -> opcode` and the mnemonic parser are generated
 `m65c816-isa`: zero dependencies, `no_std`. `as65c816-core`: the minimum (logos, rowan,
 text-size, indexmap, rustc-hash, string-interner, thiserror, serde where needed). The CLI crate
 adds clap, annotate-snippets, toml. Run `cargo deny` and `cargo audit` in CI.
+
+## 15. Decisions made during autonomous work (M3 onward)
+
+- **Expression operators:** `== != < > <= >= && ||` give 1 or 0. Precedence, loosest first: `||`,
+  `&&`, comparisons, `|`, `^`, `&`, shifts, `+ -`, `* /`. Bit operations bind *tighter* than
+  comparisons (as in Go, not C), so `x & 1 == 1` means `(x & 1) == 1`. `<`, `>` and `^` stay byte
+  selectors in prefix position. There is no logical `!` (it is the force-absolute operand prefix);
+  write `x == 0`.
+- **Branches wrap within the bank**, as the CPU does: a `BRL` to a same-bank target more than 32 KB
+  away is encoded with the wrapped displacement. A target in another bank is still E0015. (This
+  came out of the random disassemble-reassemble round trip, which found real code the disassembler
+  emits that the assembler refused.)
+- **Formatter style** (`as65c816 fmt`): labels at column 0, code indented 4, lower-case mnemonics
+  and directives, no spaces inside operands around `,()[]`, `, ` between directive arguments,
+  comments at column 32. Lines with syntax errors are left as written. It must be idempotent and
+  must not change what a program assembles to; both are tested on random disassembly and on a
+  program using every feature.
