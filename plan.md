@@ -413,3 +413,49 @@ adds clap, annotate-snippets, toml. Run `cargo deny` and `cargo audit` in CI.
   Not yet differentially tested: macros, conditionals, structs (the syntaxes differ too much to share
   source), asar and WLA-DX (not installed here), Dormann/gilyon binaries (need their own assemblers'
   dialects).
+
+### Real programs: Dormann's 6502 tests (`tests/corpus.rs`)
+
+Klaus Dormann's 6502 functional test (6108 lines of ca65 source: 67 macros, 37 `.if`s, mutable
+symbols, `.define`, segments placed by `.org`) and Bruce Clark's decimal test now assemble to
+**exactly the bytes ca65/ld65 make** (65,536 bytes for the functional test), and both pass on the
+`m65c816` emulator (the decimal test built with `cputype = 2`, because as written it checks NMOS
+flag behaviour that a 65816 does not have). The sources are GPL and are not copied here: they come
+from `$DORMANN_DIR` or the sibling `m65c816` checkout, and Linux CI clones them (`REQUIRE_CORPUS=1`).
+Not attempted: the 65C02 extended-opcode test (it needs the Rockwell/WDC `smb`/`rmb`/`bbr`/`bbs`
+instructions, which the 65816 does not have), and the interrupt test (needs a hardware feedback port).
+
+Getting there needed these language additions, each a decision worth recording:
+
+- **`=` also compares, `<>` is `!=`** in expressions (ca65 spellings). `name = expr` as a whole line is
+  still an assignment.
+- **Reassignable symbols:** `name .set expr` and `name := expr` (`.equ` is a constant, like `=`). The value must
+  be known while reading. Each setting is its own internal symbol (`name#1`, `name#2`), and uses are
+  renamed to the current one, so earlier code keeps the earlier value and a `.if` sees the value at that point.
+  Setting a name that was defined as a constant is E0010.
+- **`.define NAME =`** makes a word mean `=` (`carry equ 1`). That is the only `.define` form supported; anything
+  else is E0003 rather than a guess. General token replacement was left out: it works below the parser.
+- **`.res` (= `.ds`), `.error "text"` (E0023), `.endmacro`, `.zeropage/.code/.data/.bss`** (= `.segment "NAME"`),
+  **`.p02` / `.pc02` / `.p816`** (the instruction set from there on: `.p02` refuses 65C02 opcodes, E0013),
+  and **`.local a, b`** in a macro (the names become a different symbol on every call).
+- **Segments without a layout** place themselves: each has its own address counter, starting at 0 and set by `.org`
+  (as in ca65), and resumes where it left off when re-entered. Two that collide are refused (E0018). With a layout
+  (`--config`), nothing changed: `.org` inside a segment is E0021 and a segment missing from the layout is E0020.
+- **A bare `brk` is one byte on the 6502 and 65C02 levels, two on the 65816.** This reverses an earlier
+  decision (always two). Every 6502 assembler, and Dormann's source, makes it one byte; on the 65816 the second
+  (signature) byte is architectural, so the two-byte form stays there. `brk #n` is always two.
+- **A leading `<` on an operand takes the low byte** (`ldx <(table-$fa),y`, as in ca65) instead of insisting the value
+  fits. The `.b` suffix is still strict. (`>` at the start of an operand is still "force long"; ca65 uses `f:`.)
+- **Parse errors are only reported for lines that are really read.** Text in a skipped `.if` branch is never looked at
+  (ca65's `bne :+` anonymous labels in the unused branch of Dormann's source would otherwise be errors). A macro
+  body is still reported where it is written, if that code is active, and again at each call.
+- **Macros take as many arguments as they declare** (`tst_ax a, b, c`); a real instruction given three operands is E0003.
+- **Conditions that depend on the current address** (`.if * & 1`, used to align). `*` is not known while reading, and
+  the old code quietly used 0, which gave a wrong answer; now the program is read and laid out, the address at each
+  such `.if` is noted (`Item::Probe`), and it is all done again with those addresses until they stop changing
+  (at most 8 rounds, else E0017). Only the last round's diagnostics are shown. A constant defined from `*`
+  (`here = *`) is an address, and using it in a `.if` is E0019.
+
+Still unsupported from ca65: anonymous labels (`:`, `:+`, `:-`), `.define` with parameters, `.setcpu`, `.align`
+(`* & 1` works but a proper `.align n` directive is missing: next).
+

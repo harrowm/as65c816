@@ -366,14 +366,14 @@ fn a_config_file_places_segments() {
         std::fs::read(dir.0.join("p.bin")).unwrap(),
         [0xAD, 0x04, 0x80, 0x60, 5, 6]
     );
-    // Without it, the segments have no home.
+    // Without it, both segments start at 0 and so land on each other: refused.
     let assert = as65c816()
         .arg("build")
         .arg(&source)
         .args(["--error-format", "short"])
         .assert()
         .code(1);
-    assert!(stderr_of(&assert).contains("E0020"));
+    assert!(stderr_of(&assert).contains("E0018"));
 }
 
 #[test]

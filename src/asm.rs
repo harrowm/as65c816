@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use m65c816_isa::level::CpuLevel;
 use m65c816_isa::opcodes::{Mnemonic, Mode, opcode_for};
 
-use crate::diag::{Diagnostic, DiagnosticSink, Severity};
+use crate::diag::{Diagnostic, DiagnosticSink, Diagnostics, Severity};
 use crate::encode::encode;
 use crate::expr::{Env, EvalError, Expr};
 use crate::layout::Layout;
@@ -78,14 +78,53 @@ impl Assembly {
     }
 }
 
+/// How many times to read the program again because a `.if` asked where it is.
+const MAX_ROUNDS: usize = 8;
+
 /// Assemble `entry` (and whatever it includes) read through `loader`, reporting to `sink`.
+///
+/// A `.if` (or `.rept`, ...) that mentions `*` needs the address before the code has been laid
+/// out. So the program is read and laid out, the address at each such place is noted, and it is
+/// all done again using those, until they stop changing. Only the last round is reported.
 pub fn assemble(
     entry: &str,
     loader: &dyn SourceLoader,
     sink: &mut dyn DiagnosticSink,
     options: &Options,
 ) -> Assembly {
-    let lowered = lower(entry, loader, sink, &options.defines);
+    let mut probes: HashMap<usize, i64> = HashMap::new();
+    for round in 0..MAX_ROUNDS {
+        let mut diagnostics = Diagnostics::new();
+        let (mut result, found) = assemble_once(entry, loader, &mut diagnostics, options, &probes);
+        let settled = found.as_ref().is_none_or(|found| *found == probes);
+        if settled || round + 1 == MAX_ROUNDS {
+            if !settled {
+                diagnostics.report(Diagnostic::error(
+                    "E0017",
+                    "a condition that depends on the current address (`*`) does not settle",
+                ));
+                result.errors += 1;
+            }
+            for d in diagnostics.into_vec() {
+                sink.report(d);
+            }
+            return result;
+        }
+        probes = found.unwrap_or_default();
+    }
+    unreachable!("the last round returns")
+}
+
+/// One reading and laying out. The second result is the address found at each `*` that was
+/// needed while reading (`None` if reading failed, so that there is nothing to go round again for).
+fn assemble_once(
+    entry: &str,
+    loader: &dyn SourceLoader,
+    sink: &mut dyn DiagnosticSink,
+    options: &Options,
+    probes: &HashMap<usize, i64>,
+) -> (Assembly, Option<HashMap<usize, i64>>) {
+    let lowered = lower(entry, loader, sink, &options.defines, probes);
     let mut result = Assembly {
         image: Image::new(),
         symbols: BTreeMap::new(),
@@ -95,7 +134,7 @@ pub fn assemble(
         errors: lowered.errors,
     };
     if lowered.errors > 0 {
-        return result; // do not pile layout errors on top of syntax errors
+        return (result, None); // do not pile layout errors on top of syntax errors
     }
 
     let stmts = lowered.stmts;
@@ -105,7 +144,7 @@ pub fn assemble(
     let mut sizes: HashMap<String, i64> = HashMap::new();
     let mut settled = false;
     for _ in 0..MAX_PASSES {
-        let bases = layout.bases(&sizes);
+        let bases = options.layout.as_ref().map(|l| l.bases(&sizes));
         let pass = Pass::run(&stmts, &symbols, &mut floors, options.cpu, false, bases);
         settled = pass.symbols == symbols && !pass.grew && pass.sizes == sizes;
         symbols = pass.symbols;
@@ -120,10 +159,10 @@ pub fn assemble(
             "the layout does not settle: a symbol depends on the size of the code that uses it",
         ));
         result.errors += 1;
-        return result;
+        return (result, None);
     }
 
-    let bases = layout.bases(&sizes);
+    let bases = options.layout.as_ref().map(|l| l.bases(&sizes));
     let last = Pass::run(&stmts, &symbols, &mut floors, options.cpu, true, bases);
     for problem in layout.check(&last.sizes) {
         sink.report(Diagnostic::error("E0022", problem));
@@ -146,7 +185,7 @@ pub fn assemble(
     result.symbols = last.symbols.into_iter().collect();
     result.labels = last.labels;
     result.listing = last.listing;
-    result
+    (result, Some(last.probes))
 }
 
 /// The name to give a CPU level in "not available on the ..." errors. (The 65C816 has every
@@ -187,9 +226,17 @@ struct Pass<'a> {
     listing: Vec<ListEntry>,
     /// Segment bases for this pass, from the sizes found by the last one.
     bases: HashMap<String, i64>,
+    /// Was a memory layout given? Without one, segments place themselves.
+    has_layout: bool,
     /// Bytes used so far in each segment.
     sizes: HashMap<String, i64>,
     segment: Option<String>,
+    /// With no layout, a segment is placed by its own `.org` and starts at 0 (as ca65's do): where
+    /// each one has got to, and the one in use.
+    absolute_pcs: HashMap<String, i64>,
+    absolute: Option<String>,
+    /// The address at each `Item::Probe`.
+    probes: HashMap<usize, i64>,
     /// Branches and jumps to a label, with the widths known where they were made.
     transfers: Vec<Transfer>,
 }
@@ -259,11 +306,12 @@ impl<'a> Pass<'a> {
         floors: &'a mut Vec<u8>,
         cpu: CpuLevel,
         last: bool,
-        bases: HashMap<String, i64>,
+        bases: Option<HashMap<String, i64>>,
     ) -> Pass<'a> {
         let mut pass = Pass {
             cpu,
             last,
+            has_layout: bases.is_some(),
             symbols: symbols_in.clone(),
             defined: HashSet::new(),
             floors,
@@ -279,15 +327,19 @@ impl<'a> Pass<'a> {
             label_widths: HashMap::new(),
             labels: BTreeSet::new(),
             listing: Vec::new(),
-            bases,
+            bases: bases.unwrap_or_default(),
             sizes: HashMap::new(),
             segment: None,
+            absolute_pcs: HashMap::new(),
+            absolute: None,
+            probes: HashMap::new(),
             transfers: Vec::new(),
         };
         for (index, stmt) in stmts.iter().enumerate() {
             pass.statement(index, stmt);
         }
         pass.leave_segment();
+        pass.leave_absolute();
         if last {
             pass.check_widths();
         }
@@ -302,7 +354,22 @@ impl<'a> Pass<'a> {
         }
     }
 
+    /// Remember where the current absolute segment (one placed by `.org`) has got to.
+    fn leave_absolute(&mut self) {
+        if let Some(name) = self.absolute.take() {
+            self.absolute_pcs.insert(name, self.pc);
+        }
+    }
+
     fn enter_segment(&mut self, name: &str, loc: Loc) {
+        if !self.has_layout {
+            // No layout: the segment's addresses come from its own `.org`s.
+            self.leave_segment();
+            self.leave_absolute();
+            self.pc = self.absolute_pcs.get(name).copied().unwrap_or(0);
+            self.absolute = Some(name.to_string());
+            return;
+        }
         let Some(&base) = self.bases.get(name) else {
             self.error(
                 "E0020",
@@ -312,6 +379,7 @@ impl<'a> Pass<'a> {
             return;
         };
         self.leave_segment();
+        self.leave_absolute();
         // Come back to where this segment left off.
         self.pc = base + self.sizes.get(name).copied().unwrap_or(0);
         self.segment = Some(name.to_string());
@@ -435,6 +503,10 @@ impl<'a> Pass<'a> {
                 }
             }
             Item::Segment(name) => self.enter_segment(name, loc),
+            Item::Cpu(level) => self.cpu = *level,
+            Item::Probe(id) => {
+                self.probes.insert(*id, self.pc);
+            }
             Item::Org(_) if self.segment.is_some() => self.error(
                 "E0021",
                 "`.org` cannot be used inside a segment: the layout says where it goes",
@@ -529,6 +601,17 @@ impl<'a> Pass<'a> {
     }
 
     fn instruction(&mut self, index: usize, instr: &Instr, loc: Loc) {
+        // A bare `brk` is one byte on the 6502 and 65C02, as every assembler for them makes it.
+        // (On the 65816 it is two: the opcode and a signature byte, which the CPU skips.)
+        if instr.mnemonic == Mnemonic::BRK
+            && matches!(instr.operand, Operand::None)
+            && instr.mode.is_none()
+            && self.cpu != CpuLevel::W65C816
+        {
+            self.emit(&[0x00], loc);
+            self.unreachable = false;
+            return;
+        }
         let chosen = match self.select(instr, self.floors[index], loc) {
             Ok(chosen) => chosen,
             Err(Fail::Reported) => return,

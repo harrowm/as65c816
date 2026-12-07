@@ -10,9 +10,10 @@ use crate::diag::{Diagnostic, DiagnosticSink, FileId, Span};
 use crate::expr::{BinOp, Env, Expr, UnOp, parse_number, unescape};
 use crate::lexer::lex;
 use crate::opcodes_ext::Force;
-use crate::parser::parse;
+use crate::parser::{ParseError, parse};
 use crate::source::SourceLoader;
 use crate::syntax::{SyntaxKind, SyntaxNode, SyntaxToken};
+use m65c816_isa::level::CpuLevel;
 use m65c816_isa::names;
 use m65c816_isa::opcodes::{Mnemonic, Mode};
 
@@ -122,9 +123,20 @@ pub(crate) enum Item {
     Assign(String, Expr),
     Org(Expr),
     Segment(String),
-    Data { width: u8, items: Vec<DataItem> },
-    Space { count: Expr, fill: Option<Expr> },
+    Data {
+        width: u8,
+        items: Vec<DataItem>,
+    },
+    Space {
+        count: Expr,
+        fill: Option<Expr>,
+    },
     Width(WidthChange),
+    /// `.p02` / `.pc02` / `.p816`: the instruction set from here on.
+    Cpu(CpuLevel),
+    /// Where this is, for a read-time `.if` that asked for `*`: the assembler notes the address
+    /// and the next round of reading uses it.
+    Probe(usize),
     Bytes(Vec<u8>),
     Instr(Instr),
 }
@@ -147,6 +159,7 @@ pub(crate) fn lower(
     loader: &dyn SourceLoader,
     sink: &mut dyn DiagnosticSink,
     defines: &[(String, i64)],
+    probes: &HashMap<usize, i64>,
 ) -> Lowered {
     let mut lowerer = Lowerer {
         loader,
@@ -160,6 +173,11 @@ pub(crate) fn lower(
         macros: HashMap::new(),
         conds: Vec::new(),
         scope: String::new(),
+        probes,
+        probe_count: 0,
+        mutables: HashMap::new(),
+        alias: HashMap::new(),
+        eq_aliases: HashSet::new(),
         expansions: 0,
         expansion_depth: 0,
     };
@@ -236,6 +254,15 @@ struct Lowerer<'a> {
     conds: Vec<Cond>,
     /// The scope of `@local` names: the last global label, plus a suffix inside macro expansions.
     scope: String,
+    /// Addresses found by the last round of assembling, for `.if` and friends that ask for `*`.
+    probes: &'a HashMap<usize, i64>,
+    probe_count: usize,
+    /// Symbols that can be set again (`name .set v`, `name := v`): how many times so far.
+    /// Each setting is its own symbol (`name#1`, `name#2`), and `alias` says which one a name means now.
+    mutables: HashMap<String, usize>,
+    alias: HashMap<String, String>,
+    /// Words made to mean `=` by `.define word =`, as in `carry equ 1`.
+    eq_aliases: HashSet<String>,
     expansions: usize,
     expansion_depth: usize,
 }
@@ -308,17 +335,7 @@ impl Lowerer<'_> {
 
         let text = self.files[id.0 as usize].text.clone();
         let parsed = parse(&text);
-        for e in &parsed.errors {
-            self.error(
-                "E0001",
-                e.message.clone(),
-                Some(Loc {
-                    file: id,
-                    range: e.range,
-                }),
-            );
-        }
-        self.run(id, parsed.syntax(), &loaded.name);
+        self.run(id, parsed.syntax(), parsed.errors, &loaded.name);
         self.stack.pop();
     }
 
@@ -334,23 +351,88 @@ impl Lowerer<'_> {
                 Some(Item::Label(name))
             }
             SyntaxKind::Assign => {
-                let name = self.scoped(first_significant(node)?.text());
-                let value = self.expr(&node.children().next()?, loc)?;
-                self.known.insert(name.clone());
-                let env = Env {
-                    symbols: &self.consts,
-                    pc: 0,
-                    lenient: false,
-                };
-                if let Ok(known) = value.eval(&env, &mut false) {
-                    self.consts.insert(name.clone(), known);
-                }
-                Some(Item::Assign(name, value))
+                let mut words = node
+                    .children_with_tokens()
+                    .filter_map(|e| e.into_token())
+                    .filter(|t| t.kind() != SyntaxKind::Whitespace);
+                let name = self.scoped(words.next()?.text());
+                let op = words.next()?;
+                let mutable =
+                    op.kind() == SyntaxKind::ColonEq || op.text().eq_ignore_ascii_case(".set");
+                self.assign(name, &node.children().next()?, mutable, loc)
             }
             SyntaxKind::Instruction => self.instruction(node, loc),
             SyntaxKind::Directive => self.directive(node, loc, current),
             // An ErrorNode: already reported by the parser.
             _ => None,
+        }
+    }
+
+    /// `name = value`, or (`mutable`) `name .set value`, which may be done again later.
+    fn assign(
+        &mut self,
+        name: String,
+        value: &SyntaxNode,
+        mutable: bool,
+        loc: Loc,
+    ) -> Option<Item> {
+        let value = self.expr(value, loc)?;
+        if mutable {
+            if self.known.contains(&name) && !self.mutables.contains_key(&name) {
+                self.error(
+                    "E0010",
+                    format!("`{name}` is already defined, so it cannot be set again"),
+                    Some(loc),
+                );
+                return None;
+            }
+            // The value has to be known now: what a later `.if` sees is the value at that point.
+            let known = self.known_value(&value, loc)?;
+            let count = self.mutables.entry(name.clone()).or_insert(0);
+            *count += 1;
+            let internal = format!("{name}#{count}");
+            self.consts.insert(internal.clone(), known);
+            self.known.insert(name.clone());
+            self.known.insert(internal.clone());
+            self.alias.insert(name, internal.clone());
+            let value = Expr::Num {
+                value: known,
+                digits: None,
+            };
+            return Some(Item::Assign(internal, value));
+        }
+        self.known.insert(name.clone());
+        let env = Env {
+            symbols: &self.consts,
+            pc: 0,
+            lenient: false,
+        };
+        // (`here = *` is an address: not something `.if` may see.)
+        if !value.uses_pc()
+            && let Ok(known) = value.eval(&env, &mut false)
+        {
+            self.consts.insert(name.clone(), known);
+        }
+        Some(Item::Assign(name, value))
+    }
+
+    /// `.define NAME =`: from now on `label NAME value` means `label = value`.
+    fn define(&mut self, node: &SyntaxNode, loc: Loc) {
+        let words: Vec<_> = node
+            .children_with_tokens()
+            .filter_map(|e| e.into_token())
+            .filter(|t| t.kind() != SyntaxKind::Whitespace)
+            .skip(1)
+            .collect();
+        match words.as_slice() {
+            [name, op] if name.kind() == SyntaxKind::Ident && op.kind() == SyntaxKind::Eq => {
+                self.eq_aliases.insert(name.text().to_ascii_lowercase());
+            }
+            _ => self.error(
+                "E0003",
+                "only `.define NAME =` is supported (a word that means `=`)",
+                Some(loc),
+            ),
         }
     }
 
@@ -370,7 +452,10 @@ impl Lowerer<'_> {
     }
 
     /// Lower every line of a parsed file (or macro expansion).
-    fn run(&mut self, id: FileId, root: SyntaxNode, current: &str) {
+    /// `errors` are the parser's complaints: each is reported only if its line is reached for real,
+    /// not when it is in a skipped `.if` branch. (A macro body is reported where it is written, and
+    /// again each time it is called.)
+    fn run(&mut self, id: FileId, root: SyntaxNode, errors: Vec<ParseError>, current: &str) {
         let cond_base = self.conds.len();
         let mut collect: Option<Collect> = None;
         for line in root.children() {
@@ -378,6 +463,21 @@ impl Lowerer<'_> {
                 file: id,
                 range: line.text_range(),
             };
+            if self.active() {
+                for e in errors
+                    .iter()
+                    .filter(|e| line.text_range().contains_range(e.range))
+                {
+                    self.error(
+                        "E0001",
+                        e.message.clone(),
+                        Some(Loc {
+                            file: id,
+                            range: e.range,
+                        }),
+                    );
+                }
+            }
             let label = line.children().find(|n| n.kind() == SyntaxKind::Label);
             let item = line.children().find(|n| {
                 matches!(
@@ -446,6 +546,30 @@ impl Lowerer<'_> {
                 continue;
             }
             if !self.active() {
+                continue;
+            }
+            if let (Some(label), Some(instr)) = (&label, &item)
+                && instr.kind() == SyntaxKind::Instruction
+                && first_significant(instr)
+                    .is_some_and(|w| self.eq_aliases.contains(&w.text().to_ascii_lowercase()))
+            {
+                let loc = Loc {
+                    file: id,
+                    range: line.text_range(),
+                };
+                let value = instr
+                    .children()
+                    .find(|c| c.kind() == SyntaxKind::OperandPlain)
+                    .and_then(|o| o.children().find(|c| is_expr(c.kind())));
+                match (first_significant(label), value) {
+                    (Some(name), Some(value)) => {
+                        let name = self.scoped(name.text());
+                        if let Some(item) = self.assign(name, &value, false, loc) {
+                            self.stmts.push(Stmt { loc, item });
+                        }
+                    }
+                    _ => self.error("E0003", "expected a value after this word", Some(loc)),
+                }
                 continue;
             }
             if let Some(label) = label {
@@ -644,10 +768,26 @@ impl Lowerer<'_> {
         self.stmts.push(Stmt { loc, item });
     }
 
+    /// The address to use for `*` in something evaluated while reading. It is not known yet, so
+    /// leave a marker for the assembler to fill in, and use what the last round found (0 at first).
+    fn read_time_pc(&mut self, expr: &Expr, loc: Loc) -> i64 {
+        if !expr.uses_pc() {
+            return 0;
+        }
+        let id = self.probe_count;
+        self.probe_count += 1;
+        self.stmts.push(Stmt {
+            loc,
+            item: Item::Probe(id),
+        });
+        self.probes.get(&id).copied().unwrap_or(0)
+    }
+
     fn known_value(&mut self, expr: &Expr, loc: Loc) -> Option<i64> {
+        let pc = self.read_time_pc(expr, loc);
         let env = Env {
             symbols: &self.consts,
-            pc: 0,
+            pc,
             lenient: false,
         };
         match expr.eval(&env, &mut false) {
@@ -769,9 +909,10 @@ impl Lowerer<'_> {
     /// Evaluate an expression that must be known while reading the source (`.if`, `.rept`).
     fn const_eval(&mut self, node: Option<&SyntaxNode>, loc: Loc, what: &str) -> Option<i64> {
         let expr = self.expr(node?, loc)?;
+        let pc = self.read_time_pc(&expr, loc);
         let env = Env {
             symbols: &self.consts,
-            pc: 0,
+            pc,
             lenient: false,
         };
         match expr.eval(&env, &mut false) {
@@ -902,16 +1043,45 @@ impl Lowerer<'_> {
             );
             return;
         }
-        let mut text = String::new();
-        for token in lex(&def.body) {
-            match def
-                .params
-                .iter()
-                .position(|p| token.kind == SyntaxKind::Ident && p == token.text)
-            {
-                Some(i) => text.push_str(&args[i]),
-                None => text.push_str(token.text),
+        // `.local a, b` makes those names private to this call: a different symbol each time.
+        let tokens: Vec<_> = lex(&def.body).into_iter().collect();
+        let mut locals: Vec<&str> = Vec::new();
+        let mut in_local = false;
+        for token in &tokens {
+            match token.kind {
+                SyntaxKind::DotIdent if token.text.eq_ignore_ascii_case(".local") => {
+                    in_local = true
+                }
+                SyntaxKind::Newline => in_local = false,
+                SyntaxKind::Ident if in_local => locals.push(token.text),
+                _ => {}
             }
+        }
+        let mut text = String::new();
+        let mut in_local = false;
+        for token in &tokens {
+            match token.kind {
+                SyntaxKind::DotIdent if token.text.eq_ignore_ascii_case(".local") => {
+                    in_local = true;
+                    continue;
+                }
+                SyntaxKind::Newline => in_local = false,
+                _ => {}
+            }
+            if in_local {
+                continue; // the `.local` line itself
+            }
+            if token.kind == SyntaxKind::Ident {
+                if let Some(i) = def.params.iter().position(|p| p == token.text) {
+                    text.push_str(&args[i]);
+                    continue;
+                }
+                if locals.contains(&token.text) {
+                    text.push_str(&format!("__local{}_{}", self.expansions, token.text));
+                    continue;
+                }
+            }
+            text.push_str(token.text);
         }
         self.expand(name, text, loc);
     }
@@ -933,21 +1103,11 @@ impl Lowerer<'_> {
             text: text.clone(),
         });
         let parsed = parse(&text);
-        for e in &parsed.errors {
-            self.error(
-                "E0001",
-                e.message.clone(),
-                Some(Loc {
-                    file: id,
-                    range: e.range,
-                }),
-            );
-        }
         let outer_scope = self.scope.clone();
         self.scope = format!("{outer_scope}~{}", self.expansions);
         self.expansions += 1;
         self.expansion_depth += 1;
-        self.run(id, parsed.syntax(), &name);
+        self.run(id, parsed.syntax(), parsed.errors, &name);
         self.expansion_depth -= 1;
         self.scope = outer_scope;
     }
@@ -1044,6 +1204,10 @@ impl Lowerer<'_> {
         let exprs: Vec<SyntaxNode> = node.children().filter(|c| is_expr(c.kind())).collect();
         match node.kind() {
             OperandImmediate => Some(Operand::Immediate(self.expr(exprs.first()?, loc)?)),
+            OperandBlockMove if exprs.len() > 2 => {
+                self.error("E0003", "too many operands", Some(loc));
+                None
+            }
             OperandBlockMove => {
                 let (a, b) = (
                     self.expr(exprs.first()?, loc)?,
@@ -1061,7 +1225,11 @@ impl Lowerer<'_> {
                         Bang => Force::Absolute,
                         _ => Force::Long,
                     });
-                let expr = self.expr(exprs.first()?, loc)?;
+                let mut expr = self.expr(exprs.first()?, loc)?;
+                // `<x` is the low byte of x, as in ca65, and addresses direct page.
+                if force == Some(Force::Direct) {
+                    expr = Expr::Unary(UnOp::Low, Box::new(expr));
+                }
                 let (_, after) = self.registers_plain(node, loc)?;
                 Some(Operand::Plain {
                     force,
@@ -1132,11 +1300,16 @@ impl Lowerer<'_> {
         let name = first_significant(node)?;
         let name = name.text().to_ascii_lowercase();
         let args: Vec<SyntaxNode> = node.children().collect();
+        if name == ".define" {
+            self.define(node, loc);
+            return None;
+        }
         // How many arguments each directive takes.
         let (min, max) = match name.as_str() {
-            ".org" | ".include" | ".segment" => (1, 1),
-            ".a8" | ".a16" | ".i8" | ".i16" => (0, 0),
-            ".ds" | ".space" => (1, 2),
+            ".org" | ".include" | ".segment" | ".error" => (1, 1),
+            ".a8" | ".a16" | ".i8" | ".i16" | ".p02" | ".pc02" | ".p816" | ".zeropage"
+            | ".code" | ".data" | ".bss" => (0, 0),
+            ".ds" | ".space" | ".res" => (1, 2),
             ".incbin" => (1, 3),
             ".db" | ".byte" | ".dw" | ".word" | ".dl" | ".long" => (1, usize::MAX),
             _ if self.macros.contains_key(&name[1..]) => {
@@ -1173,7 +1346,18 @@ impl Lowerer<'_> {
             ".a16" => Some(Item::Width(WidthChange::A16)),
             ".i8" => Some(Item::Width(WidthChange::I8)),
             ".i16" => Some(Item::Width(WidthChange::I16)),
-            ".ds" | ".space" => {
+            ".p02" => Some(Item::Cpu(CpuLevel::Nmos6502)),
+            ".pc02" => Some(Item::Cpu(CpuLevel::Cmos65C02)),
+            ".p816" => Some(Item::Cpu(CpuLevel::W65C816)),
+            ".zeropage" | ".code" | ".data" | ".bss" => {
+                Some(Item::Segment(name[1..].to_ascii_uppercase()))
+            }
+            ".error" => {
+                let message = self.string_arg(&args[0], loc, "a message in quotes")?;
+                self.error("E0023", message, Some(loc));
+                None
+            }
+            ".ds" | ".space" | ".res" => {
                 let count = self.expr(&args[0], loc)?;
                 let fill = match args.get(1) {
                     Some(node) => Some(self.expr(node, loc)?),
@@ -1300,7 +1484,10 @@ impl Lowerer<'_> {
                     }
                 }
             }
-            NameRef => Some(Expr::Name(self.scoped(first_significant(node)?.text()))),
+            NameRef => {
+                let name = self.scoped(first_significant(node)?.text());
+                Some(Expr::Name(self.alias.get(&name).cloned().unwrap_or(name)))
+            }
             PcRef => Some(Expr::Pc),
             Paren => self.expr(&node.children().next()?, loc),
             Unary => {
@@ -1328,7 +1515,7 @@ impl Lowerer<'_> {
                     Caret => BinOp::Xor,
                     Shl => BinOp::Shl,
                     Shr => BinOp::Shr,
-                    EqEq => BinOp::Eq,
+                    Eq | EqEq => BinOp::Eq,
                     NotEq => BinOp::Ne,
                     Lt => BinOp::Lt,
                     Gt => BinOp::Gt,

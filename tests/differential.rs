@@ -6,8 +6,9 @@
 //!   (`$12` is direct page, `$0012` absolute). The generator writes every operand in the form
 //!   both agree on: below `$100` two digits, then four, then six.
 //! * `mvn`/`mvp` take bank numbers: `mvn $01,$02` here, `mvn #$01,#$02` in ca65.
-//! * `cop`/`wdm`/`brk` take their signature byte with `#` here, without in ca65 (and ca65's bare
-//!   `brk` is one byte; here it is two, as the CPU reads a signature byte: not compared).
+//! * `cop`/`wdm`/`brk` take their signature byte with `#` here, without in ca65. (A bare `brk` is
+//!   one byte on the 6502 and 65C02 here as in ca65, but two on the 65816, where the CPU reads a
+//!   signature byte; the generator does not use it.)
 //!
 //! Skipped (with a message) when `ca65`/`ld65` are not installed, unless `REQUIRE_CA65=1`.
 
@@ -309,7 +310,8 @@ fn the_known_dialect_differences() {
     // ca65 reads `$0012` as a value and picks direct page; here four digits mean absolute.
     assert_eq!(ca65(&dir.0, &[" lda $0012".into()]), [0xA5, 0x12]);
     assert_eq!(ours(&[" lda $0012".into()]), [0xAD, 0x12, 0x00]);
-    // ca65's bare `brk` is one byte; here it carries its signature byte.
+    // ca65's bare `brk` is one byte; here, on the 65816 (the default), it carries its signature
+    // byte. (On the 6502 and 65C02 it is one byte, as in ca65: tests/compat.rs.)
     assert_eq!(ca65(&dir.0, &[" brk".into()]), [0x00]);
     assert_eq!(ours(&[" brk".into()]), [0x00, 0x00]);
     // A block move names banks: ca65 needs `#` for that, and takes the bank of a plain address.

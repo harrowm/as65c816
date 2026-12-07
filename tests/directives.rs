@@ -131,7 +131,7 @@ fn arguments_split_only_at_top_level_commas() {
     let source = ".macro st value, where\n lda #value\n sta where\n.endm\n .st 7, $20+(1*2)\n";
     // `$20+(1*2)` is the second argument as a whole.
     assert_eq!(bytes(source), [0xA9, 7, 0x85, 0x22]);
-    let source = ".macro data x, y\n .db x\n .db y\n.endm\n .data \"a,b\", ','\n";
+    let source = ".macro emit x, y\n .db x\n .db y\n.endm\n .emit \"a,b\", ','\n";
     assert_eq!(bytes(source), [b'a', b',', b'b', b',']);
 }
 

@@ -85,6 +85,18 @@ impl<'a> Parser<'a> {
             .nth(1)
     }
 
+    /// Is the second token on the line (after the first, ignoring blanks) `.set` or `.equ`?
+    fn second_is_assignment_word(&self) -> bool {
+        self.tokens[self.pos..]
+            .iter()
+            .filter(|t| t.kind != Whitespace)
+            .nth(1)
+            .is_some_and(|t| {
+                t.kind == DotIdent
+                    && (t.text.eq_ignore_ascii_case(".set") || t.text.eq_ignore_ascii_case(".equ"))
+            })
+    }
+
     fn at(&self, kind: SyntaxKind) -> bool {
         self.peek() == Some(kind)
     }
@@ -138,7 +150,8 @@ impl<'a> Parser<'a> {
         if self.at(Ident) {
             match self.peek_second_non_ws() {
                 Some(Colon) => self.label(),
-                Some(Eq) if column_zero => self.assign(),
+                Some(Eq | ColonEq) if column_zero => self.assign(),
+                Some(DotIdent) if column_zero && self.second_is_assignment_word() => self.assign(),
                 _ if column_zero => self.label(),
                 _ => {}
             }
@@ -186,7 +199,7 @@ impl<'a> Parser<'a> {
         self.start(Assign);
         self.bump(); // the name
         self.skip_ws();
-        self.bump(); // =
+        self.bump(); // `=`, `:=`, `.set` or `.equ`
         self.expr();
         self.finish();
     }
@@ -207,8 +220,17 @@ impl<'a> Parser<'a> {
     fn directive(&mut self) {
         self.start(Directive);
         let is_macro = self.tokens[self.pos].text.eq_ignore_ascii_case(".macro");
+        let is_define = self.tokens[self.pos].text.eq_ignore_ascii_case(".define");
         self.bump(); // .name
         self.skip_ws();
+        if is_define {
+            // `.define NAME replacement`: the replacement is text, not an expression.
+            while !matches!(self.peek(), None | Some(Newline | Comment)) {
+                self.bump();
+            }
+            self.finish();
+            return;
+        }
         if !matches!(self.peek(), None | Some(Newline) | Some(Comment)) {
             let mut first = true;
             loop {
@@ -312,6 +334,14 @@ impl<'a> Parser<'a> {
             self.skip_ws();
             if node == OperandBlockMove {
                 self.expr();
+                // More than two (a macro call with three arguments): the lowerer refuses it
+                // for a real instruction.
+                self.skip_ws();
+                while self.at(Comma) {
+                    self.bump();
+                    self.expr();
+                    self.skip_ws();
+                }
             } else {
                 self.index_register();
             }
@@ -433,7 +463,8 @@ fn binding_power(kind: SyntaxKind) -> Option<(u8, u8)> {
     let level = match kind {
         OrOr => 1,
         AndAnd => 2,
-        EqEq | NotEq | Lt | Gt | LtEq | GtEq => 3,
+        // A lone `=` compares too, as in ca65 (`.if debug = 1`).
+        Eq | EqEq | NotEq | Lt | Gt | LtEq | GtEq => 3,
         Pipe => 4,
         Caret => 5,
         Amp => 6,
