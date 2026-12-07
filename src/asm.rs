@@ -1,0 +1,678 @@
+//! The assembler proper: layout passes and instruction selection.
+//!
+//! Addresses depend on instruction sizes and sizes depend on addresses (a forward reference may
+//! turn out to be direct-page or absolute), so the program is laid out repeatedly. Each
+//! instruction has a *floor*, the smallest operand class it may use, and floors only ever go up
+//! (direct page, then absolute, then long; `BRA` then `BRL`). Sizes therefore grow
+//! monotonically, which guarantees the passes settle. A last pass then emits bytes and reports
+//! errors, with every symbol known.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use m65c816_isa::level::CpuLevel;
+use m65c816_isa::opcodes::{Mnemonic, Mode, opcode_for};
+
+use crate::diag::{Diagnostic, DiagnosticSink, Severity};
+use crate::encode::encode;
+use crate::expr::{Env, EvalError, Expr};
+use crate::lower::{
+    DataItem, Index, IndirectKind, Instr, Item, Loc, Operand, SourceFile, Stmt, WidthChange, lower,
+};
+use crate::opcodes_ext::Force;
+use crate::output::Image;
+use crate::source::SourceLoader;
+
+/// The passes after which we give up on a layout that will not settle.
+const MAX_PASSES: usize = 32;
+
+/// What to assemble for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Options {
+    /// Refuse instructions this CPU does not have.
+    pub cpu: CpuLevel,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Options {
+            cpu: CpuLevel::W65C816,
+        }
+    }
+}
+
+/// The result of assembling.
+#[derive(Clone, Debug)]
+pub struct Assembly {
+    pub image: Image,
+    pub symbols: BTreeMap<String, i64>,
+    /// Every file that was read, indexed by [`crate::diag::FileId`].
+    pub files: Vec<SourceFile>,
+    /// How many errors were reported. If not 0, `image` is incomplete.
+    pub errors: usize,
+}
+
+impl Assembly {
+    pub fn succeeded(&self) -> bool {
+        self.errors == 0
+    }
+}
+
+/// Assemble `entry` (and whatever it includes) read through `loader`, reporting to `sink`.
+pub fn assemble(
+    entry: &str,
+    loader: &dyn SourceLoader,
+    sink: &mut dyn DiagnosticSink,
+    options: &Options,
+) -> Assembly {
+    let lowered = lower(entry, loader, sink);
+    let mut result = Assembly {
+        image: Image::new(),
+        symbols: BTreeMap::new(),
+        files: lowered.files,
+        errors: lowered.errors,
+    };
+    if lowered.errors > 0 {
+        return result; // do not pile layout errors on top of syntax errors
+    }
+
+    let stmts = lowered.stmts;
+    let mut floors = vec![0u8; stmts.len()];
+    let mut symbols: HashMap<String, i64> = HashMap::new();
+    let mut settled = false;
+    for _ in 0..MAX_PASSES {
+        let pass = Pass::run(&stmts, &symbols, &mut floors, options.cpu, false);
+        settled = pass.symbols == symbols && !pass.grew;
+        symbols = pass.symbols;
+        if settled {
+            break;
+        }
+    }
+    if !settled {
+        sink.report(Diagnostic::error(
+            "E0017",
+            "the layout does not settle: a symbol depends on the size of the code that uses it",
+        ));
+        result.errors += 1;
+        return result;
+    }
+
+    let last = Pass::run(&stmts, &symbols, &mut floors, options.cpu, true);
+    for diagnostic in last.diags {
+        if diagnostic.severity == Severity::Error {
+            result.errors += 1;
+        }
+        sink.report(diagnostic);
+    }
+    if last.grew {
+        sink.report(Diagnostic::error(
+            "E0017",
+            "internal error: the final pass changed the layout",
+        ));
+        result.errors += 1;
+    }
+    result.image = last.image;
+    result.symbols = last.symbols.into_iter().collect();
+    result
+}
+
+/// The name to give a CPU level in "not available on the ..." errors. (The 65C816 has every
+/// opcode, so it is never the one that refuses.)
+fn cpu_name(level: CpuLevel) -> &'static str {
+    if level == CpuLevel::Nmos6502 {
+        "NMOS 6502"
+    } else {
+        "65C02"
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// One pass over the program.
+
+struct Pass<'a> {
+    cpu: CpuLevel,
+    /// The last pass emits bytes and reports errors; earlier ones tolerate undefined symbols.
+    last: bool,
+    symbols: HashMap<String, i64>,
+    defined: HashSet<String>,
+    floors: &'a mut Vec<u8>,
+    grew: bool,
+    diags: Vec<Diagnostic>,
+    image: Image,
+    pc: i64,
+    m8: bool,
+    x8: bool,
+}
+
+/// Why an instruction could not be selected.
+enum Fail {
+    /// Already reported (an undefined symbol, say).
+    Reported,
+    Error(&'static str, String),
+}
+
+fn fail<T>(code: &'static str, message: impl Into<String>) -> Result<T, Fail> {
+    Err(Fail::Error(code, message.into()))
+}
+
+/// The instruction chosen for a statement.
+struct Chosen {
+    mnemonic: Mnemonic,
+    mode: Mode,
+    operand: i64,
+    /// The operand class to remember as this instruction's floor.
+    class: u8,
+    /// False if the operand used a symbol not yet defined (so the value is a guess).
+    known: bool,
+}
+
+type ModeList = [(Mode, u8)];
+
+const PLAIN: &ModeList = &[(Mode::Direct, 1), (Mode::Absolute, 2), (Mode::Long, 3)];
+const PLAIN_X: &ModeList = &[(Mode::DirectX, 1), (Mode::AbsoluteX, 2), (Mode::LongX, 3)];
+const PLAIN_Y: &ModeList = &[(Mode::DirectY, 1), (Mode::AbsoluteY, 2)];
+const PLAIN_S: &ModeList = &[(Mode::StackRelative, 1)];
+const IND: &ModeList = &[(Mode::DirectIndirect, 1), (Mode::AbsoluteIndirect, 2)];
+const IND_X: &ModeList = &[(Mode::DirectXIndirect, 1), (Mode::AbsoluteXIndirect, 2)];
+const IND_Y: &ModeList = &[(Mode::DirectIndirectY, 1)];
+const IND_S_Y: &ModeList = &[(Mode::StackRelativeIndirectY, 1)];
+const LONG: &ModeList = &[
+    (Mode::DirectIndirectLong, 1),
+    (Mode::AbsoluteIndirectLong, 2),
+];
+const LONG_Y: &ModeList = &[(Mode::DirectIndirectLongY, 1)];
+
+/// `JMP` and `JSR` have long forms under other names.
+fn promote(mnemonic: Mnemonic) -> Option<Mnemonic> {
+    match mnemonic {
+        Mnemonic::JMP => Some(Mnemonic::JML),
+        Mnemonic::JSR => Some(Mnemonic::JSL),
+        _ => None,
+    }
+}
+
+fn has(mnemonic: Mnemonic, mode: Mode) -> bool {
+    opcode_for(mnemonic, mode).is_some()
+}
+
+impl<'a> Pass<'a> {
+    fn run(
+        stmts: &[Stmt],
+        symbols_in: &HashMap<String, i64>,
+        floors: &'a mut Vec<u8>,
+        cpu: CpuLevel,
+        last: bool,
+    ) -> Pass<'a> {
+        let mut pass = Pass {
+            cpu,
+            last,
+            symbols: symbols_in.clone(),
+            defined: HashSet::new(),
+            floors,
+            grew: false,
+            diags: Vec::new(),
+            image: Image::new(),
+            pc: 0,
+            m8: true,
+            x8: true,
+        };
+        for (index, stmt) in stmts.iter().enumerate() {
+            pass.statement(index, stmt);
+        }
+        pass
+    }
+
+    fn error(&mut self, code: &'static str, message: impl Into<String>, loc: Loc) {
+        self.diags
+            .push(Diagnostic::error(code, message).with_span(loc.span()));
+    }
+
+    /// Evaluate; `None` if it failed (and was reported). The flag says "uses an undefined symbol".
+    fn eval(&mut self, expr: &Expr, loc: Loc) -> Option<(i64, bool)> {
+        let mut unresolved = false;
+        let env = Env {
+            symbols: &self.symbols,
+            pc: self.pc,
+            lenient: !self.last,
+        };
+        match expr.eval(&env, &mut unresolved) {
+            Ok(value) => Some((value, unresolved)),
+            Err(e @ EvalError::Undefined(_)) => {
+                self.error("E0011", e.to_string(), loc);
+                None
+            }
+            Err(e) => {
+                self.error("E0016", e.to_string(), loc);
+                None
+            }
+        }
+    }
+
+    fn define(&mut self, name: &str, value: i64, loc: Loc) {
+        if !self.defined.insert(name.to_string()) {
+            self.error("E0010", format!("`{name}` is already defined"), loc);
+        }
+        self.symbols.insert(name.to_string(), value);
+    }
+
+    /// Place bytes at the current address and move on.
+    fn emit(&mut self, bytes: &[u8], loc: Loc) {
+        if self.last {
+            // An address past u32 cannot be placed: `place` refuses it as out of range.
+            let address = u32::try_from(self.pc).unwrap_or(u32::MAX);
+            if let Err(e) = self.image.place(address, bytes) {
+                self.error("E0018", e.to_string(), loc);
+            }
+        }
+        self.pc += bytes.len() as i64;
+    }
+
+    fn statement(&mut self, index: usize, stmt: &Stmt) {
+        let loc = stmt.loc;
+        match &stmt.item {
+            Item::Label(name) => self.define(name, self.pc, loc),
+            Item::Assign(name, expr) => {
+                if let Some((value, _)) = self.eval(expr, loc) {
+                    self.define(name, value, loc);
+                }
+            }
+            Item::Org(expr) => {
+                if let Some((value, _)) = self.eval(expr, loc) {
+                    if (0..=0xFF_FFFF).contains(&value) {
+                        self.pc = value;
+                    } else {
+                        self.error(
+                            "E0012",
+                            format!("`.org` address {value} is outside 0..$FFFFFF"),
+                            loc,
+                        );
+                    }
+                }
+            }
+            Item::Width(change) => match change {
+                WidthChange::A8 => self.m8 = true,
+                WidthChange::A16 => self.m8 = false,
+                WidthChange::I8 => self.x8 = true,
+                WidthChange::I16 => self.x8 = false,
+            },
+            Item::Bytes(bytes) => self.emit(bytes, loc),
+            Item::Data { width, items } => self.data(*width, items, loc),
+            Item::Space { count, fill } => self.space(count, fill.as_ref(), loc),
+            Item::Instr(instr) => self.instruction(index, instr, loc),
+        }
+    }
+
+    fn data(&mut self, width: u8, items: &[DataItem], loc: Loc) {
+        let bits = 8 * u32::from(width);
+        let (min, max) = (-(1i64 << (bits - 1)), (1i64 << bits) - 1);
+        let mut bytes = Vec::new();
+        for item in items {
+            match item {
+                DataItem::Bytes(b) => bytes.extend_from_slice(b),
+                DataItem::Value(expr) => {
+                    let Some((value, unresolved)) = self.eval(expr, loc) else {
+                        continue;
+                    };
+                    if !unresolved && !(min..=max).contains(&value) {
+                        self.error(
+                            "E0012",
+                            format!("{value} does not fit in {width} byte(s)"),
+                            loc,
+                        );
+                    }
+                    bytes.extend_from_slice(&value.to_le_bytes()[..usize::from(width)]);
+                }
+            }
+        }
+        self.emit(&bytes, loc);
+    }
+
+    fn space(&mut self, count: &Expr, fill: Option<&Expr>, loc: Loc) {
+        let Some((count, unresolved)) = self.eval(count, loc) else {
+            return;
+        };
+        let fill = match fill {
+            Some(expr) => match self.eval(expr, loc) {
+                Some((value, _)) if (-128..=255).contains(&value) => value as u8,
+                Some((value, _)) => {
+                    self.error(
+                        "E0012",
+                        format!("fill value {value} does not fit in a byte"),
+                        loc,
+                    );
+                    return;
+                }
+                None => return,
+            },
+            None => 0,
+        };
+        if unresolved {
+            return; // a size that is not known yet: treated as empty until it is
+        }
+        if !(0..=0x100_0000).contains(&count) {
+            self.error("E0012", format!("`.ds` count {count} is out of range"), loc);
+            return;
+        }
+        self.emit(&vec![fill; count as usize], loc);
+    }
+
+    fn instruction(&mut self, index: usize, instr: &Instr, loc: Loc) {
+        let chosen = match self.select(instr, self.floors[index], loc) {
+            Ok(chosen) => chosen,
+            Err(Fail::Reported) => return,
+            Err(Fail::Error(code, message)) => {
+                self.error(code, message, loc);
+                return;
+            }
+        };
+        if chosen.class > self.floors[index] {
+            self.floors[index] = chosen.class;
+            self.grew = true;
+        }
+        let opcode = opcode_for(chosen.mnemonic, chosen.mode).expect("selected modes exist");
+        if !self.cpu.has(opcode) {
+            let name = cpu_name(self.cpu);
+            self.error(
+                "E0013",
+                format!(
+                    "`{}` in this form is not available on the {name}",
+                    chosen.mnemonic
+                ),
+                loc,
+            );
+            return;
+        }
+        let encoded = match encode(
+            chosen.mnemonic,
+            chosen.mode,
+            chosen.operand,
+            self.m8,
+            self.x8,
+        ) {
+            Ok(encoded) => encoded,
+            Err(e) => {
+                // A guess made while symbols are still unknown may not fit; only the last pass counts.
+                if chosen.known {
+                    self.error("E0012", e.to_string(), loc);
+                }
+                // Keep the layout stable: this instruction is as long as its opcode says.
+                let len = m65c816_isa::opcodes::length(opcode, self.m8, self.x8);
+                self.pc += i64::from(len);
+                return;
+            }
+        };
+        if matches!(chosen.mnemonic, Mnemonic::REP | Mnemonic::SEP) && chosen.known {
+            let set = chosen.mnemonic == Mnemonic::SEP;
+            if chosen.operand & 0x20 != 0 {
+                self.m8 = set;
+            }
+            if chosen.operand & 0x10 != 0 {
+                self.x8 = set;
+            }
+        }
+        self.emit(encoded.as_slice(), loc);
+    }
+
+    // --- instruction selection ---
+
+    fn select(&mut self, instr: &Instr, floor: u8, loc: Loc) -> Result<Chosen, Fail> {
+        let mn = instr.mnemonic;
+        let chosen = |mode, operand, class, known| {
+            Ok(Chosen {
+                mnemonic: mn,
+                mode,
+                operand,
+                class,
+                known,
+            })
+        };
+        let value_of = |this: &mut Self, expr: &Expr| this.eval(expr, loc).ok_or(Fail::Reported);
+
+        match &instr.operand {
+            Operand::None => {
+                if let Some(mode) = instr.mode {
+                    return chosen(mode, 0, floor, true);
+                }
+                for mode in [Mode::Implied, Mode::Accumulator] {
+                    if has(mn, mode) {
+                        return chosen(mode, 0, floor, true);
+                    }
+                }
+                if matches!(mn, Mnemonic::BRK | Mnemonic::COP) {
+                    return chosen(Mode::Immediate8, 0, floor, true);
+                }
+                fail("E0003", format!("`{mn}` needs an operand"))
+            }
+            Operand::Immediate(expr) => {
+                let (value, unresolved) = value_of(self, expr)?;
+                let modes = [
+                    Mode::ImmediateM,
+                    Mode::ImmediateX,
+                    Mode::Immediate8,
+                    Mode::Immediate16,
+                ];
+                match modes.into_iter().find(|&m| has(mn, m)) {
+                    Some(mode) => chosen(mode, value, floor, !unresolved),
+                    None => fail("E0014", format!("`{mn}` has no immediate form")),
+                }
+            }
+            Operand::Plain { force, expr, index } => {
+                let force = force.or(instr.suffix);
+                if index.is_none() && force.is_none() {
+                    if let Expr::Name(name) = expr {
+                        if name.eq_ignore_ascii_case("a") && has(mn, Mode::Accumulator) {
+                            return chosen(Mode::Accumulator, 0, floor, true);
+                        }
+                    }
+                    if has(mn, Mode::Relative) || has(mn, Mode::RelativeLong) {
+                        let (target, unresolved) = value_of(self, expr)?;
+                        return self.branch(mn, target, unresolved, floor);
+                    }
+                    if has(mn, Mode::Immediate16) {
+                        let (value, unresolved) = value_of(self, expr)?;
+                        return chosen(Mode::Immediate16, value, floor, !unresolved);
+                    }
+                }
+                let list = match index {
+                    None => PLAIN,
+                    Some(Index::X) => PLAIN_X,
+                    Some(Index::Y) => PLAIN_Y,
+                    Some(Index::S) => PLAIN_S,
+                };
+                let (value, unresolved) = value_of(self, expr)?;
+                sized(
+                    mn,
+                    list,
+                    value,
+                    !unresolved,
+                    expr.literal_digits(),
+                    force,
+                    floor,
+                )
+            }
+            Operand::Indirect { expr, kind } => {
+                let list = match kind {
+                    IndirectKind::Plain => IND,
+                    IndirectKind::X => IND_X,
+                    IndirectKind::Y => IND_Y,
+                    IndirectKind::StackY => IND_S_Y,
+                };
+                let (value, unresolved) = value_of(self, expr)?;
+                sized(
+                    mn,
+                    list,
+                    value,
+                    !unresolved,
+                    expr.literal_digits(),
+                    instr.suffix,
+                    floor,
+                )
+            }
+            Operand::IndirectLong { expr, y } => {
+                let list = if *y { LONG_Y } else { LONG };
+                let (value, unresolved) = value_of(self, expr)?;
+                sized(
+                    mn,
+                    list,
+                    value,
+                    !unresolved,
+                    expr.literal_digits(),
+                    instr.suffix,
+                    floor,
+                )
+            }
+            Operand::BlockMove(source, destination) => {
+                if !has(mn, Mode::BlockMove) {
+                    return fail("E0014", format!("`{mn}` does not take two bank operands"));
+                }
+                let (source, s_unresolved) = value_of(self, source)?;
+                let (destination, d_unresolved) = value_of(self, destination)?;
+                let known = !(s_unresolved || d_unresolved);
+                if known && !((0..=255).contains(&source) && (0..=255).contains(&destination)) {
+                    return fail("E0012", "bank numbers must be 0..255");
+                }
+                // The first operand byte is the destination bank, the second the source.
+                chosen(
+                    Mode::BlockMove,
+                    (destination & 0xFF) | ((source & 0xFF) << 8),
+                    floor,
+                    known,
+                )
+            }
+        }
+    }
+
+    /// A branch to `target`: 8-bit displacement, or (for `BRA`) promoted to `BRL`.
+    fn branch(
+        &mut self,
+        mn: Mnemonic,
+        target: i64,
+        unresolved: bool,
+        floor: u8,
+    ) -> Result<Chosen, Fail> {
+        let pc = self.pc;
+        if has(mn, Mode::Relative) && floor == 0 {
+            let disp = target - (pc + 2);
+            if unresolved || (-128..=127).contains(&disp) {
+                return Ok(Chosen {
+                    mnemonic: mn,
+                    mode: Mode::Relative,
+                    operand: disp,
+                    class: 0,
+                    known: !unresolved,
+                });
+            }
+            if mn != Mnemonic::BRA {
+                return fail(
+                    "E0015",
+                    format!(
+                        "the branch target is {disp} bytes away but `{mn}` reaches only -128..127; branch over a `brl` or `jmp` instead"
+                    ),
+                );
+            }
+        }
+        let long = if mn == Mnemonic::BRA {
+            Mnemonic::BRL
+        } else {
+            mn
+        };
+        let disp = target - (pc + 3);
+        if !unresolved && !(-32768..=32767).contains(&disp) {
+            return fail(
+                "E0015",
+                format!("the branch target is {disp} bytes away, beyond a 16-bit displacement"),
+            );
+        }
+        Ok(Chosen {
+            mnemonic: long,
+            mode: Mode::RelativeLong,
+            operand: disp,
+            class: 1,
+            known: !unresolved,
+        })
+    }
+}
+
+/// Pick the smallest form in `list` that holds `value` (never below `floor`), promoting
+/// `JMP`/`JSR` to `JML`/`JSL` when only the long form will do.
+fn sized(
+    mn: Mnemonic,
+    list: &ModeList,
+    value: i64,
+    known: bool,
+    digits: Option<u8>,
+    force: Option<Force>,
+    floor: u8,
+) -> Result<Chosen, Fail> {
+    if known && value < 0 {
+        return fail("E0012", format!("an address cannot be negative ({value})"));
+    }
+    if known && value > 0xFF_FFFF {
+        return fail(
+            "E0012",
+            format!("${value:X} is outside the 24-bit address space"),
+        );
+    }
+    let need = if !known || value <= 0xFF {
+        0
+    } else if value <= 0xFFFF {
+        1
+    } else {
+        2
+    };
+    // `$0012` was written with four digits: the programmer asked for an absolute address.
+    let hinted = match digits {
+        Some(0..=2) | None => 0,
+        Some(3..=4) => 1,
+        Some(_) => 2,
+    };
+    if let Some(force) = force {
+        if need > force.class() {
+            return fail(
+                "E0012",
+                format!(
+                    "${value:X} does not fit in a {}-byte operand",
+                    force.class() + 1
+                ),
+            );
+        }
+    }
+    let attempt = |want: u8| {
+        let find = |m: Mnemonic| {
+            list.iter()
+                .find(|&&(mode, bytes)| {
+                    let class = bytes - 1;
+                    has(m, mode)
+                        && if force.is_some() {
+                            class == want
+                        } else {
+                            class >= want
+                        }
+                })
+                .map(|&(mode, bytes)| (m, mode, bytes - 1))
+        };
+        find(mn).or_else(|| promote(mn).and_then(find))
+    };
+    let base = force.map_or(need.max(floor), Force::class);
+    let found = if force.is_none() {
+        attempt(base.max(hinted)).or_else(|| attempt(base))
+    } else {
+        attempt(base)
+    };
+    match found {
+        Some((mnemonic, mode, class)) => Ok(Chosen {
+            mnemonic,
+            mode,
+            operand: value,
+            class,
+            known,
+        }),
+        None => fail(
+            "E0014",
+            format!(
+                "`{mn}` has no addressing mode that takes this operand (${value:X} needs {} byte(s))",
+                need + 1
+            ),
+        ),
+    }
+}

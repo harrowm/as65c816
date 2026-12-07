@@ -16,7 +16,17 @@
 //! Today also: [`encode`], the inverse of the instruction table in
 //! [`m65c816-isa`](https://crates.io/crates/m65c816-isa). See `plan.md` for what comes next.
 
+pub mod asm;
 pub mod diag;
 pub mod encode;
+pub mod expr;
+pub mod lexer;
+pub mod lower;
+pub mod opcodes_ext;
 pub mod output;
+pub mod parser;
+pub mod report;
 pub mod source;
+pub mod syntax;
+
+pub use asm::{Assembly, Options, assemble};

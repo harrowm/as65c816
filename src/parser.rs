@@ -1,0 +1,615 @@
+//! The parser: tokens to a lossless syntax tree. Hand-written recursive descent, with a Pratt
+//! loop for expressions. It never fails: bad input becomes `ErrorNode`s plus a [`ParseError`],
+//! and parsing carries on at the next line.
+//!
+//! Grammar (one statement per line):
+//!
+//! ```text
+//! line        = [label] [item] [comment]
+//! label       = IDENT ":"                 -- or any IDENT starting in column 0
+//! item        = IDENT "=" expr            -- assignment (IDENT in column 0)
+//!             | IDENT [".b"|".w"|".l"] [operand]   -- instruction
+//!             | ".name" [arg {"," arg}]   -- directive
+//! operand     = "#" expr
+//!             | "(" expr ")" | "(" expr "," IDENT ")" ["," IDENT]   -- (e) (e,x) (e),y (e,s),y
+//!             | "[" expr "]" ["," IDENT]
+//!             | ["<"|"!"|">"] expr ["," IDENT]     -- e  e,x  e,y  e,s
+//!             | expr "," expr                      -- block move
+//! ```
+//!
+//! A `(` at the start of an operand always means indirect; write `+(1+2)*3` or `0+(...)` for an
+//! expression that starts with a parenthesis.
+
+use rowan::{Checkpoint, GreenNode, GreenNodeBuilder, TextRange, TextSize};
+
+use crate::lexer::{Token, lex};
+use crate::syntax::{SyntaxKind, SyntaxNode};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ParseError {
+    pub range: TextRange,
+    pub message: String,
+}
+
+/// The result of parsing: always a tree, plus whatever went wrong.
+#[derive(Clone, Debug)]
+pub struct Parse {
+    green: GreenNode,
+    pub errors: Vec<ParseError>,
+}
+
+impl Parse {
+    pub fn syntax(&self) -> SyntaxNode {
+        SyntaxNode::new_root(self.green.clone())
+    }
+}
+
+pub fn parse(source: &str) -> Parse {
+    let mut parser = Parser {
+        tokens: lex(source),
+        pos: 0,
+        offset: TextSize::new(0),
+        builder: GreenNodeBuilder::new(),
+        errors: Vec::new(),
+    };
+    parser.root();
+    Parse {
+        green: parser.builder.finish(),
+        errors: parser.errors,
+    }
+}
+
+struct Parser<'a> {
+    tokens: Vec<Token<'a>>,
+    pos: usize,
+    offset: TextSize,
+    builder: GreenNodeBuilder<'static>,
+    errors: Vec<ParseError>,
+}
+
+use SyntaxKind::*;
+
+impl<'a> Parser<'a> {
+    // --- token plumbing ---
+
+    fn peek(&self) -> Option<SyntaxKind> {
+        self.tokens.get(self.pos).map(|t| t.kind)
+    }
+
+    /// The kind of the second non-whitespace token from here.
+    fn peek_second_non_ws(&self) -> Option<SyntaxKind> {
+        self.tokens[self.pos..]
+            .iter()
+            .map(|t| t.kind)
+            .filter(|&k| k != Whitespace)
+            .nth(1)
+    }
+
+    fn at(&self, kind: SyntaxKind) -> bool {
+        self.peek() == Some(kind)
+    }
+
+    fn bump(&mut self) {
+        let token = self.tokens[self.pos];
+        self.builder.token(token.kind.into(), token.text);
+        self.offset += TextSize::of(token.text);
+        self.pos += 1;
+    }
+
+    fn skip_ws(&mut self) {
+        while self.at(Whitespace) {
+            self.bump();
+        }
+    }
+
+    fn start(&mut self, kind: SyntaxKind) {
+        self.builder.start_node(kind.into());
+    }
+
+    fn finish(&mut self) {
+        self.builder.finish_node();
+    }
+
+    fn error_here(&mut self, message: impl Into<String>) {
+        let len = self
+            .tokens
+            .get(self.pos)
+            .map_or(TextSize::new(0), |t| TextSize::of(t.text));
+        self.errors.push(ParseError {
+            range: TextRange::at(self.offset, len),
+            message: message.into(),
+        });
+    }
+
+    // --- structure ---
+
+    fn root(&mut self) {
+        self.start(Root);
+        while self.pos < self.tokens.len() {
+            self.line();
+        }
+        self.finish();
+    }
+
+    fn line(&mut self) {
+        self.start(Line);
+        let column_zero = self.at(Ident);
+        self.skip_ws();
+        if self.at(Ident) {
+            match self.peek_second_non_ws() {
+                Some(Colon) => self.label(),
+                Some(Eq) if column_zero => self.assign(),
+                _ if column_zero => self.label(),
+                _ => {}
+            }
+            self.skip_ws();
+        }
+        match self.peek() {
+            Some(Ident) => self.instruction(),
+            Some(DotIdent) => self.directive(),
+            _ => {}
+        }
+        self.skip_ws();
+        if self.at(Comment) {
+            self.bump();
+        }
+        self.end_of_line();
+        self.finish();
+    }
+
+    /// Whatever is left on the line must be nothing: otherwise an error, and skip it.
+    fn end_of_line(&mut self) {
+        if !matches!(self.peek(), None | Some(Newline)) {
+            self.error_here("unexpected text at the end of the line");
+            self.start(ErrorNode);
+            while !matches!(self.peek(), None | Some(Newline)) {
+                self.bump();
+            }
+            self.finish();
+        }
+        if self.at(Newline) {
+            self.bump();
+        }
+    }
+
+    fn label(&mut self) {
+        self.start(Label);
+        self.bump(); // the name
+        self.skip_ws();
+        if self.at(Colon) {
+            self.bump();
+        }
+        self.finish();
+    }
+
+    fn assign(&mut self) {
+        self.start(Assign);
+        self.bump(); // the name
+        self.skip_ws();
+        self.bump(); // =
+        self.expr();
+        self.finish();
+    }
+
+    fn instruction(&mut self) {
+        self.start(Instruction);
+        self.bump(); // the mnemonic
+        if self.at(DotIdent) {
+            self.bump(); // a size suffix: lda.w
+        }
+        self.skip_ws();
+        if !matches!(self.peek(), None | Some(Newline) | Some(Comment)) {
+            self.operand();
+        }
+        self.finish();
+    }
+
+    fn directive(&mut self) {
+        self.start(Directive);
+        self.bump(); // .name
+        self.skip_ws();
+        if !matches!(self.peek(), None | Some(Newline) | Some(Comment)) {
+            loop {
+                self.expr();
+                self.skip_ws();
+                if self.at(Comma) {
+                    self.bump();
+                } else {
+                    break;
+                }
+            }
+        }
+        self.finish();
+    }
+
+    // --- operands ---
+
+    fn operand(&mut self) {
+        match self.peek() {
+            Some(Hash) => {
+                self.start(OperandImmediate);
+                self.bump();
+                self.expr();
+                self.finish();
+            }
+            Some(LParen) => self.indirect(),
+            Some(LBracket) => self.indirect_long(),
+            _ => self.plain(),
+        }
+    }
+
+    /// `(e)`, `(e,x)`, `(e),y`, `(e,s),y`
+    fn indirect(&mut self) {
+        self.start(OperandIndirect);
+        self.bump(); // (
+        self.expr();
+        self.skip_ws();
+        if self.at(Comma) {
+            self.bump();
+            self.index_register();
+        }
+        self.skip_ws();
+        self.expect(RParen, "expected `)`");
+        self.skip_ws();
+        if self.at(Comma) {
+            self.bump();
+            self.index_register();
+        }
+        self.finish();
+    }
+
+    /// `[e]`, `[e],y`
+    fn indirect_long(&mut self) {
+        self.start(OperandIndirectLong);
+        self.bump(); // [
+        self.expr();
+        self.skip_ws();
+        self.expect(RBracket, "expected `]`");
+        self.skip_ws();
+        if self.at(Comma) {
+            self.bump();
+            self.index_register();
+        }
+        self.finish();
+    }
+
+    /// `[prefix] e [,x|,y|,s]`, or `e,e` (block move).
+    fn plain(&mut self) {
+        let checkpoint = self.builder.checkpoint();
+        let mut node = OperandPlain;
+        if matches!(self.peek(), Some(Lt | Bang | Gt)) {
+            self.start_at(checkpoint, OperandPlain);
+            self.start(SizePrefix);
+            self.bump();
+            self.finish();
+            self.expr();
+        } else {
+            self.expr();
+            self.skip_ws();
+            // Is the part after a comma an index register, or a second expression?
+            if self.at(Comma) && !self.comma_is_index() {
+                node = OperandBlockMove;
+            }
+            self.start_at(checkpoint, node);
+        }
+        self.skip_ws();
+        if self.at(Comma) {
+            self.bump();
+            self.skip_ws();
+            if node == OperandBlockMove {
+                self.expr();
+            } else {
+                self.index_register();
+            }
+        }
+        self.finish();
+    }
+
+    /// After a comma: is the next thing `x`, `y` or `s` (and nothing longer)?
+    fn comma_is_index(&self) -> bool {
+        let mut rest = self.tokens[self.pos..]
+            .iter()
+            .filter(|t| t.kind != Whitespace)
+            .skip(1);
+        match rest.next() {
+            Some(t) if t.kind == Ident => {
+                matches!(t.text.to_ascii_lowercase().as_str(), "x" | "y" | "s")
+            }
+            _ => false,
+        }
+    }
+
+    fn index_register(&mut self) {
+        self.skip_ws();
+        if self.at(Ident) {
+            self.bump();
+        } else {
+            self.error_here("expected an index register (x, y or s)");
+        }
+    }
+
+    fn expect(&mut self, kind: SyntaxKind, message: &str) {
+        if self.at(kind) {
+            self.bump();
+        } else {
+            self.error_here(message);
+        }
+    }
+
+    // --- expressions ---
+
+    fn start_at(&mut self, checkpoint: Checkpoint, kind: SyntaxKind) {
+        self.builder.start_node_at(checkpoint, kind.into());
+    }
+
+    fn expr(&mut self) {
+        self.expr_bp(0);
+    }
+
+    fn expr_bp(&mut self, min_bp: u8) {
+        let checkpoint = self.builder.checkpoint();
+        self.skip_ws();
+        match self.peek() {
+            Some(Minus | Plus | Tilde | Lt | Gt | Caret) => {
+                self.start_at(checkpoint, Unary);
+                self.bump();
+                self.expr_bp(PREFIX_BP);
+                self.finish();
+            }
+            Some(Number | Char) => {
+                self.start_at(checkpoint, Literal);
+                self.bump();
+                self.finish();
+            }
+            Some(Ident) => {
+                self.start_at(checkpoint, NameRef);
+                self.bump();
+                self.finish();
+            }
+            Some(Star) => {
+                self.start_at(checkpoint, PcRef);
+                self.bump();
+                self.finish();
+            }
+            Some(Str) => {
+                self.start_at(checkpoint, StringLit);
+                self.bump();
+                self.finish();
+            }
+            Some(LParen) => {
+                self.start_at(checkpoint, Paren);
+                self.bump();
+                self.expr();
+                self.skip_ws();
+                self.expect(RParen, "expected `)`");
+                self.finish();
+            }
+            _ => {
+                self.error_here("expected an expression");
+                self.start_at(checkpoint, ErrorNode);
+                if !matches!(self.peek(), None | Some(Newline | Comment | Comma)) {
+                    self.bump();
+                }
+                self.finish();
+                return;
+            }
+        }
+        loop {
+            self.skip_ws();
+            let Some((left_bp, right_bp)) = self.peek().and_then(binding_power) else {
+                break;
+            };
+            if left_bp < min_bp {
+                break;
+            }
+            self.start_at(checkpoint, Binary);
+            self.bump();
+            self.expr_bp(right_bp);
+            self.finish();
+        }
+    }
+}
+
+const PREFIX_BP: u8 = 14;
+
+/// Left and right binding power of a binary operator (all left-associative).
+fn binding_power(kind: SyntaxKind) -> Option<(u8, u8)> {
+    let level = match kind {
+        Pipe => 1,
+        Caret => 2,
+        Amp => 3,
+        Shl | Shr => 4,
+        Plus | Minus => 5,
+        Star | Slash => 6,
+        _ => return None,
+    };
+    Some((level * 2, level * 2 + 1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The tree as indented text, without whitespace tokens.
+    fn dump(source: &str) -> String {
+        fn walk(node: &SyntaxNode, depth: usize, out: &mut String) {
+            use rowan::NodeOrToken::*;
+            for child in node.children_with_tokens() {
+                match child {
+                    Node(n) => {
+                        out.push_str(&format!("{}{:?}\n", "  ".repeat(depth), n.kind()));
+                        walk(&n, depth + 1, out);
+                    }
+                    Token(t) if t.kind() != Whitespace && t.kind() != Newline => {
+                        out.push_str(&format!(
+                            "{}{:?} {:?}\n",
+                            "  ".repeat(depth),
+                            t.kind(),
+                            t.text()
+                        ));
+                    }
+                    Token(_) => {}
+                }
+            }
+        }
+        let parse = parse(source);
+        let mut out = String::new();
+        walk(&parse.syntax(), 0, &mut out);
+        out
+    }
+
+    fn errors(source: &str) -> Vec<String> {
+        parse(source)
+            .errors
+            .into_iter()
+            .map(|e| e.message)
+            .collect()
+    }
+
+    fn kinds_of_lines(source: &str) -> Vec<Vec<SyntaxKind>> {
+        parse(source)
+            .syntax()
+            .children()
+            .map(|line| line.children().map(|c| c.kind()).collect())
+            .collect()
+    }
+
+    #[test]
+    fn the_tree_is_lossless() {
+        for source in [
+            "",
+            "start: lda #$12 ; hi\n  sta $2100,x\n\n.org $8000\nx = 1+2*3\n",
+            "lda ( $10 ) , y",
+            "bad ` stuff\n(((\n",
+            "\r\nlda\r\n",
+        ] {
+            assert_eq!(
+                parse(source).syntax().text().to_string(),
+                source,
+                "{source:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn labels_instructions_directives_assignments() {
+        use SyntaxKind::*;
+        assert_eq!(
+            kinds_of_lines(
+                "start:\nloop: nop\n  nop\n.org $8000\nname = 5\nbare_label\n    lda #1\n"
+            ),
+            [
+                vec![Label],
+                vec![Label, Instruction],
+                vec![Instruction],
+                vec![Directive],
+                vec![Assign],
+                vec![Label],
+                vec![Instruction],
+            ]
+        );
+    }
+
+    #[test]
+    fn a_label_in_column_zero_needs_no_colon_but_indented_names_are_instructions() {
+        use SyntaxKind::*;
+        assert_eq!(
+            kinds_of_lines("name\n name\n name: nop"),
+            [vec![Label], vec![Instruction], vec![Label, Instruction]]
+        );
+    }
+
+    #[test]
+    fn operand_forms() {
+        use SyntaxKind::*;
+        let operand_kind = |text: &str| {
+            let tree = parse(text).syntax();
+            let instr = tree
+                .descendants()
+                .find(|n| n.kind() == Instruction)
+                .unwrap();
+            instr.children().next().map(|n| n.kind())
+        };
+        assert_eq!(operand_kind(" nop"), None);
+        assert_eq!(operand_kind(" lda #1"), Some(OperandImmediate));
+        assert_eq!(operand_kind(" lda $10"), Some(OperandPlain));
+        assert_eq!(operand_kind(" lda $10,x"), Some(OperandPlain));
+        assert_eq!(operand_kind(" lda <$10"), Some(OperandPlain));
+        assert_eq!(operand_kind(" lda ($10)"), Some(OperandIndirect));
+        assert_eq!(operand_kind(" lda ($10,x)"), Some(OperandIndirect));
+        assert_eq!(operand_kind(" lda ($10),y"), Some(OperandIndirect));
+        assert_eq!(operand_kind(" lda ($10,s),y"), Some(OperandIndirect));
+        assert_eq!(operand_kind(" lda [$10]"), Some(OperandIndirectLong));
+        assert_eq!(operand_kind(" lda [$10],y"), Some(OperandIndirectLong));
+        assert_eq!(operand_kind(" mvn $7e,$7f"), Some(OperandBlockMove));
+        assert_eq!(operand_kind(" lda.w $10"), Some(OperandPlain));
+    }
+
+    #[test]
+    fn expression_precedence_and_associativity() {
+        assert_eq!(
+            dump("x = 1+2*3\n"),
+            "Line\n  Assign\n    Ident \"x\"\n    Eq \"=\"\n    Binary\n      Literal\n        Number \"1\"\n      Plus \"+\"\n      Binary\n        Literal\n          Number \"2\"\n        Star \"*\"\n        Literal\n          Number \"3\"\n"
+        );
+        // 8-2-1 is (8-2)-1: the left operand of the outer `-` is a Binary.
+        let tree = parse("x = 8-2-1").syntax();
+        let outer = tree.descendants().find(|n| n.kind() == Binary).unwrap();
+        assert_eq!(outer.first_child().unwrap().kind(), Binary);
+        assert_eq!(outer.last_child().unwrap().kind(), Literal);
+        // `a | b & c` is `a | (b & c)`: & binds tighter.
+        let tree = parse("x = 1|2&3").syntax();
+        let outer = tree.descendants().find(|n| n.kind() == Binary).unwrap();
+        assert_eq!(outer.last_child().unwrap().kind(), Binary);
+    }
+
+    #[test]
+    fn unary_paren_and_pc() {
+        assert!(errors("x = -(1+2)*3\n").is_empty());
+        assert!(errors("x = <label+*\n").is_empty());
+        assert!(errors(" lda #<label\n lda #>label\n lda #^label\n").is_empty());
+        assert!(errors(" bra *+4\n").is_empty());
+    }
+
+    #[test]
+    fn directives_take_expressions_and_strings() {
+        assert!(errors(".db 1, $2, \"hi\", 'c'\n.dw label, label+1\n").is_empty());
+        let tree = parse(".db \"hi\"").syntax();
+        assert!(tree.descendants().any(|n| n.kind() == StringLit));
+    }
+
+    #[test]
+    fn errors_are_reported_and_parsing_continues() {
+        assert_eq!(errors(" lda ($10\n nop\n"), ["expected `)`"]);
+        assert_eq!(errors(" lda [$10\n"), ["expected `]`"]);
+        assert_eq!(errors(" lda $10,\n"), ["expected an expression"]);
+        assert_eq!(
+            errors(" lda ($10,)\n"),
+            ["expected an index register (x, y or s)"]
+        );
+        assert_eq!(errors(" lda #\n"), ["expected an expression"]);
+        assert_eq!(
+            errors(" lda $10 $20\n"),
+            ["unexpected text at the end of the line"]
+        );
+        assert_eq!(errors(" lda 1 +\n"), ["expected an expression"]);
+        // A bad line does not stop the next one.
+        let parse = parse(" lda ($10\n nop\n");
+        assert_eq!(parse.syntax().children().count(), 2);
+        assert_eq!(parse.errors.len(), 1);
+    }
+
+    #[test]
+    fn error_ranges_point_at_the_problem() {
+        let result = parse("nop\n lda #\n");
+        assert_eq!(result.errors.len(), 1);
+        // The error is at the newline after `#`, offset 10.
+        assert_eq!(u32::from(result.errors[0].range.start()), 10);
+    }
+
+    #[test]
+    fn a_stray_token_in_an_expression_is_consumed() {
+        let result = parse(" lda #`\n nop\n");
+        assert_eq!(result.errors.len(), 1);
+        assert_eq!(result.syntax().text().to_string(), " lda #`\n nop\n");
+    }
+}
