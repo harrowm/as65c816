@@ -213,6 +213,9 @@ pub(crate) enum Item {
     FreeAt(Expr),
     PushPc,
     PullPc,
+    /// asar's `pushbase` / `pullbase`: remember the address the program sees, and go back to it.
+    PushBase,
+    PullBase,
     /// asar's `lorom`, `hirom`, ...: how addresses map to the ROM file.
     Mapper(crate::rom::Mapper),
     /// asar's `check bankcross`: `None` (off), the full banks, or the half banks.
@@ -1820,8 +1823,10 @@ impl Lowerer<'_> {
             ".autoclean_jsl" => Some(Item::AutoClean(Some(0x22), self.expr(&args[0], loc)?)),
             ".autoclean_dl" => Some(Item::AutoClean(None, self.expr(&args[0], loc)?)),
             ".autoclean" => Some(Item::FreeAt(self.expr(&args[0], loc)?)),
-            ".pushpc" | ".pushbase" => Some(Item::PushPc),
-            ".pullpc" | ".pullbase" => Some(Item::PullPc),
+            ".pushpc" => Some(Item::PushPc),
+            ".pullpc" => Some(Item::PullPc),
+            ".pushbase" => Some(Item::PushBase),
+            ".pullbase" => Some(Item::PullBase),
             ".warnings" | ".check" | ".asar" | ".optimize" | ".warn" | ".print" => None,
             ".pushns" => {
                 let saved = (std::mem::take(&mut self.ns_list), self.ns_nested);
@@ -2071,6 +2076,54 @@ impl Lowerer<'_> {
                     a.eq_ignore_ascii_case(&b)
                 };
                 number(i64::from(equal))
+            }
+            (
+                "readfile1" | "readfile2" | "readfile3" | "readfile4" | "canreadfile1"
+                | "canreadfile2" | "canreadfile3" | "canreadfile4" | "canreadfile" | "filesize"
+                | "getfilestatus",
+                1..=3,
+            ) if self.cache.asar => {
+                let file = text_of(self, &args[0])?;
+                let mut numbers = Vec::new();
+                for a in &args[1..] {
+                    let e = self.expr(a, loc)?;
+                    numbers.push(self.known_value(&e, loc)?);
+                }
+                let current = self.files[loc.file.0 as usize].name.clone();
+                let bytes = self.loader.load(&file, Some(&current)).ok().map(|l| l.bytes);
+                let read = |width: usize, at: i64| -> Option<i64> {
+                    let at = usize::try_from(at).ok()?;
+                    let b = bytes.as_ref()?.get(at..at.checked_add(width)?)?;
+                    Some(b.iter().rev().fold(0i64, |sum, b| sum << 8 | i64::from(*b)))
+                };
+                let width = name.as_bytes().last().filter(|b| b.is_ascii_digit()).map(|b| usize::from(b - b'0'));
+                let value = match (name.as_str(), numbers.as_slice()) {
+                    ("filesize", []) => bytes.as_ref().map_or(0, |b| b.len() as i64),
+                    ("getfilestatus", []) => i64::from(bytes.is_none()),
+                    ("canreadfile", [at, len]) => i64::from(
+                        bytes.as_ref().is_some_and(|b| {
+                            usize::try_from(*at).ok().zip(usize::try_from(*len).ok()).is_some_and(|(a, l)| a.saturating_add(l) <= b.len())
+                        }),
+                    ),
+                    (n, [at]) if n.starts_with("canreadfile") => {
+                        i64::from(read(width?, *at).is_some())
+                    }
+                    (n, [at]) if n.starts_with("readfile") => match read(width?, *at) {
+                        Some(v) => v,
+                        None => {
+                            self.error("E0004", format!("cannot read from `{file}` at {at}"), Some(loc));
+                            return None;
+                        }
+                    },
+                    (n, [at, default]) if n.starts_with("readfile") => {
+                        read(width?, *at).unwrap_or(*default)
+                    }
+                    _ => {
+                        self.error("E0003", format!("`{name}` is used wrongly"), Some(loc));
+                        return None;
+                    }
+                };
+                number(value)
             }
             ("bank", 1) => Some(Expr::Unary(UnOp::Bank, Box::new(self.expr(&args[0], loc)?))),
             ("pc", 0) => Some(Expr::Pc),

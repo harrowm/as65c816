@@ -160,14 +160,16 @@ impl Lowerer<'_> {
             }
         }
         if depth > 32 || !text.contains('!') {
-            return text.replace("\\!", "!");
+            return text.replace("\\!", "\u{3}");
         }
         let mut out = String::new();
         let mut rest = text;
         while let Some(at) = rest.find('!') {
-            if rest[..at].ends_with('\\') {
+            let slashes = rest[..at].chars().rev().take_while(|c| *c == '\\').count();
+            if slashes % 2 == 1 {
+                // `\!`: a plain `!` (kept apart so that it is not expanded again).
                 out.push_str(&rest[..at - 1]);
-                out.push('!');
+                out.push('\u{3}');
                 rest = &rest[at + 1..];
                 continue;
             }
@@ -496,7 +498,7 @@ impl Lowerer<'_> {
             ctx.buf.push('\n');
             ctx.cur += 1;
         }
-        ctx.buf.push_str(text);
+        ctx.buf.push_str(&text.replace('\u{3}', "!"));
         ctx.buf.push('\n');
         ctx.cur += 1;
     }
@@ -506,6 +508,7 @@ impl Lowerer<'_> {
         let loc = self.line_loc(ctx_id, line);
         let indexed = self.expand_struct_index(text);
         let text = indexed.as_deref().unwrap_or(text);
+        let text = &text.replace('\u{3}', "!");
         let parsed = self.cache.parse(&format!("db {text}"));
         let syntax = parsed.syntax();
         let node = syntax
@@ -854,6 +857,9 @@ impl Lowerer<'_> {
             }
             "warnings" | "check" | "asar" | "warn" | "print" | "arch" | "includeonce"
             | "pushtable" | "pulltable" | "cleartable" => {
+                if matches!(word.as_str(), "pushtable" | "pulltable" | "cleartable") {
+                    self.flush(ctx, current); // what came before used the old table
+                }
                 match word.as_str() {
                     "pushtable" => self.table_stack.push(self.char_table.clone()),
                     "pulltable" => {
@@ -898,6 +904,12 @@ impl Lowerer<'_> {
                 if word == "includeonce" {
                     self.once.insert(normalize_path(&ctx.name));
                 }
+                return;
+            }
+            "undef" => {
+                self.flush(ctx, current);
+                let name = rest.trim().trim_matches('"').trim_start_matches('!');
+                self.defines.remove(name);
                 return;
             }
             "org" | "base" if !rest.eq_ignore_ascii_case("off") => {
@@ -952,6 +964,7 @@ impl Lowerer<'_> {
             );
             return;
         }
+        self.flush(ctx, current); // `defined()` in what came before
         let quoted = value.trim();
         if quoted.len() >= 2
             && quoted.starts_with('"')
@@ -1190,6 +1203,7 @@ impl Lowerer<'_> {
         let mut word = String::new();
         let flush = |word: &mut String, out: &mut String| {
             match params.iter().position(|p| p == word) {
+                Some(i) if args[i].trim_start().starts_with('"') => out.push_str(&args[i]),
                 Some(i) => {
                     out.push('(');
                     out.push_str(&args[i]);

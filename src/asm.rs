@@ -379,6 +379,7 @@ struct Pass<'a> {
     in_block: Option<(usize, i64)>,
     /// Where the last `prot` ended, so that another one carries on from it.
     prot_end: Option<i64>,
+    base_stack: Vec<i64>,
     /// asar: `check bankcross`, and where the code since the last `org` began.
     bank_check: Option<bool>,
     /// asar's optimizer settings: dp (0 none, 1 ram, 2 always), address (0 default, 1 ram, 2
@@ -525,6 +526,7 @@ impl<'a> Pass<'a> {
             free_in: free.clone(),
             in_block: None,
             prot_end: None,
+            base_stack: Vec::new(),
             bank_check: Some(false),
             opt_dp: 0,
             opt_addr: 0,
@@ -1119,6 +1121,15 @@ impl<'a> Pass<'a> {
                         .push((self.mapper, crate::freespace::Event::Remove(value)));
                 }
             }
+            Item::PushBase => self.base_stack.push(self.pc),
+            Item::PullBase => match self.base_stack.pop() {
+                Some(value) => {
+                    self.shift += value - self.pc;
+                    self.pc = value;
+                    self.region_start = value;
+                }
+                None => self.error("E0003", "`pullbase` without a `pushbase`", loc),
+            },
             Item::PushPc => {
                 self.pc_stack.push((self.pc, self.shift, self.in_block));
                 self.in_block = None;
