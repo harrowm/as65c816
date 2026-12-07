@@ -252,3 +252,22 @@ fn align_pads_to_a_multiple() {
     assert_eq!(codes(" .align\n"), ["E0003"]);
     assert_eq!(codes(" .align 4, 300\n"), ["E0012"]);
 }
+
+#[test]
+fn binary_operators_group_to_the_left() {
+    // Equal precedence is read left to right: (10-3)-2, (100/10)/5, (1<<2)<<1.
+    assert_eq!(
+        bytes(".db 10-3-2, 100/10/5, 1<<2<<1, 64>>2>>1"),
+        [5, 2, 8, 8]
+    );
+    assert_eq!(bytes(".db 2*3*4, 20-4+1, 7&3&1"), [24, 17, 1]);
+}
+
+#[test]
+fn only_a_name_in_the_first_column_is_assigned() {
+    // `x = 5` at the start of the line defines x; indented, `x` would be an instruction.
+    assert_eq!(bytes("x = 5\n .db x"), [5]);
+    assert!(!codes(" x = 5\n").is_empty());
+    assert!(!codes(" x := 5\n").is_empty());
+    assert!(!codes(" x .set 5\n").is_empty());
+}

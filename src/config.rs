@@ -105,4 +105,11 @@ mod tests {
         );
         assert!(err("not toml at all [").len() > 5);
     }
+
+    #[test]
+    fn an_area_may_end_exactly_at_the_top_of_the_address_space() {
+        assert!(parse_layout("[[area]]\nname='A'\nstart=0xFF0000\nsize=0x10000\n").is_ok());
+        let e = parse_layout("[[area]]\nname='A'\nstart=0xFF0000\nsize=0x10001\n").unwrap_err();
+        assert!(e.contains("24-bit"), "{e}");
+    }
 }

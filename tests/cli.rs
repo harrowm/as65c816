@@ -249,6 +249,16 @@ fn the_title_defaults_to_the_file_name_and_hirom_is_available() {
     assert_eq!(rom.len(), 0x10000);
     assert_eq!(&rom[0xFFC0..0xFFC4], b"DEMO");
     assert_eq!(rom[0xFFC0 + 0x15], 0x21);
+    // Spaces in the name stay; anything that is not printable ASCII is left out.
+    let source = dir.file("my g\u{e4}me 2.s", ".org $C00000\n nop\n");
+    as65c816()
+        .arg("build")
+        .arg(&source)
+        .args(["--format", "snes", "--map", "hirom"])
+        .assert()
+        .success();
+    let rom = std::fs::read(dir.0.join("my g\u{e4}me 2.sfc")).unwrap();
+    assert_eq!(&rom[0xFFC0..0xFFC0 + 21], b"MY GME 2             ");
 }
 
 #[test]
@@ -503,7 +513,13 @@ fn fmt_prints_checks_and_rewrites() {
         .arg(&tidy)
         .assert()
         .code(1);
-    assert!(stderr_of(&assert).contains("would reformat"));
+    // It names the file that would change, and not the one that would not.
+    let stderr = stderr_of(&assert);
+    assert!(
+        stderr.contains("would reformat") && stderr.contains("a.s"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("b.s"), "{stderr}");
     assert_eq!(std::fs::read_to_string(&messy).unwrap(), " LDA   #1 ;x\n");
     // --write rewrites in place, and for several files.
     as65c816()
