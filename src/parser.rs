@@ -286,7 +286,7 @@ impl<'a> Parser<'a> {
             // `#name:` is a label that does not become the parent of the `.sub` labels after it.
             self.start(Label);
             self.bump();
-            if self.at(Ident) {
+            if self.at(Ident) || self.at(DotIdent) {
                 self.bump();
             }
             if self.at(Colon) {

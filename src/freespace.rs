@@ -314,13 +314,13 @@ impl Rom {
                     fsbyte,
                 )
             }
-            Mapper::Sa1Rom => {
-                const BANKS: [usize; 8] = [0, 0x10_0000, 0, 0, 0x20_0000, 0x30_0000, 0, 0];
+            Mapper::Sa1Rom(b) => {
+                let banks = crate::rom::sa1_banks(b);
                 let mut expand = auto_expand;
                 loop {
                     let len = self.data.len();
                     let mut next = None;
-                    for (i, &bank) in BANKS.iter().enumerate() {
+                    for (i, &bank) in banks.iter().enumerate() {
                         if i & 2 != 0 {
                             continue;
                         }

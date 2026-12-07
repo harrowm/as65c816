@@ -314,6 +314,7 @@ pub(crate) fn lower(
         macro_rest: Vec::new(),
         warn_depth: 0,
         xkas: false,
+        macro_calls: 0,
         repeat_next: None,
         struct_pos: 0x8000,
         table_stack: Vec::new(),
@@ -518,6 +519,8 @@ struct Lowerer<'a> {
     warn_depth: usize,
     /// asar's `;@xkas` mode, and a `rep N` waiting for the statement it repeats.
     xkas: bool,
+    /// How many macros asar has run (each one's `?labels` are its own).
+    macro_calls: usize,
     repeat_next: Option<i64>,
     /// asar: where the last `org` or `base` put the program counter (a struct without an
     /// address starts there).
@@ -1947,6 +1950,15 @@ impl Lowerer<'_> {
                 Some(Item::Space { count, fill })
             }
             ".fastrom" => None,
+            ".sa1rom" if !args.is_empty() => {
+                let mut banks = [0u8, 1, 2, 3];
+                for (slot, arg) in banks.iter_mut().zip(&args) {
+                    let e = self.expr(arg, loc)?;
+                    *slot = u8::try_from(self.known_value(&e, loc)?).unwrap_or(0);
+                }
+                self.mapper = crate::rom::Mapper::Sa1Rom(banks);
+                Some(Item::Mapper(self.mapper))
+            }
             ".lorom" | ".hirom" | ".exlorom" | ".exhirom" | ".sa1rom" | ".sfxrom" | ".norom" => {
                 crate::rom::Mapper::from_directive(&name[1..])
                     .inspect(|m| self.mapper = *m)

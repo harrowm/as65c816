@@ -23,6 +23,99 @@ pub(super) struct AsarMacro {
     body: Vec<String>,
 }
 
+/// The `?labels` of one run of a macro: names of its own, and `?-` / `?+` that look back and
+/// forward only within it.
+struct MacroLabels {
+    id: usize,
+    last: String,
+    minus: usize,
+    plus: usize,
+}
+
+impl MacroLabels {
+    fn new(id: usize) -> Self {
+        MacroLabels {
+            id,
+            last: String::new(),
+            minus: 0,
+            plus: 0,
+        }
+    }
+
+    /// The statement with each `?name` made unique to this run.
+    fn rewrite(&mut self, stmt: &str) -> String {
+        if !stmt.contains('?') || stmt.trim_start().starts_with("global") {
+            return stmt.to_string();
+        }
+        let chars: Vec<char> = stmt.chars().collect();
+        let mut out = String::new();
+        let mut quote = false;
+        let mut i = 0;
+        while i < chars.len() {
+            let c = chars[i];
+            if c == '"' {
+                quote = !quote;
+            }
+            let before_ok = i == 0 || !(chars[i - 1].is_alphanumeric() || chars[i - 1] == '_');
+            if c == '?' && !quote && before_ok && i + 1 < chars.len() {
+                let next = chars[i + 1];
+                let defines = |from: usize| chars.get(from) == Some(&':');
+                if next == '-' || next == '+' {
+                    let run = chars[i + 1..].iter().take_while(|x| **x == next).count();
+                    let defining = defines(i + 1 + run);
+                    let counter = if next == '-' { &mut self.minus } else { &mut self.plus };
+                    // A label is made by `?-:`; `?-` looks at the last of them, and `?+` the next.
+                    let n = if defining || next == '+' {
+                        if defining { *counter += 1; }
+                        *counter + usize::from(!defining)
+                    } else {
+                        (*counter + 1).saturating_sub(run)
+                    };
+                    let kind = if next == '-' { 'm' } else { 'p' };
+                    let name = format!("__m{}_{kind}{n}", self.id);
+                    if defining {
+                        out.push('#');
+                    }
+                    out.push_str(&name);
+                    i += 1 + run;
+                    continue;
+                }
+                if next.is_alphabetic() || next == '_' || next == '.' {
+                    let mut j = i + 1;
+                    let sub = next == '.';
+                    if sub {
+                        j += 1;
+                    }
+                    let start = j;
+                    while j < chars.len() && (chars[j].is_alphanumeric() || chars[j] == '_') {
+                        j += 1;
+                    }
+                    let word: String = chars[start..j].iter().collect();
+                    let full = if sub {
+                        format!("{}_{word}", self.last)
+                    } else {
+                        word.clone()
+                    };
+                    let name = format!("__m{}_{full}", self.id);
+                    let defining = chars.get(j) == Some(&':');
+                    if defining {
+                        out.push('#');
+                        if !sub {
+                            self.last = word;
+                        }
+                    }
+                    out.push_str(&name);
+                    i = j;
+                    continue;
+                }
+            }
+            out.push(c);
+            i += 1;
+        }
+        out
+    }
+}
+
 /// A statement and the line it was on.
 type Line = (usize, String);
 
@@ -1168,8 +1261,12 @@ impl Lowerer<'_> {
         self.flush(ctx, current);
         let rest: Vec<String> = args.split_off(fixed);
         let mut body: Vec<Line> = Vec::new();
+        self.macro_calls += 1;
+        let mut labels = MacroLabels::new(self.macro_calls);
+        let saved_sublabels = self.sublabels.clone();
         for stmt in &def.body {
-            let text = self.macro_text(stmt, &def.params, &args, &rest);
+            let stmt = labels.rewrite(stmt);
+            let text = self.macro_text(&stmt, &def.params, &args, &rest);
             body.extend(statements_of(&text).into_iter().map(|s| (line, s)));
         }
         self.macro_rest.push(rest);
@@ -1182,7 +1279,9 @@ impl Lowerer<'_> {
         } else {
             self.exec(ctx, &body, &file, depth + 1);
         }
+        self.flush(ctx, &file); // its labels are made before the `.sub` context is put back
         self.macro_rest.pop();
+        self.sublabels = saved_sublabels;
     }
 
     /// `<...[n]>` and `<!define>` in a macro's line, when the line is run (the defines and the

@@ -45,11 +45,19 @@ pub enum Mapper {
     ExLoRom,
     ExHiRom,
     SfxRom,
-    /// SA-1 with the default bank assignment (the four 1 MiB blocks in order).
-    Sa1Rom,
+    /// SA-1: which 1 MiB block of the file each of the four mapped banks shows (`0,1,2,3` unless
+    /// `sa1rom` says otherwise).
+    Sa1Rom([u8; 4]),
     /// SA-1 with the whole ROM mapped (`fullsa1rom`).
     BigSa1Rom,
     NoRom,
+}
+
+/// The file offset of each of the eight 1 MiB windows of the SA-1's map (the unused ones are
+/// beyond any file).
+pub fn sa1_banks(blocks: [u8; 4]) -> [usize; 8] {
+    let at = |i: usize| usize::from(blocks[i]) << 20;
+    [at(0), at(1), usize::MAX, usize::MAX, at(2), at(3), usize::MAX, usize::MAX]
 }
 
 impl Mapper {
@@ -61,7 +69,7 @@ impl Mapper {
             "exlorom" => Mapper::ExLoRom,
             "exhirom" => Mapper::ExHiRom,
             "sfxrom" => Mapper::SfxRom,
-            "sa1rom" => Mapper::Sa1Rom,
+            "sa1rom" => Mapper::Sa1Rom([0, 1, 2, 3]),
             "fullsa1rom" => Mapper::BigSa1Rom,
             "norom" => Mapper::NoRom,
             _ => return None,
@@ -123,16 +131,16 @@ impl Mapper {
                     (a & 0x7F_0000) >> 1 | (a & 0x7FFF)
                 })
             }
-            Mapper::Sa1Rom => {
-                const BANKS: [usize; 8] = [0, 0x10_0000, 0, 0, 0x20_0000, 0x30_0000, 0, 0];
+            Mapper::Sa1Rom(b) => {
+                let banks = sa1_banks(b);
                 if a & 0x40_8000 == 0x00_8000 {
                     return Some(
-                        BANKS[(a & 0xE0_0000) >> 21] | (a & 0x1F_0000) >> 1 | (a & 0x7FFF),
+                        banks[(a & 0xE0_0000) >> 21] | (a & 0x1F_0000) >> 1 | (a & 0x7FFF),
                     );
                 }
                 if a & 0xC0_0000 == 0xC0_0000 {
                     return Some(
-                        BANKS[(a & 0x10_0000) >> 20 | (a & 0x20_0000) >> 19] | (a & 0x0F_FFFF),
+                        banks[(a & 0x10_0000) >> 20 | (a & 0x20_0000) >> 19] | (a & 0x0F_FFFF),
                     );
                 }
                 None
@@ -189,9 +197,9 @@ impl Mapper {
                 }
                 if a & 0x40_0000 != 0 { a } else { a | 0xC0_0000 }
             }
-            Mapper::Sa1Rom => {
-                const BANKS: [i64; 8] = [0, 0x10_0000, 0, 0, 0x20_0000, 0x30_0000, 0, 0];
-                let i = BANKS.iter().position(|&b| b == a & 0x70_0000)?;
+            Mapper::Sa1Rom(b) => {
+                let banks = sa1_banks(b);
+                let i = (0..8).find(|&i| i & 2 == 0 && banks[i] as i64 == a & 0x70_0000)?;
                 0x8000 | ((i as i64) << 21) | (a & 0x0F_8000) << 1 | a & 0x7FFF
             }
             Mapper::BigSa1Rom => {
