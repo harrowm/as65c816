@@ -594,3 +594,54 @@ fn the_lsp_command_fails_cleanly_on_a_broken_handshake() {
         .code(1);
     assert!(stderr_of(&assert).contains("language server"));
 }
+
+#[test]
+fn a_project_file_gives_the_defaults() {
+    let dir = Scratch::new("project");
+    dir.file(
+        "as65c816.toml",
+        "cpu='6502'\ninclude=['inc']\n[defines]\nSIZE=3\n",
+    );
+    dir.file("inc/data.s", " .db SIZE\n");
+    let source = dir.file("src/main.s", " .org $1000\n.include \"data.s\"\n");
+    // The include directory and the define come from the project file, relative to it.
+    as65c816().arg("build").arg(&source).assert().success();
+    assert_eq!(fs::read(dir.0.join("src/main.bin")).unwrap(), [3]);
+    // A flag overrides the define, and adds to the include path.
+    as65c816()
+        .arg("build")
+        .arg(&source)
+        .args(["-D", "SIZE=9"])
+        .assert()
+        .success();
+    assert_eq!(fs::read(dir.0.join("src/main.bin")).unwrap(), [9]);
+    // The project's CPU applies (6502 has no `xce`), a flag overrides it, and `--no-project`
+    // ignores the file altogether.
+    let wide = dir.file("src/wide.s", " xce\n");
+    let assert = as65c816().arg("build").arg(&wide).assert().code(1);
+    assert!(
+        stderr_of(&assert).contains("E0013"),
+        "{}",
+        stderr_of(&assert)
+    );
+    as65c816()
+        .arg("build")
+        .arg(&wide)
+        .args(["--cpu", "65c816"])
+        .assert()
+        .success();
+    as65c816()
+        .arg("build")
+        .arg(&wide)
+        .arg("--no-project")
+        .assert()
+        .success();
+    // A project file that is wrong stops the build and says where.
+    dir.file("as65c816.toml", "cpu='z80'\n");
+    let assert = as65c816().arg("build").arg(&source).assert().code(2);
+    assert!(
+        stderr_of(&assert).contains("as65c816.toml"),
+        "{}",
+        stderr_of(&assert)
+    );
+}

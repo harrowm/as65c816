@@ -1,10 +1,12 @@
-//! A language server: diagnostics, formatting, outline, go to definition and completion.
+//! A language server: diagnostics, formatting, outline, go to definition, completion, references,
+//! rename and hover.
 //!
 //! The analysis is in plain functions over text (so it is testable and reusable by other
 //! editors); [`serve`] is the protocol loop around them.
 
 use std::collections::{HashMap, HashSet};
 use std::error::Error;
+use std::path::Path;
 use std::str::FromStr;
 
 use lsp_server::{Connection, Message, Notification, Request, RequestId, Response};
@@ -13,22 +15,27 @@ use lsp_types::notification::{
     PublishDiagnostics,
 };
 use lsp_types::request::{
-    Completion, DocumentSymbolRequest, Formatting, GotoDefinition, Request as _,
+    Completion, DocumentSymbolRequest, Formatting, GotoDefinition, HoverRequest,
+    PrepareRenameRequest, References, Rename, Request as _,
 };
 use lsp_types::{
     CompletionItem, CompletionItemKind, CompletionOptions, CompletionParams, CompletionResponse,
     Diagnostic, DiagnosticSeverity, DidChangeTextDocumentParams, DidCloseTextDocumentParams,
     DidOpenTextDocumentParams, DocumentFormattingParams, DocumentSymbol, DocumentSymbolParams,
-    DocumentSymbolResponse, GotoDefinitionParams, GotoDefinitionResponse, Location, NumberOrString,
-    OneOf, Position, PublishDiagnosticsParams, Range, ServerCapabilities, SymbolKind,
-    TextDocumentSyncCapability, TextDocumentSyncKind, TextEdit, Uri,
+    DocumentSymbolResponse, GotoDefinitionParams, GotoDefinitionResponse, Hover, HoverContents,
+    HoverParams, HoverProviderCapability, Location, MarkupContent, MarkupKind, NumberOrString,
+    OneOf, Position, PrepareRenameResponse, PublishDiagnosticsParams, Range, ReferenceParams,
+    RenameOptions, RenameParams, ServerCapabilities, SymbolKind, TextDocumentPositionParams,
+    TextDocumentSyncCapability, TextDocumentSyncKind, TextEdit, Uri, WorkspaceEdit,
 };
-use m65c816_isa::opcodes::Mnemonic;
+use m65c816_isa::names;
+use m65c816_isa::opcodes::{Mnemonic, Mode, OPCODES, length};
 use rowan::{NodeOrToken, TextSize};
 
 use crate::diag::{Diagnostics, Severity};
 use crate::format::format_source;
 use crate::parser::parse;
+use crate::project::Project;
 use crate::source::{FsLoader, LoadError, Loaded, SourceLoader, candidates};
 use crate::syntax::SyntaxKind;
 use crate::{Options, assemble};
@@ -145,19 +152,31 @@ pub fn diagnostics(
     entry: &str,
     docs: &HashMap<String, String>,
 ) -> HashMap<String, Vec<Diagnostic>> {
+    diagnostics_in(entry, docs, &Options::default(), &[]).0
+}
+
+/// As [`diagnostics`], with the options and include directories of a project. Also gives the
+/// names of the files that were read.
+pub fn diagnostics_in(
+    entry: &str,
+    docs: &HashMap<String, String>,
+    options: &Options,
+    include_dirs: &[String],
+) -> (HashMap<String, Vec<Diagnostic>>, Vec<String>) {
     let loader = Overlay {
         docs,
         fs: FsLoader {
-            include_dirs: Vec::new(),
+            include_dirs: include_dirs.to_vec(),
         },
     };
     let mut sink = Diagnostics::new();
-    let assembly = assemble(entry, &loader, &mut sink, &Options::default());
+    let assembly = assemble(entry, &loader, &mut sink, options);
     let mut by_file: HashMap<String, Vec<Diagnostic>> = HashMap::new();
     by_file.entry(entry.to_string()).or_default();
     for d in sink.iter() {
-        // Segments need a layout the editor does not know about: not the user's mistake.
-        if d.code == "E0020" || d.code == "E0022" {
+        // Without a layout (a project file gives one) segments cannot be placed: not the user's
+        // mistake.
+        if options.layout.is_none() && (d.code == "E0020" || d.code == "E0022") {
             continue;
         }
         let (file, range) = match d
@@ -195,7 +214,8 @@ pub fn diagnostics(
             ..Default::default()
         });
     }
-    by_file
+    let files = assembly.files.iter().map(|f| f.name.clone()).collect();
+    (by_file, files)
 }
 
 /// `name (expanded at file:LINE)` gives `(file, LINE)`.
@@ -445,13 +465,335 @@ pub fn format_edits(text: &str) -> Vec<TextEdit> {
 }
 
 // ---------------------------------------------------------------------------------------------
+// References, rename and hover.
+
+/// One use of a name that is defined in this document.
+struct Occurrence {
+    key: String,
+    /// The name itself: without the `.` of `.macro_name`.
+    range: Range,
+    definition: bool,
+}
+
+/// Every use, in order, of every name this document defines.
+fn occurrences(text: &str, defs: &[Def]) -> Vec<Occurrence> {
+    let keys: HashSet<&str> = defs.iter().map(|d| d.key.as_str()).collect();
+    // The global labels, in order: a `@local` belongs to the last one before it.
+    let scopes: Vec<(usize, &str)> = defs
+        .iter()
+        .filter(|d| d.kind == SymbolKind::FUNCTION && !is_local(&d.name) && d.key == d.name)
+        .map(|d| (offset_of(text, d.selection.start), d.name.as_str()))
+        .collect();
+    let definitions: HashSet<usize> = defs
+        .iter()
+        .map(|d| offset_of(text, d.selection.start))
+        .collect();
+    let mut found = Vec::new();
+    // Inside a macro its parameters are not the symbols of the same name.
+    let mut parameters: HashSet<String> = HashSet::new();
+    for line in parse(text).syntax().children() {
+        let head = line
+            .descendants_with_tokens()
+            .filter_map(NodeOrToken::into_token)
+            .find(|t| t.kind() == SyntaxKind::DotIdent)
+            .map(|t| t.text().to_ascii_lowercase());
+        let mut leaving = false;
+        match head.as_deref() {
+            Some(".macro") => {
+                parameters = line
+                    .descendants_with_tokens()
+                    .filter_map(NodeOrToken::into_token)
+                    .filter(|t| t.kind() == SyntaxKind::Ident)
+                    .skip(1) // the macro's own name
+                    .map(|t| t.text().to_string())
+                    .collect();
+            }
+            Some(".endm" | ".endmacro") => leaving = true,
+            _ => {}
+        }
+        let mut previous = None;
+        for token in line
+            .descendants_with_tokens()
+            .filter_map(NodeOrToken::into_token)
+        {
+            let kind = token.kind();
+            if kind == SyntaxKind::Whitespace {
+                continue;
+            }
+            let after_comma = previous == Some(SyntaxKind::Comma);
+            previous = Some(kind);
+            if !matches!(kind, SyntaxKind::Ident | SyntaxKind::DotIdent) {
+                continue;
+            }
+            let name = token.text().trim_start_matches('.');
+            // `lda $10,x`: a register, not a symbol that happens to be called `x`.
+            if after_comma && matches!(name.to_ascii_lowercase().as_str(), "x" | "y" | "s") {
+                continue;
+            }
+            if kind == SyntaxKind::Ident && parameters.contains(name) {
+                continue;
+            }
+            let start: usize = token.text_range().start().into();
+            let scope = scopes
+                .iter()
+                .rev()
+                .find(|(at, _)| *at <= start)
+                .map_or("", |(_, name)| *name);
+            let key = if is_local(name) && kind == SyntaxKind::Ident {
+                format!("{scope}{name}")
+            } else if keys.contains(name) {
+                name.to_string()
+            } else {
+                // Macros are case-insensitive.
+                name.to_ascii_lowercase()
+            };
+            if !keys.contains(key.as_str()) {
+                continue;
+            }
+            let dot = token.text().len() - name.len();
+            found.push(Occurrence {
+                key,
+                range: range_of(text, start + dot, token.text_range().end().into()),
+                definition: definitions.contains(&start),
+            });
+        }
+        if leaving {
+            parameters.clear();
+        }
+    }
+    found
+}
+
+/// Every use of the name under `position`, and (if asked) its definition.
+pub fn references(text: &str, position: Position, include_definition: bool) -> Vec<Range> {
+    let Some(key) = name_key(text, position) else {
+        return Vec::new();
+    };
+    occurrences(text, &outline(text))
+        .into_iter()
+        .filter(|o| o.key == key && (include_definition || !o.definition))
+        .map(|o| o.range)
+        .collect()
+}
+
+/// The key of the name under `position`, if this document defines it.
+fn name_key(text: &str, position: Position) -> Option<String> {
+    let key = reference_key(text, offset_of(text, position))?;
+    let defs = outline(text);
+    [key.clone(), key.to_ascii_lowercase()]
+        .into_iter()
+        .find(|k| defs.iter().any(|d| &d.key == k))
+}
+
+/// The name that a rename at `position` would change.
+pub fn prepare_rename(text: &str, position: Position) -> Option<Range> {
+    let key = name_key(text, position)?;
+    if key.contains("::") {
+        return None;
+    }
+    let offset = offset_of(text, position);
+    occurrences(text, &outline(text))
+        .into_iter()
+        .find(|o| {
+            o.key == key
+                && offset_of(text, o.range.start) <= offset
+                && offset <= offset_of(text, o.range.end)
+        })
+        .map(|o| o.range)
+}
+
+fn valid_name(name: &str) -> bool {
+    let body = name.strip_prefix('@').unwrap_or(name);
+    let mut chars = body.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// The edits that rename the name under `position`, or why it cannot be renamed.
+pub fn rename(text: &str, position: Position, new_name: &str) -> Result<Vec<TextEdit>, String> {
+    let key = name_key(text, position).ok_or("there is no name here that this file defines")?;
+    if key.contains("::") {
+        return Err("members of a struct or enum cannot be renamed here".into());
+    }
+    let defs = outline(text);
+    let old = defs
+        .iter()
+        .find(|d| d.key == key)
+        .map(|d| d.name.clone())
+        .ok_or("there is no name here that this file defines")?;
+    let local = is_local(&old);
+    if !valid_name(new_name) || is_local(new_name) != local {
+        return Err(format!(
+            "`{new_name}` is not a valid {} name",
+            if local { "local (`@name`)" } else { "global" }
+        ));
+    }
+    if names::lookup(new_name).is_some() {
+        return Err(format!("`{new_name}` is an instruction"));
+    }
+    let is_macro = key != old;
+    let scope = key.strip_suffix(old.as_str()).unwrap_or("");
+    let new_key = if is_macro {
+        new_name.to_ascii_lowercase()
+    } else if local {
+        format!("{scope}{new_name}")
+    } else {
+        new_name.to_string()
+    };
+    if defs.iter().any(|d| d.key == new_key) {
+        return Err(format!("`{new_name}` is already defined"));
+    }
+    Ok(occurrences(text, &defs)
+        .into_iter()
+        .filter(|o| o.key == key)
+        .map(|o| TextEdit {
+            range: o.range,
+            new_text: new_name.to_string(),
+        })
+        .collect())
+}
+
+/// What to show when the mouse is over `position`: a symbol's definition, or an instruction's forms.
+pub fn hover(text: &str, position: Position) -> Option<Hover> {
+    let offset = offset_of(text, position);
+    let token = parse(text)
+        .syntax()
+        .token_at_offset(TextSize::try_from(offset).ok()?)
+        .find(|t| matches!(t.kind(), SyntaxKind::Ident | SyntaxKind::DotIdent))?;
+    let range = range_of(
+        text,
+        token.text_range().start().into(),
+        token.text_range().end().into(),
+    );
+    let markdown = if let Some(key) = name_key(text, position) {
+        let def = outline(text).into_iter().find(|d| d.key == key)?;
+        let line = text_of_range(text, def.range).trim().to_string();
+        let what = match def.kind {
+            SymbolKind::CONSTANT => "constant",
+            SymbolKind::STRUCT => "struct",
+            SymbolKind::ENUM => "enum",
+            _ if key != def.name => "macro",
+            _ => "label",
+        };
+        format!(
+            "{what} `{}` (line {})\n\n```asm\n{line}\n```",
+            def.name,
+            def.selection.start.line + 1
+        )
+    } else if token.kind() == SyntaxKind::DotIdent {
+        let doc = directive_doc(&token.text().to_ascii_lowercase())?;
+        format!("`{}`: {doc}", token.text())
+    } else {
+        instruction_doc(token.text())?
+    };
+    Some(Hover {
+        contents: HoverContents::Markup(MarkupContent {
+            kind: MarkupKind::Markdown,
+            value: markdown,
+        }),
+        range: Some(range),
+    })
+}
+
+fn text_of_range(text: &str, range: Range) -> &str {
+    &text[offset_of(text, range.start)..offset_of(text, range.end)]
+}
+
+/// How an addressing mode is written.
+fn mode_syntax(mode: Mode) -> &'static str {
+    use Mode::*;
+    match mode {
+        Implied => "",
+        Accumulator => "A",
+        ImmediateM | ImmediateX | Immediate8 | Immediate16 => "#imm",
+        Direct => "dp",
+        DirectX => "dp,X",
+        DirectY => "dp,Y",
+        DirectIndirect => "(dp)",
+        DirectXIndirect => "(dp,X)",
+        DirectIndirectY => "(dp),Y",
+        DirectIndirectLong => "[dp]",
+        DirectIndirectLongY => "[dp],Y",
+        Absolute => "addr",
+        AbsoluteX => "addr,X",
+        AbsoluteY => "addr,Y",
+        Long => "long",
+        LongX => "long,X",
+        StackRelative => "sr,S",
+        StackRelativeIndirectY => "(sr,S),Y",
+        Relative => "label",
+        RelativeLong => "label (16-bit offset)",
+        AbsoluteIndirect => "(addr)",
+        AbsoluteXIndirect => "(addr,X)",
+        AbsoluteIndirectLong => "[addr]",
+        BlockMove => "src,dst",
+    }
+}
+
+/// The forms of an instruction: syntax, opcode and size.
+fn instruction_doc(name: &str) -> Option<String> {
+    let mnemonic = names::lookup(name)?.mnemonic;
+    let mut out = format!(
+        "**{}**\n\n| form | opcode | bytes |\n|---|---|---|\n",
+        mnemonic
+    );
+    for (opcode, (m, mode)) in OPCODES.iter().enumerate() {
+        if *m != mnemonic {
+            continue;
+        }
+        let opcode = opcode as u8;
+        let (small, big) = (length(opcode, true, true), length(opcode, false, false));
+        let bytes = if small == big {
+            small.to_string()
+        } else {
+            format!("{small}\u{2013}{big}")
+        };
+        out.push_str(&format!(
+            "| `{} {}` | `${opcode:02X}` | {bytes} |\n",
+            mnemonic.as_str().to_ascii_lowercase(),
+            mode_syntax(*mode)
+        ));
+    }
+    Some(out)
+}
+
+fn directive_doc(name: &str) -> Option<&'static str> {
+    Some(match name {
+        ".org" => "set the address of the code that follows",
+        ".db" | ".byte" => "bytes (numbers or strings)",
+        ".dw" | ".word" => "16-bit little-endian words",
+        ".dl" | ".long" | ".faraddr" => "24-bit little-endian values",
+        ".ds" | ".space" | ".res" => "reserve `count` bytes, filled with an optional value",
+        ".align" => "pad to a multiple of `n`",
+        ".include" => "assemble another file here",
+        ".incbin" => "insert the bytes of a file",
+        ".segment" => "switch to a named segment of the memory layout",
+        ".macro" => "define a macro, up to `.endm`",
+        ".if" | ".ifdef" | ".ifndef" => {
+            "assemble the lines that follow only if the condition holds"
+        }
+        ".a8" | ".a16" => "tell the assembler the accumulator is 8 or 16 bits wide",
+        ".i8" | ".i16" => "tell the assembler the index registers are 8 or 16 bits wide",
+        ".set" | ".equ" => "define a symbol (`.set` may be changed later)",
+        ".struct" | ".enum" => "define named offsets or values",
+        ".rept" => "repeat the lines up to `.endr`",
+        ".export" | ".import" | ".global" => "accepted and ignored: one file is one program",
+        _ => return None,
+    })
+}
+
+// ---------------------------------------------------------------------------------------------
 // The server.
 
 struct Server<'a> {
     connection: &'a Connection,
     docs: HashMap<String, String>,
-    /// For each document we published for: the files we published diagnostics on.
+    /// For each entry we assembled: the files we published diagnostics on.
     published: HashMap<String, HashSet<String>>,
+    /// For each open document: the entry it was assembled from (itself, or its project's).
+    owner: HashMap<String, String>,
 }
 
 /// Run until the client shuts down. `connection` is stdio in the program, in memory in tests.
@@ -462,6 +804,12 @@ pub fn serve(connection: &Connection) -> Result<(), BoxError> {
         document_symbol_provider: Some(OneOf::Left(true)),
         definition_provider: Some(OneOf::Left(true)),
         completion_provider: Some(CompletionOptions::default()),
+        references_provider: Some(OneOf::Left(true)),
+        hover_provider: Some(HoverProviderCapability::Simple(true)),
+        rename_provider: Some(OneOf::Right(RenameOptions {
+            prepare_provider: Some(true),
+            work_done_progress_options: Default::default(),
+        })),
         ..Default::default()
     };
     connection.initialize(serde_json::to_value(capabilities)?)?;
@@ -469,6 +817,7 @@ pub fn serve(connection: &Connection) -> Result<(), BoxError> {
         connection,
         docs: HashMap::new(),
         published: HashMap::new(),
+        owner: HashMap::new(),
     };
     for message in &connection.receiver {
         match message {
@@ -558,6 +907,73 @@ impl Server<'_> {
                     .map(|t| CompletionResponse::Array(completions(t)));
                 self.reply(id, items)
             }
+            References::METHOD => {
+                let Some(p) = self.params::<ReferenceParams>(&id, params)? else {
+                    return Ok(());
+                };
+                let at = p.text_document_position;
+                let found = self.text_of(&at.text_document.uri).map(|t| {
+                    references(t, at.position, p.context.include_declaration)
+                        .into_iter()
+                        .map(|range| Location {
+                            uri: at.text_document.uri.clone(),
+                            range,
+                        })
+                        .collect::<Vec<_>>()
+                });
+                self.reply(id, found)
+            }
+            HoverRequest::METHOD => {
+                let Some(p) = self.params::<HoverParams>(&id, params)? else {
+                    return Ok(());
+                };
+                let at = p.text_document_position_params;
+                let found = self
+                    .text_of(&at.text_document.uri)
+                    .and_then(|t| hover(t, at.position));
+                self.reply(id, found)
+            }
+            PrepareRenameRequest::METHOD => {
+                let Some(p) = self.params::<TextDocumentPositionParams>(&id, params)? else {
+                    return Ok(());
+                };
+                let found = self
+                    .text_of(&p.text_document.uri)
+                    .and_then(|t| prepare_rename(t, p.position))
+                    .map(PrepareRenameResponse::Range);
+                self.reply(id, found)
+            }
+            Rename::METHOD => {
+                let Some(p) = self.params::<RenameParams>(&id, params)? else {
+                    return Ok(());
+                };
+                let at = p.text_document_position;
+                let result = match self.text_of(&at.text_document.uri) {
+                    Some(t) => rename(t, at.position, &p.new_name),
+                    None => Err("the document is not open".to_string()),
+                };
+                match result {
+                    Ok(edits) => {
+                        // The protocol's own type: a map keyed by URI.
+                        #[allow(clippy::mutable_key_type)]
+                        let mut changes = HashMap::new();
+                        changes.insert(at.text_document.uri, edits);
+                        self.reply(
+                            id,
+                            WorkspaceEdit {
+                                changes: Some(changes),
+                                ..Default::default()
+                            },
+                        )
+                    }
+                    Err(message) => {
+                        // RequestFailed: the client shows the message.
+                        let error = Response::new_err(id, -32803, message);
+                        self.connection.sender.send(Message::Response(error))?;
+                        Ok(())
+                    }
+                }
+            }
             other => {
                 let error = Response::new_err(id, -32601, format!("method not found: {other}"));
                 self.connection.sender.send(Message::Response(error))?;
@@ -602,7 +1018,8 @@ impl Server<'_> {
                 };
                 if let Some(path) = path_of_uri(&p.text_document.uri) {
                     self.docs.remove(&path);
-                    self.clear(&path)?;
+                    let entry = self.owner.remove(&path).unwrap_or(path);
+                    self.release(&entry)?;
                 }
             }
             _ => {}
@@ -628,9 +1045,39 @@ impl Server<'_> {
         Ok(())
     }
 
-    fn analyse(&mut self, entry: &str) -> Result<(), BoxError> {
-        let by_file = diagnostics(entry, &self.docs);
-        let before = self.published.remove(entry).unwrap_or_default();
+    /// Assemble what `path` belongs to: the project's entry file if the project names one that
+    /// includes it, else `path` itself, in either case with the project's settings.
+    fn analyse(&mut self, path: &str) -> Result<(), BoxError> {
+        let project = Project::find(Path::new(path)).ok().flatten();
+        let (options, dirs) = project
+            .as_ref()
+            .map_or((Options::default(), Vec::new()), |p| {
+                (p.options(), p.include.clone())
+            });
+        let mut entry = path.to_string();
+        let mut result = None;
+        if let Some(main) = project
+            .as_ref()
+            .and_then(|p| p.entry.as_ref())
+            .map(|e| e.to_string_lossy().into_owned())
+            .filter(|main| main != path)
+        {
+            let (by_file, files) = diagnostics_in(&main, &self.docs, &options, &dirs);
+            if files.iter().any(|f| f == path) {
+                entry = main;
+                result = Some(by_file);
+            }
+        }
+        let by_file = match result {
+            Some(by_file) => by_file,
+            None => diagnostics_in(path, &self.docs, &options, &dirs).0,
+        };
+        if let Some(old) = self.owner.insert(path.to_string(), entry.clone())
+            && old != entry
+        {
+            self.release(&old)?;
+        }
+        let before = self.published.remove(&entry).unwrap_or_default();
         for stale in before.iter().filter(|f| !by_file.contains_key(*f)) {
             self.publish(stale, Vec::new())?;
         }
@@ -639,8 +1086,16 @@ impl Server<'_> {
             self.publish(&file, list)?;
             now.insert(file);
         }
-        self.published.insert(entry.to_string(), now);
+        self.published.insert(entry, now);
         Ok(())
+    }
+
+    /// Take back the diagnostics of `entry`, unless another open document still depends on them.
+    fn release(&mut self, entry: &str) -> Result<(), BoxError> {
+        if self.owner.values().any(|e| e == entry) {
+            return Ok(());
+        }
+        self.clear(entry)
     }
 
     fn clear(&mut self, entry: &str) -> Result<(), BoxError> {

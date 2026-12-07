@@ -52,6 +52,25 @@ struct SegmentEntry {
 /// Parse a layout. The error is a message that says what is wrong and where.
 pub fn parse_layout(text: &str) -> Result<Layout, String> {
     let file: File = toml::from_str(text).map_err(|e| e.to_string())?;
+    build(file)
+}
+
+/// The layout in a table that may hold other settings too: only `area` and `segment` are used,
+/// and they are taken out of it.
+pub(crate) fn layout_from_table(table: &mut toml::Table) -> Result<Layout, String> {
+    let mut mine = toml::Table::new();
+    for key in ["area", "segment"] {
+        if let Some(value) = table.remove(key) {
+            mine.insert(key.to_string(), value);
+        }
+    }
+    build(
+        mine.try_into()
+            .map_err(|e: toml::de::Error| e.to_string())?,
+    )
+}
+
+fn build(file: File) -> Result<Layout, String> {
     let mut layout = Layout::default();
     for a in file.area {
         if u64::from(a.start) + u64::from(a.size) > 1 << 24 {

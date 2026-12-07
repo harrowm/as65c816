@@ -148,9 +148,12 @@ struct BuildArgs {
     /// A directory to search for `.include` and `.incbin` files (repeatable).
     #[arg(short = 'I', long = "include")]
     include: Vec<String>,
-    /// Refuse instructions the CPU does not have.
-    #[arg(long, value_enum, default_value = "65c816")]
-    cpu: Cpu,
+    /// Refuse instructions the CPU does not have (default: the project file's, else 65c816).
+    #[arg(long, value_enum)]
+    cpu: Option<Cpu>,
+    /// Ignore any `as65c816.toml` project file.
+    #[arg(long)]
+    no_project: bool,
     /// Size operands the way ca65 does: by value alone (`lda $0012` is direct page, not absolute
     /// because it was written with four digits), and a label in a `--config` segment is an address
     /// within its bank (`jsr label` stays a `jsr` even above $FFFF).
@@ -251,15 +254,38 @@ fn write_file(path: &Path, bytes: &[u8]) -> Result<(), ExitCode> {
 }
 
 fn build(args: &BuildArgs) -> ExitCode {
-    let loader = FsLoader {
-        include_dirs: args.include.clone(),
+    // The project file (as65c816.toml, in the source's directory or above) gives the defaults;
+    // the command line adds to or overrides them.
+    let project = if args.no_project {
+        None
+    } else {
+        match as65c816::project::Project::find(&args.input) {
+            Ok(project) => project,
+            Err(e) => {
+                eprintln!("error: {e}");
+                return ExitCode::from(2);
+            }
+        }
     };
+    let mut options = project
+        .as_ref()
+        .map_or_else(Options::default, |p| p.options());
+    let mut include_dirs = project.map_or_else(Vec::new, |p| p.include);
+    include_dirs.extend(args.include.iter().cloned());
+    let loader = FsLoader { include_dirs };
     let mut diagnostics = Diagnostics::new();
-    let mut options = Options::default();
-    options.cpu = args.cpu.into();
-    options.defines = args.define.clone();
-    options.width_hints = !args.ca65_sizing;
-    options.bank_relative_labels = args.ca65_sizing;
+    if let Some(cpu) = args.cpu {
+        options.cpu = cpu.into();
+    }
+    for (name, value) in &args.define {
+        // The command line wins over the project file.
+        options.defines.retain(|(n, _)| n != name);
+        options.defines.push((name.clone(), *value));
+    }
+    if args.ca65_sizing {
+        options.width_hints = false;
+        options.bank_relative_labels = true;
+    }
     if let Some(path) = &args.config {
         let parsed = std::fs::read_to_string(path)
             .map_err(|e| e.to_string())
