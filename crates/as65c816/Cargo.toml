@@ -1,12 +1,14 @@
 [package]
 name = "as65c816"
-description = "A fully featured assembler for the 65C816"
+description = "A fully featured assembler for the 65C816 (early development: not usable yet)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-publish = false # until the first useful release
+readme = "../../README.md"
+keywords = ["65816", "65c816", "assembler", "snes", "retro"]
+categories = ["development-tools"]
 
 [[bin]]
 name = "as65c816"

@@ -54,7 +54,7 @@ dependencies = [
 
 [[package]]
 name = "as65c816"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "assert_cmd",
  "clap",
@@ -62,7 +62,7 @@ dependencies = [
 
 [[package]]
 name = "as65c816-core"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "m65c816",
  "m65c816-isa",
