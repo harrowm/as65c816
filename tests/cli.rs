@@ -397,3 +397,86 @@ fn a_bad_or_missing_config_is_a_usage_error() {
         .assert()
         .code(2);
 }
+
+#[test]
+fn disassembles_a_binary_and_the_result_assembles_back() {
+    let dir = Scratch::new("disasm");
+    let bin = dir.0.join("p.bin");
+    std::fs::write(&bin, [0x18, 0xFB, 0xC2, 0x30, 0xA9, 0x34, 0x12, 0x60]).unwrap();
+    let out = as65c816()
+        .arg("disasm")
+        .arg(&bin)
+        .args(["--origin", "$8000", "--annotate"])
+        .assert()
+        .success();
+    let text = String::from_utf8(out.get_output().stdout.clone()).unwrap();
+    assert!(text.starts_with(".org $008000\n    clc"), "{text}");
+    assert!(
+        text.contains("lda #$1234") && text.contains("; 008004: A9 34 12"),
+        "{text}"
+    );
+    let source = dir.file("p.s", &text);
+    as65c816()
+        .arg("build")
+        .arg(&source)
+        .args(["-o"])
+        .arg(dir.0.join("again.bin"))
+        .assert()
+        .success();
+    assert_eq!(
+        std::fs::read(dir.0.join("again.bin")).unwrap(),
+        std::fs::read(&bin).unwrap()
+    );
+}
+
+#[test]
+fn disasm_options_and_errors() {
+    let dir = Scratch::new("disasm2");
+    let bin = dir.0.join("p.bin");
+    std::fs::write(&bin, [0xEA, 0xA9, 0x01, 0x02, 0xEA]).unwrap();
+    let outfile = dir.0.join("o.s");
+    as65c816()
+        .arg("disasm")
+        .arg(&bin)
+        .args([
+            "--skip",
+            "1",
+            "--length",
+            "3",
+            "--m16",
+            "--x16",
+            "--no-track",
+            "-o",
+        ])
+        .arg(&outfile)
+        .assert()
+        .success();
+    assert_eq!(
+        std::fs::read_to_string(&outfile).unwrap(),
+        ".org $000000\n.a16\n.i16\n    lda #$0201\n"
+    );
+    as65c816()
+        .arg("disasm")
+        .arg(dir.0.join("nope"))
+        .assert()
+        .code(2);
+    as65c816()
+        .arg("disasm")
+        .arg(&bin)
+        .args(["--origin", "x"])
+        .assert()
+        .code(2);
+    as65c816()
+        .arg("disasm")
+        .arg(&bin)
+        .args(["--origin", "$1000000"])
+        .assert()
+        .code(2);
+    as65c816()
+        .arg("disasm")
+        .arg(&bin)
+        .arg("-o")
+        .arg(dir.0.join("no/dir/x"))
+        .assert()
+        .code(2);
+}

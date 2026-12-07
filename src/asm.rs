@@ -754,7 +754,7 @@ impl<'a> Pass<'a> {
     ) -> Result<Chosen, Fail> {
         let pc = self.pc;
         if has(mn, Mode::Relative) && floor == 0 {
-            let disp = target - (pc + 2);
+            let disp = wrap_in_bank(target - (pc + 2), target, pc + 2);
             if unresolved || (-128..=127).contains(&disp) {
                 return Ok(Chosen {
                     mnemonic: mn,
@@ -778,7 +778,7 @@ impl<'a> Pass<'a> {
         } else {
             mn
         };
-        let disp = target - (pc + 3);
+        let disp = wrap_in_bank(target - (pc + 3), target, pc + 3);
         if !unresolved && !(-32768..=32767).contains(&disp) {
             return fail(
                 "E0015",
@@ -793,6 +793,17 @@ impl<'a> Pass<'a> {
             known: !unresolved,
         })
     }
+}
+
+/// The CPU adds a branch displacement to the program counter within the bank, so a target in the
+/// same bank that is more than 32 KB away is reached by wrapping round. Where the plain
+/// displacement is out of the 16-bit range, use the wrapped one. (A target in another bank is
+/// never reachable, and keeps its plain displacement so that the range check reports it.)
+fn wrap_in_bank(disp: i64, target: i64, next: i64) -> i64 {
+    if (-32768..=32767).contains(&disp) || target >> 16 != next >> 16 {
+        return disp;
+    }
+    (disp + 32768).rem_euclid(65536) - 32768
 }
 
 /// Pick the smallest form in `list` that holds `value` (never below `floor`), promoting

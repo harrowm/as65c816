@@ -20,6 +20,7 @@ pub mod asm;
 #[cfg(feature = "config")]
 pub mod config;
 pub mod diag;
+pub mod disasm;
 pub mod encode;
 pub mod expr;
 pub mod ihex;
