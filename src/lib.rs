@@ -20,12 +20,15 @@ pub mod asm;
 pub mod diag;
 pub mod encode;
 pub mod expr;
+pub mod ihex;
 pub mod lexer;
+pub mod listing;
 pub mod lower;
 pub mod opcodes_ext;
 pub mod output;
 pub mod parser;
 pub mod report;
+pub mod snes;
 pub mod source;
 pub mod syntax;
 

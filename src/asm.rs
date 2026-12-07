@@ -7,7 +7,7 @@
 //! monotonically, which guarantees the passes settle. A last pass then emits bytes and reports
 //! errors, with every symbol known.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use m65c816_isa::level::CpuLevel;
 use m65c816_isa::opcodes::{Mnemonic, Mode, opcode_for};
@@ -44,11 +44,24 @@ impl Default for Options {
     }
 }
 
+/// One thing the final pass produced: the bytes (if any) a statement placed at an address.
+/// A label has no bytes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ListEntry {
+    pub(crate) loc: Loc,
+    pub address: u32,
+    pub bytes: Vec<u8>,
+}
+
 /// The result of assembling.
 #[derive(Clone, Debug)]
 pub struct Assembly {
     pub image: Image,
     pub symbols: BTreeMap<String, i64>,
+    /// The symbols that are labels (addresses), as opposed to `=` constants.
+    pub labels: BTreeSet<String>,
+    /// What was assembled where, in source order: for listings.
+    pub listing: Vec<ListEntry>,
     /// Every file that was read, indexed by [`crate::diag::FileId`].
     pub files: Vec<SourceFile>,
     /// How many errors were reported. If not 0, `image` is incomplete.
@@ -72,6 +85,8 @@ pub fn assemble(
     let mut result = Assembly {
         image: Image::new(),
         symbols: BTreeMap::new(),
+        labels: BTreeSet::new(),
+        listing: Vec::new(),
         files: lowered.files,
         errors: lowered.errors,
     };
@@ -116,6 +131,8 @@ pub fn assemble(
     }
     result.image = last.image;
     result.symbols = last.symbols.into_iter().collect();
+    result.labels = last.labels;
+    result.listing = last.listing;
     result
 }
 
@@ -153,6 +170,8 @@ struct Pass<'a> {
     unreachable: bool,
     /// The widths known where each label was defined.
     label_widths: HashMap<String, (Option<bool>, Option<bool>)>,
+    labels: BTreeSet<String>,
+    listing: Vec<ListEntry>,
     /// Branches and jumps to a label, with the widths known where they were made.
     transfers: Vec<Transfer>,
 }
@@ -239,6 +258,8 @@ impl<'a> Pass<'a> {
             x_known: true,
             unreachable: false,
             label_widths: HashMap::new(),
+            labels: BTreeSet::new(),
+            listing: Vec::new(),
             transfers: Vec::new(),
         };
         for (index, stmt) in stmts.iter().enumerate() {
@@ -327,6 +348,14 @@ impl<'a> Pass<'a> {
                 self.error("E0018", e.to_string(), loc);
             }
         }
+        if self.last && !bytes.is_empty() {
+            let address = u32::try_from(self.pc).unwrap_or(u32::MAX);
+            self.listing.push(ListEntry {
+                loc,
+                address,
+                bytes: bytes.to_vec(),
+            });
+        }
         self.pc += bytes.len() as i64;
     }
 
@@ -335,6 +364,15 @@ impl<'a> Pass<'a> {
         match &stmt.item {
             Item::Label(name) => {
                 self.define(name, self.pc, loc);
+                self.labels.insert(name.clone());
+                if self.last {
+                    let address = u32::try_from(self.pc).unwrap_or(u32::MAX);
+                    self.listing.push(ListEntry {
+                        loc,
+                        address,
+                        bytes: Vec::new(),
+                    });
+                }
                 let mut widths = self.widths();
                 if self.unreachable {
                     // Whatever got here set its own widths: ours are stale.

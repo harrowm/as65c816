@@ -206,3 +206,140 @@ fn warnings_do_not_fail_the_build() {
     let assert = as65c816().arg("build").arg(&source).assert().success();
     assert!(stderr_of(&assert).contains("W0001"));
 }
+
+const GAME: &str = ".org $8000\nreset: sei\n clc\n xce\nloop: bra loop\n.org $FFFC\n.dw reset, 0\n";
+
+#[test]
+fn builds_a_lorom_with_header_checksum_and_vectors() {
+    let dir = Scratch::new("snes");
+    let source = dir.file("game.s", GAME);
+    as65c816()
+        .arg("build")
+        .arg(&source)
+        .args(["--format", "snes", "--title", "MY GAME", "--fast"])
+        .assert()
+        .success();
+    let rom = std::fs::read(dir.0.join("game.sfc")).unwrap();
+    assert_eq!(rom.len(), 0x8000);
+    assert_eq!(&rom[..4], &[0x78, 0x18, 0xFB, 0x80]);
+    assert_eq!(&rom[0x7FC0..0x7FC7], b"MY GAME");
+    assert_eq!(rom[0x7FC0 + 0x15], 0x30);
+    assert_eq!(&rom[0x7FFC..0x7FFE], &[0x00, 0x80]); // the reset vector
+    let sum = |bytes: &[u8]| {
+        bytes
+            .iter()
+            .fold(0u16, |s, &b| s.wrapping_add(u16::from(b)))
+    };
+    let mut check = rom.clone();
+    check[0x7FDC..0x7FE0].copy_from_slice(&[0xFF, 0xFF, 0, 0]);
+    assert_eq!(u16::from_le_bytes([rom[0x7FDE], rom[0x7FDF]]), sum(&check));
+}
+
+#[test]
+fn the_title_defaults_to_the_file_name_and_hirom_is_available() {
+    let dir = Scratch::new("hirom");
+    let source = dir.file("demo.s", ".org $C00000\n nop\n");
+    as65c816()
+        .arg("build")
+        .arg(&source)
+        .args(["--format", "snes", "--map", "hirom"])
+        .assert()
+        .success();
+    let rom = std::fs::read(dir.0.join("demo.sfc")).unwrap();
+    assert_eq!(rom.len(), 0x10000);
+    assert_eq!(&rom[0xFFC0..0xFFC4], b"DEMO");
+    assert_eq!(rom[0xFFC0 + 0x15], 0x21);
+}
+
+#[test]
+fn a_bad_snes_title_or_address_is_refused() {
+    let dir = Scratch::new("snes-bad");
+    let source = dir.file("g.s", GAME);
+    let assert = as65c816()
+        .arg("build")
+        .arg(&source)
+        .args(["--format", "snes", "--title", "THIS TITLE IS FAR TOO LONG"])
+        .assert()
+        .code(1);
+    assert!(stderr_of(&assert).contains("21 printable ASCII"));
+    let source = dir.file("low.s", ".org $2000\n nop\n");
+    let assert = as65c816()
+        .arg("build")
+        .arg(&source)
+        .args(["--format", "snes"])
+        .assert()
+        .code(1);
+    assert!(stderr_of(&assert).contains("not ROM"));
+}
+
+#[test]
+fn writes_intel_hex() {
+    let dir = Scratch::new("ihex");
+    let source = dir.file("h.s", ".org $30\n .db 2,$33,$7A\n");
+    as65c816()
+        .arg("build")
+        .arg(&source)
+        .args(["--format", "ihex"])
+        .assert()
+        .success();
+    assert_eq!(
+        std::fs::read_to_string(dir.0.join("h.hex")).unwrap(),
+        ":020000040000FA\n:0300300002337A1E\n:00000001FF\n"
+    );
+}
+
+#[test]
+fn writes_symbols_and_a_listing() {
+    let dir = Scratch::new("syms");
+    let source = dir.file("game.s", GAME);
+    let sym = dir.0.join("game.sym");
+    let lst = dir.0.join("game.lst");
+    as65c816()
+        .arg("build")
+        .arg(&source)
+        .arg("--symbols")
+        .arg(&sym)
+        .arg("--listing")
+        .arg(&lst)
+        .assert()
+        .success();
+    assert_eq!(
+        std::fs::read_to_string(&sym).unwrap(),
+        "[labels]\n00:8000 reset\n00:8003 loop\n"
+    );
+    let listing = std::fs::read_to_string(&lst).unwrap();
+    assert!(
+        listing.contains("008000  78 ") && listing.contains("loop: bra loop"),
+        "{listing}"
+    );
+    // The other symbol format.
+    as65c816()
+        .arg("build")
+        .arg(&source)
+        .arg("--symbols")
+        .arg(&sym)
+        .args(["--symbol-format", "plain"])
+        .assert()
+        .success();
+    assert_eq!(
+        std::fs::read_to_string(&sym).unwrap(),
+        "reset = $008000\nloop = $008003\n"
+    );
+}
+
+#[test]
+fn unwritable_symbol_and_listing_files_are_reported() {
+    let dir = Scratch::new("nosym");
+    let source = dir.file("g.s", GAME);
+    let missing = dir.0.join("no/such/dir/x");
+    for flag in ["--symbols", "--listing"] {
+        let assert = as65c816()
+            .arg("build")
+            .arg(&source)
+            .arg(flag)
+            .arg(&missing)
+            .assert()
+            .code(2);
+        assert!(stderr_of(&assert).contains("cannot write"));
+    }
+}
