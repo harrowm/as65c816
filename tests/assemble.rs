@@ -734,3 +734,61 @@ fn long_branches_wrap_within_the_bank_like_the_cpu() {
     assert_eq!(codes(".org $8000\n brl $018000"), ["E0015"]);
     assert_eq!(codes(".org $8000\n bne $0002"), ["E0015"]);
 }
+
+#[test]
+fn the_readme_example_works() {
+    // The library example from the README.
+    let mut files = MemoryLoader::new();
+    files.insert("main.s", &b".org $8000\n lda #1\n rts\n"[..]);
+    let mut diagnostics = Diagnostics::new();
+    let assembly = assemble("main.s", &files, &mut diagnostics, &Options::default());
+    assert!(assembly.succeeded());
+    let mut bytes = Vec::new();
+    RawBinary::default()
+        .write(&assembly.image, &mut bytes)
+        .unwrap();
+    assert_eq!(bytes, [0xA9, 0x01, 0x60]);
+}
+
+#[test]
+fn the_readme_language_tour_assembles() {
+    let source = "
+        .org $8000
+reset:  sei
+        clc
+        xce
+        rep #$30
+        lda #$1234
+        sta $7e0000
+        lda $12
+        lda $0012
+        lda <$0012
+        lda !$12
+        lda >$12
+        sep #$30
+@loop:  bra @loop
+        jmp reset
+";
+    let (assembly, sink) = go(source);
+    let errors: Vec<_> = sink.iter().map(|d| &d.message).collect();
+    assert!(assembly.succeeded(), "{errors:?}");
+    let mut out = Vec::new();
+    RawBinary { fill: 0 }
+        .write(&assembly.image, &mut out)
+        .unwrap();
+    assert_eq!(
+        out,
+        [
+            0x78, 0x18, 0xFB, 0xC2, 0x30, 0xA9, 0x34, 0x12, // sei clc xce rep lda #
+            0x8F, 0x00, 0x00, 0x7E, // sta long
+            0xA5, 0x12, // lda dp
+            0xAD, 0x12, 0x00, // lda abs
+            0xA5, 0x12, // lda <$0012 : forced direct page
+            0xAD, 0x12, 0x00, // lda !$12
+            0xAF, 0x12, 0x00, 0x00, // lda >$12
+            0xE2, 0x30, // sep
+            0x80, 0xFE, // bra @loop
+            0x4C, 0x00, 0x80, // jmp reset
+        ]
+    );
+}
