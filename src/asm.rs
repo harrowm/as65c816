@@ -145,6 +145,23 @@ struct Pass<'a> {
     pc: i64,
     m8: bool,
     x8: bool,
+    /// Is `m8`/`x8` still known? It is not, once code is reached by a label that follows an
+    /// unconditional jump, until a REP/SEP or width directive says again.
+    m_known: bool,
+    x_known: bool,
+    /// After an unconditional jump or return, until the next label.
+    unreachable: bool,
+    /// The widths known where each label was defined.
+    label_widths: HashMap<String, (Option<bool>, Option<bool>)>,
+    /// Branches and jumps to a label, with the widths known where they were made.
+    transfers: Vec<Transfer>,
+}
+
+struct Transfer {
+    target: String,
+    mnemonic: Mnemonic,
+    widths: (Option<bool>, Option<bool>),
+    loc: Loc,
 }
 
 /// Why an instruction could not be selected.
@@ -218,11 +235,54 @@ impl<'a> Pass<'a> {
             pc: 0,
             m8: true,
             x8: true,
+            m_known: true,
+            x_known: true,
+            unreachable: false,
+            label_widths: HashMap::new(),
+            transfers: Vec::new(),
         };
         for (index, stmt) in stmts.iter().enumerate() {
             pass.statement(index, stmt);
         }
+        if last {
+            pass.check_widths();
+        }
         pass
+    }
+
+    fn widths(&self) -> (Option<bool>, Option<bool>) {
+        (
+            self.m_known.then_some(self.m8),
+            self.x_known.then_some(self.x8),
+        )
+    }
+
+    /// Warn where a branch or jump arrives at a label with a different M or X width than it
+    /// left with. (Only where both are known: this follows straight-line code.)
+    fn check_widths(&mut self) {
+        let transfers = std::mem::take(&mut self.transfers);
+        for t in transfers {
+            let Some(&label) = self.label_widths.get(&t.target) else {
+                continue;
+            };
+            for (flag, here, there) in [("M", t.widths.0, label.0), ("X", t.widths.1, label.1)] {
+                if let (Some(here), Some(there)) = (here, there) {
+                    if here != there {
+                        let bits = |b: bool| if b { "8" } else { "16" };
+                        self.diags.push(
+                            Diagnostic::warning(
+                                "W0001",
+                                format!(
+                                    "`{}` to `{}` with {flag} at {} bits, but the label was reached with {flag} at {} bits",
+                                    t.mnemonic, t.target, bits(here), bits(there)
+                                ),
+                            )
+                            .with_span(t.loc.span()),
+                        );
+                    }
+                }
+            }
+        }
     }
 
     fn error(&mut self, code: &'static str, message: impl Into<String>, loc: Loc) {
@@ -273,7 +333,18 @@ impl<'a> Pass<'a> {
     fn statement(&mut self, index: usize, stmt: &Stmt) {
         let loc = stmt.loc;
         match &stmt.item {
-            Item::Label(name) => self.define(name, self.pc, loc),
+            Item::Label(name) => {
+                self.define(name, self.pc, loc);
+                let mut widths = self.widths();
+                if self.unreachable {
+                    // Whatever got here set its own widths: ours are stale.
+                    self.unreachable = false;
+                    self.m_known = false;
+                    self.x_known = false;
+                    widths = (None, None);
+                }
+                self.label_widths.insert(name.clone(), widths);
+            }
             Item::Assign(name, expr) => {
                 if let Some((value, _)) = self.eval(expr, loc) {
                     self.define(name, value, loc);
@@ -292,12 +363,20 @@ impl<'a> Pass<'a> {
                     }
                 }
             }
-            Item::Width(change) => match change {
-                WidthChange::A8 => self.m8 = true,
-                WidthChange::A16 => self.m8 = false,
-                WidthChange::I8 => self.x8 = true,
-                WidthChange::I16 => self.x8 = false,
-            },
+            Item::Width(change) => {
+                // A directive states what the code after it assumes, even after a `rts`.
+                self.unreachable = false;
+                match change {
+                    WidthChange::A8 | WidthChange::A16 => {
+                        self.m8 = *change == WidthChange::A8;
+                        self.m_known = true;
+                    }
+                    WidthChange::I8 | WidthChange::I16 => {
+                        self.x8 = *change == WidthChange::I8;
+                        self.x_known = true;
+                    }
+                }
+            }
             Item::Bytes(bytes) => self.emit(bytes, loc),
             Item::Data { width, items } => self.data(*width, items, loc),
             Item::Space { count, fill } => self.space(count, fill.as_ref(), loc),
@@ -408,12 +487,42 @@ impl<'a> Pass<'a> {
             let set = chosen.mnemonic == Mnemonic::SEP;
             if chosen.operand & 0x20 != 0 {
                 self.m8 = set;
+                self.m_known = true;
             }
             if chosen.operand & 0x10 != 0 {
                 self.x8 = set;
+                self.x_known = true;
             }
         }
+        self.note_transfer(instr, chosen.mnemonic, loc);
         self.emit(encoded.as_slice(), loc);
+    }
+
+    /// Remember a branch or jump to a label (for the width check), and notice code that ends.
+    fn note_transfer(&mut self, instr: &Instr, mnemonic: Mnemonic, loc: Loc) {
+        use Mnemonic::*;
+        if let Operand::Plain {
+            expr: Expr::Name(target),
+            index: None,
+            ..
+        } = &instr.operand
+        {
+            if matches!(
+                mnemonic,
+                BRA | BRL | BEQ | BNE | BCC | BCS | BMI | BPL | BVC | BVS | JMP | JML
+            ) {
+                let widths = self.widths();
+                self.transfers.push(Transfer {
+                    target: target.clone(),
+                    mnemonic,
+                    widths,
+                    loc,
+                });
+            }
+        }
+        if matches!(mnemonic, BRA | BRL | JMP | JML | RTS | RTL | RTI) {
+            self.unreachable = true;
+        }
     }
 
     // --- instruction selection ---

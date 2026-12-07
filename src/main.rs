@@ -5,11 +5,12 @@ use std::process::ExitCode;
 
 use as65c816::diag::Diagnostics;
 use as65c816::output::{OutputFormat, RawBinary};
-use as65c816::report::render;
+use as65c816::report::{render, render_snippet};
 use as65c816::source::FsLoader;
 use as65c816::{Options, assemble};
 use clap::{Parser, Subcommand, ValueEnum};
 use m65c816_isa::level::CpuLevel;
+use std::io::IsTerminal;
 
 #[derive(Parser)]
 #[command(version, about = "A fully featured assembler for the 65C816")]
@@ -55,7 +56,36 @@ enum Command {
         /// The byte that fills gaps between `.org` regions.
         #[arg(long, default_value = "0", value_parser = parse_byte)]
         fill: u8,
+        /// Define a constant before assembling: `-D NAME` (as 1) or `-D NAME=VALUE` (repeatable).
+        #[arg(short = 'D', long = "define", value_parser = parse_define)]
+        define: Vec<(String, i64)>,
+        /// How to show errors: `human` (the source line, underlined) or `short` (one line each).
+        #[arg(long, value_enum, default_value = "human")]
+        error_format: ErrorFormat,
     },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum ErrorFormat {
+    Human,
+    Short,
+}
+
+fn parse_define(text: &str) -> Result<(String, i64), String> {
+    let (name, value) = text.split_once('=').unwrap_or((text, "1"));
+    let valid = !name.is_empty()
+        && !name.starts_with(|c: char| c.is_ascii_digit())
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    if !valid {
+        return Err(format!("`{name}` is not a name"));
+    }
+    let number = match value.strip_prefix('$').or_else(|| value.strip_prefix("0x")) {
+        Some(hex) => i64::from_str_radix(hex, 16),
+        None => value.parse(),
+    };
+    number
+        .map(|n| (name.to_string(), n))
+        .map_err(|_| format!("`{value}` is not a number"))
 }
 
 fn parse_byte(text: &str) -> Result<u8, String> {
@@ -74,7 +104,17 @@ fn main() -> ExitCode {
             include,
             cpu,
             fill,
-        } => build(&input, output, include, cpu.into(), fill),
+            define,
+            error_format,
+        } => build(
+            &input,
+            output,
+            include,
+            cpu.into(),
+            fill,
+            define,
+            error_format,
+        ),
     }
 }
 
@@ -84,6 +124,8 @@ fn build(
     include: Vec<String>,
     cpu: CpuLevel,
     fill: u8,
+    define: Vec<(String, i64)>,
+    error_format: ErrorFormat,
 ) -> ExitCode {
     let loader = FsLoader {
         include_dirs: include,
@@ -91,6 +133,7 @@ fn build(
     let mut diagnostics = Diagnostics::new();
     let mut options = Options::default();
     options.cpu = cpu;
+    options.defines = define;
     let assembly = assemble(
         &input.to_string_lossy(),
         &loader,
@@ -98,7 +141,13 @@ fn build(
         &options,
     );
     for diagnostic in diagnostics.iter() {
-        eprintln!("{}", render(diagnostic, &assembly.files));
+        match error_format {
+            ErrorFormat::Short => eprintln!("{}", render(diagnostic, &assembly.files)),
+            ErrorFormat::Human => {
+                let styled = std::io::stderr().is_terminal();
+                eprintln!("{}\n", render_snippet(diagnostic, &assembly.files, styled));
+            }
+        }
     }
     if !assembly.succeeded() {
         let n = assembly.errors;

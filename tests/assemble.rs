@@ -660,3 +660,32 @@ fn an_include_that_is_not_utf8_is_refused() {
     assert_eq!(sink.iter().map(|d| d.code).collect::<Vec<_>>(), ["E0004"]);
     assert!(sink.iter().next().unwrap().message.contains("UTF-8"));
 }
+
+fn warnings(source: &str) -> Vec<String> {
+    let (_, sink) = go(source);
+    sink.iter()
+        .filter(|d| d.severity == as65c816::diag::Severity::Warning)
+        .map(|d| format!("{} {}", d.code, d.message))
+        .collect()
+}
+
+#[test]
+fn a_branch_that_changes_the_width_warns() {
+    let w = warnings(" rep #$20\n.a16\nl: nop\n sep #$20\n bra l");
+    assert_eq!(w.len(), 1, "{w:?}");
+    assert!(w[0].starts_with("W0001") && w[0].contains("M at 8 bits") && w[0].contains("16 bits"));
+    let w = warnings(" rep #$10\nl: nop\n sep #$10\n jmp l");
+    assert!(w[0].contains("X at 8 bits"), "{w:?}");
+}
+
+#[test]
+fn matching_or_unknown_widths_do_not_warn() {
+    assert!(warnings(" rep #$20\nl: nop\n bra l").is_empty());
+    // A label after a `rts` is reached by others: its widths are not known.
+    assert!(warnings(" rts\nl: nop\n rep #$20\n bra l").is_empty());
+    // ... until a directive says.
+    assert!(warnings(" rts\n.a16\n.i16\nl: nop\n sep #$30\n bra l").len() == 2);
+    // Forward targets, and plain jumps to external/equate names.
+    assert!(warnings(" bra f\n nop\nf: nop").is_empty());
+    assert!(warnings(" sep #$30\n bne l\nl: nop").is_empty());
+}

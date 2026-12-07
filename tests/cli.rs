@@ -81,7 +81,11 @@ fn output_include_dirs_cpu_and_fill_options() {
 fn errors_are_reported_with_locations_and_a_failure_status() {
     let dir = Scratch::new("errors");
     let source = dir.file("bad.s", "nop\n lda nowhere\n");
-    let assert = as65c816().arg("build").arg(&source).assert().code(1);
+    let assert = as65c816()
+        .args(["build", "--error-format", "short"])
+        .arg(&source)
+        .assert()
+        .code(1);
     let stderr = stderr_of(&assert);
     assert!(
         stderr.contains("bad.s:2:2: error[E0011]: undefined symbol `nowhere`"),
@@ -153,4 +157,52 @@ fn a_bad_fill_value_is_a_usage_error() {
         .args(["build", "x.s", "--fill", "$ff"])
         .assert()
         .code(1); // valid; the file is missing
+}
+
+#[test]
+fn the_default_error_format_shows_the_source_line() {
+    let dir = Scratch::new("human");
+    let source = dir.file("bad.s", "nop\n lda nowhere\n");
+    let assert = as65c816().arg("build").arg(&source).assert().code(1);
+    let stderr = stderr_of(&assert);
+    assert!(
+        stderr.contains("error[E0011]: undefined symbol `nowhere`"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("lda nowhere") && stderr.contains("^^^^^^^^^^^"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("bad.s:2:2"), "{stderr}");
+}
+
+#[test]
+fn defines_reach_the_source() {
+    let dir = Scratch::new("defines");
+    let source = dir.file("d.s", ".ifdef DEBUG\n.db BANK\n.else\n.db 0\n.endif\n");
+    as65c816()
+        .arg("build")
+        .arg(&source)
+        .args(["-D", "DEBUG", "-D", "BANK=0x7e"])
+        .assert()
+        .success();
+    assert_eq!(std::fs::read(dir.0.join("d.bin")).unwrap(), [0x7E]);
+    as65c816().arg("build").arg(&source).assert().success();
+    assert_eq!(std::fs::read(dir.0.join("d.bin")).unwrap(), [0]);
+    for bad in ["1x", "=3", "A=zz", "A-B"] {
+        as65c816()
+            .arg("build")
+            .arg(&source)
+            .args(["-D", bad])
+            .assert()
+            .code(2);
+    }
+}
+
+#[test]
+fn warnings_do_not_fail_the_build() {
+    let dir = Scratch::new("warn");
+    let source = dir.file("w.s", " rep #$20\nl: nop\n sep #$20\n bra l\n");
+    let assert = as65c816().arg("build").arg(&source).assert().success();
+    assert!(stderr_of(&assert).contains("W0001"));
 }
