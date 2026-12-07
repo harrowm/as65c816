@@ -80,12 +80,32 @@ fn run(path: &Path, dummy: &[u8]) -> Result<(), String> {
     let mut sink = Diagnostics::new();
     let mut options = Options::default();
     options.asar = true;
+    // What asar's own runner gives every test: defines, and a directory of standard includes.
+    for (name, value) in [
+        ("stddefined", "1"),
+        ("stddefined2", "1"),
+        ("stddefined3", ""),
+        ("stddefined4", "1"),
+        ("stddefined5", " $60,$50,$40 "),
+        ("cmddefined", ""),
+        ("cmddefined2", ""),
+        ("cmddefined3", " 16,240,224 "),
+    ] {
+        options.text_defines.push((name.into(), value.into()));
+    }
     if expect.patch {
         options.rom = Some(dummy.to_vec());
     }
+    let loader = FsLoader {
+        include_dirs: vec![
+            path.parent()
+                .map(|p| p.join("stdinclude").to_string_lossy().to_string())
+                .unwrap_or_default(),
+        ],
+    };
     let mut assembly = assemble(
         path.to_str().unwrap(),
-        &FsLoader::default(),
+        &loader,
         &mut sink,
         &options,
     );
@@ -97,7 +117,7 @@ fn run(path: &Path, dummy: &[u8]) -> Result<(), String> {
         sink = Diagnostics::new();
         assembly = assemble(
             path.to_str().unwrap(),
-            &FsLoader::default(),
+            &loader,
             &mut sink,
             &options,
         );

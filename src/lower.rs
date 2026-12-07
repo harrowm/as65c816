@@ -32,6 +32,8 @@ pub(crate) struct ParseCache {
     pub asar: bool,
     /// asar: the ROM being patched, for `read1()` and the like while reading.
     pub rom: Option<std::rc::Rc<[u8]>>,
+    /// asar: text defines made before the program.
+    pub text_defines: Vec<(String, String)>,
 }
 
 impl ParseCache {
@@ -309,6 +311,9 @@ pub(crate) fn lower(
         lowerer
             .defines
             .insert("assembler_ver".into(), "10901".into());
+        for (name, value) in lowerer.cache.text_defines.clone() {
+            lowerer.defines.insert(name, value);
+        }
     }
     for (name, value) in defines {
         lowerer.consts.insert(name.clone(), *value);
@@ -2041,7 +2046,9 @@ impl Lowerer<'_> {
         match (name.as_str(), args.len()) {
             ("defined", 1) => {
                 let wanted = text_of(self, &args[0])?;
-                let truth = self.known.contains(&self.scoped(&wanted));
+                let truth = self.known.contains(&self.scoped(&wanted))
+                    || (self.cache.asar
+                        && self.defines.contains_key(wanted.trim().trim_start_matches('!')));
                 number(i64::from(truth))
             }
             ("stringsequal" | "stringsequalnocase", 2) => {

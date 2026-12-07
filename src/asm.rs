@@ -61,6 +61,8 @@ pub struct Options {
     pub cpu: CpuLevel,
     /// Constants defined before the first line is read (`-D NAME=VALUE`).
     pub defines: Vec<(String, i64)>,
+    /// asar's `!name` text defines given before the first line (`-D name=text`).
+    pub text_defines: Vec<(String, String)>,
     /// Where named segments (`.segment "CODE"`) go. Without one, `.segment` is an error.
     pub layout: Option<Layout>,
     /// Treat the number of digits in a literal as a size: `lda $0012` is absolute and `$000012`
@@ -87,6 +89,7 @@ impl Default for Options {
         Options {
             cpu: CpuLevel::W65C816,
             defines: Vec::new(),
+            text_defines: Vec::new(),
             layout: None,
             width_hints: true,
             bank_relative_labels: false,
@@ -148,6 +151,7 @@ pub fn assemble(
     let mut probes: HashMap<usize, i64> = HashMap::new();
     let mut cache = ParseCache::new(options.asar);
     cache.rom = options.rom.as_deref().map(Into::into);
+    cache.text_defines = options.text_defines.clone();
     for round in 0..MAX_ROUNDS {
         let mut diagnostics = Diagnostics::new();
         let (mut result, found) = assemble_once(
