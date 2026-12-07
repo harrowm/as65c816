@@ -247,8 +247,40 @@ Other CPUs, a built-in emulator/debugger (we *use* `m65c816`), C-like high-level
    (the lint only compares a branch with the label's widths when both are known); `.if`/`.rept`/struct
    values must be known while reading (no labels); macro-call args in the instruction form are split at
    top-level commas, and the `.name` form takes expressions and `#imm` only.
-4. **M3:** memory maps, SNES output and header/checksum, symbol files, listings.
-5. **M4:** relocatable objects and linker; Apple IIgs target.
+4. **M3 (done, same mutation-testing caveat):** SNES output, Intel HEX, symbol files, listings.
+   Decisions made while building it (all revisitable):
+   - *Header fields live on the command line, not in the source.* `--format snes --map lorom|hirom
+     --title --fast --region --rom-version`. The assembler owns the header bytes at `$FFC0..$FFDF`
+     (title, map mode, ROM size, checksum) and overwrites them; the program owns the vectors
+     (`.org $FFE4`/`$FFFC`, `.dw`). Source directives (`.snes`) can come later without breaking this.
+   - *ROM is padded to a power of two*, minimum 32 KB (LoROM) / 64 KB (HiROM), so the checksum
+     needs no mirroring rules. Non-power-of-two sizes and SRAM/cartridge-type fields are not
+     modelled yet (cartridge type 0, SRAM 0, developer id `$33`).
+   - *Never silently wrong:* an address that is not ROM in the chosen map (RAM banks, LoROM lower
+     halves) or a segment that is not contiguous in ROM is an error, not a skipped byte.
+   - *Symbols:* labels only (constants and macro-internal names left out), `@local` labels appear
+     as `scope@name`. Formats behind a `SymbolFormat` trait: `bsnes` (`BB:AAAA name`, read by
+     bsnes/Mesen/no$sns) and `plain` (`name = $ADDR`, re-includable).
+   - *Listing:* one row per statement from the final pass (`ADDR BYTES source`), a label sharing a
+     line with code is shown once, data continues on bare rows 8 bytes at a time.
+   - Not yet: a memory-map description in the source (`.memory`/segments) and per-segment
+     placement; that arrives with the linker in M4, where it is needed for real.
+5. **M4a (done):** segments and memory layouts. `.segment "NAME"` switches segment; a layout
+   (`Options::layout`, or `--config layout.toml` with `[[area]] name/start/size` and `[[segment]]
+   name/area`) says where each goes. Decisions:
+   - *Layout is resolved inside the assembler's existing fixed-point loop*, not by a separate linker:
+     a segment's base is its area's start plus the sizes of the segments before it, and sizes and
+     bases are iterated together with symbols and operand-size floors until nothing changes. So
+     `lda data` is sized correctly even when the code before `data` decides which side of `$100` it is on.
+   - Code before any `.segment` stays absolute (`.org`), so existing programs are unchanged. `.org`
+     inside a segment is an error (E0021): the layout owns placement. A segment not in the layout is
+     E0020; an area overflow or inconsistent layout is E0022, with the amount over.
+   - The layout file is TOML behind the `config` feature (on with `cli`), so library users can avoid
+     serde/toml.
+   - *Relocatable object files and a real linker are still open* (M4b). They are only worth it for
+     separate compilation of large projects; the whole-program path above covers the common cases
+     (SNES, IIgs-style single binaries) and is much safer (no relocation-width bugs). Apple IIgs
+     OMF output is deferred to M4b for the same reason.
 6. **M5:** disassembler CLI, formatter, LSP, asar/ca65 compatibility mode.
 7. **M6:** differential testing vs ca65/asar/WLA-DX; docs; 1.0.
 

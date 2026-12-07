@@ -22,7 +22,9 @@ required-features = ["cli"]
 [features]
 default = ["cli"]
 # The command-line program. Library users: `default-features = false` to leave out clap.
-cli = ["dep:clap"]
+cli = ["dep:clap", "config"]
+# Reading a memory layout from a TOML file.
+config = ["dep:toml", "dep:serde"]
 
 [dependencies]
 m65c816-isa = "0.2.0"
@@ -31,6 +33,8 @@ rowan = "0.17"
 thiserror = "2"
 clap = { version = "4", features = ["derive"], optional = true }
 annotate-snippets = "0.12.16"
+toml = { version = "1.2.3", optional = true }
+serde = { version = "1.0.229", features = ["derive"], optional = true }
 
 [dev-dependencies]
 m65c816 = "0.2.4"

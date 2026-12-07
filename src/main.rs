@@ -1,16 +1,19 @@
 //! The `as65c816` command line.
 
+use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use as65c816::diag::Diagnostics;
+use as65c816::ihex::IntelHex;
+use as65c816::listing::{Bsnes, Plain, SymbolFormat, labels_of, listing};
 use as65c816::output::{OutputFormat, RawBinary};
 use as65c816::report::{render, render_snippet};
+use as65c816::snes::{MapMode, SnesRom};
 use as65c816::source::FsLoader;
-use as65c816::{Options, assemble};
-use clap::{Parser, Subcommand, ValueEnum};
+use as65c816::{Assembly, Options, assemble};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 use m65c816_isa::level::CpuLevel;
-use std::io::IsTerminal;
 
 #[derive(Parser)]
 #[command(version, about = "A fully featured assembler for the 65C816")]
@@ -39,36 +42,101 @@ impl From<Cpu> for CpuLevel {
     }
 }
 
-#[derive(Subcommand)]
-enum Command {
-    /// Assemble a source file into a raw binary.
-    Build {
-        input: PathBuf,
-        /// Where to write the result (default: the input with a `.bin` extension).
-        #[arg(short, long)]
-        output: Option<PathBuf>,
-        /// A directory to search for `.include` and `.incbin` files (repeatable).
-        #[arg(short = 'I', long = "include")]
-        include: Vec<String>,
-        /// Refuse instructions the CPU does not have.
-        #[arg(long, value_enum, default_value = "65c816")]
-        cpu: Cpu,
-        /// The byte that fills gaps between `.org` regions.
-        #[arg(long, default_value = "0", value_parser = parse_byte)]
-        fill: u8,
-        /// Define a constant before assembling: `-D NAME` (as 1) or `-D NAME=VALUE` (repeatable).
-        #[arg(short = 'D', long = "define", value_parser = parse_define)]
-        define: Vec<(String, i64)>,
-        /// How to show errors: `human` (the source line, underlined) or `short` (one line each).
-        #[arg(long, value_enum, default_value = "human")]
-        error_format: ErrorFormat,
-    },
+#[derive(Clone, Copy, ValueEnum)]
+enum Format {
+    /// The bytes from the lowest to the highest address.
+    Bin,
+    /// A SNES cartridge image, with header and checksum.
+    Snes,
+    /// Intel HEX text.
+    Ihex,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum Map {
+    Lorom,
+    Hirom,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum SymbolKind {
+    /// `[labels]` and `BB:AAAA name`, for bsnes, Mesen and no$sns.
+    Bsnes,
+    /// `name = $ADDRESS`, which can be `.include`d.
+    Plain,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
 enum ErrorFormat {
     Human,
     Short,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Assemble a source file.
+    Build(BuildArgs),
+}
+
+#[derive(Args)]
+struct BuildArgs {
+    input: PathBuf,
+    /// Where to write the result (default: the input with the format's extension).
+    #[arg(short, long)]
+    output: Option<PathBuf>,
+    /// A directory to search for `.include` and `.incbin` files (repeatable).
+    #[arg(short = 'I', long = "include")]
+    include: Vec<String>,
+    /// Refuse instructions the CPU does not have.
+    #[arg(long, value_enum, default_value = "65c816")]
+    cpu: Cpu,
+    /// The byte that fills gaps between `.org` regions.
+    #[arg(long, default_value = "0", value_parser = parse_byte)]
+    fill: u8,
+    /// Define a constant before assembling: `-D NAME` (as 1) or `-D NAME=VALUE` (repeatable).
+    #[arg(short = 'D', long = "define", value_parser = parse_define)]
+    define: Vec<(String, i64)>,
+    /// How to show errors: `human` (the source line, underlined) or `short` (one line each).
+    #[arg(long, value_enum, default_value = "human")]
+    error_format: ErrorFormat,
+    /// The output file format.
+    #[arg(long, value_enum, default_value = "bin")]
+    format: Format,
+    /// SNES: the memory map (default lorom).
+    #[arg(long, value_enum, default_value = "lorom")]
+    map: Map,
+    /// SNES: the internal title, up to 21 ASCII characters (default: the input's name).
+    #[arg(long)]
+    title: Option<String>,
+    /// SNES: set the FastROM bit in the header.
+    #[arg(long)]
+    fast: bool,
+    /// SNES: the destination code in the header.
+    #[arg(long, default_value = "1")]
+    region: u8,
+    /// SNES: the ROM version in the header.
+    #[arg(long = "rom-version", default_value = "0")]
+    rom_version: u8,
+    /// A TOML memory layout: where `.segment`s go (see the README).
+    #[arg(long)]
+    config: Option<PathBuf>,
+    /// Write a symbol file of the labels.
+    #[arg(long)]
+    symbols: Option<PathBuf>,
+    /// The symbol file format.
+    #[arg(long, value_enum, default_value = "bsnes")]
+    symbol_format: SymbolKind,
+    /// Write a listing (address, bytes, source line).
+    #[arg(long)]
+    listing: Option<PathBuf>,
+}
+
+fn parse_byte(text: &str) -> Result<u8, String> {
+    let parsed = match text.strip_prefix("0x").or_else(|| text.strip_prefix('$')) {
+        Some(hex) => u8::from_str_radix(hex, 16),
+        None => text.parse(),
+    };
+    parsed.map_err(|_| format!("`{text}` is not a byte (0..255, or 0x00..0xff)"))
 }
 
 fn parse_define(text: &str) -> Result<(String, i64), String> {
@@ -88,60 +156,15 @@ fn parse_define(text: &str) -> Result<(String, i64), String> {
         .map_err(|_| format!("`{value}` is not a number"))
 }
 
-fn parse_byte(text: &str) -> Result<u8, String> {
-    let parsed = match text.strip_prefix("0x").or_else(|| text.strip_prefix('$')) {
-        Some(hex) => u8::from_str_radix(hex, 16),
-        None => text.parse(),
-    };
-    parsed.map_err(|_| format!("`{text}` is not a byte (0..255, or 0x00..0xff)"))
-}
-
 fn main() -> ExitCode {
     match Cli::parse().command {
-        Command::Build {
-            input,
-            output,
-            include,
-            cpu,
-            fill,
-            define,
-            error_format,
-        } => build(
-            &input,
-            output,
-            include,
-            cpu.into(),
-            fill,
-            define,
-            error_format,
-        ),
+        Command::Build(args) => build(&args),
     }
 }
 
-fn build(
-    input: &Path,
-    output: Option<PathBuf>,
-    include: Vec<String>,
-    cpu: CpuLevel,
-    fill: u8,
-    define: Vec<(String, i64)>,
-    error_format: ErrorFormat,
-) -> ExitCode {
-    let loader = FsLoader {
-        include_dirs: include,
-    };
-    let mut diagnostics = Diagnostics::new();
-    let mut options = Options::default();
-    options.cpu = cpu;
-    options.defines = define;
-    let assembly = assemble(
-        &input.to_string_lossy(),
-        &loader,
-        &mut diagnostics,
-        &options,
-    );
+fn show_diagnostics(diagnostics: &Diagnostics, assembly: &Assembly, how: ErrorFormat) {
     for diagnostic in diagnostics.iter() {
-        match error_format {
+        match how {
             ErrorFormat::Short => eprintln!("{}", render(diagnostic, &assembly.files)),
             ErrorFormat::Human => {
                 let styled = std::io::stderr().is_terminal();
@@ -149,24 +172,108 @@ fn build(
             }
         }
     }
+}
+
+fn write_file(path: &Path, bytes: &[u8]) -> Result<(), ExitCode> {
+    std::fs::write(path, bytes).map_err(|e| {
+        eprintln!("error: cannot write `{}`: {e}", path.display());
+        ExitCode::from(2)
+    })
+}
+
+fn build(args: &BuildArgs) -> ExitCode {
+    let loader = FsLoader {
+        include_dirs: args.include.clone(),
+    };
+    let mut diagnostics = Diagnostics::new();
+    let mut options = Options::default();
+    options.cpu = args.cpu.into();
+    options.defines = args.define.clone();
+    if let Some(path) = &args.config {
+        let parsed = std::fs::read_to_string(path)
+            .map_err(|e| e.to_string())
+            .and_then(|text| as65c816::config::parse_layout(&text));
+        match parsed {
+            Ok(layout) => options.layout = Some(layout),
+            Err(e) => {
+                eprintln!("error: {}: {e}", path.display());
+                return ExitCode::from(2);
+            }
+        }
+    }
+    let assembly = assemble(
+        &args.input.to_string_lossy(),
+        &loader,
+        &mut diagnostics,
+        &options,
+    );
+    show_diagnostics(&diagnostics, &assembly, args.error_format);
     if !assembly.succeeded() {
         let n = assembly.errors;
         eprintln!(
             "error: could not assemble `{}` ({n} error{})",
-            input.display(),
+            args.input.display(),
             if n == 1 { "" } else { "s" }
         );
         return ExitCode::from(1);
     }
-    let output = output.unwrap_or_else(|| input.with_extension("bin"));
+
+    let format: Box<dyn OutputFormat> = match args.format {
+        Format::Bin => Box::new(RawBinary { fill: args.fill }),
+        Format::Ihex => Box::new(IntelHex),
+        Format::Snes => {
+            let title = args.title.clone().unwrap_or_else(|| {
+                let stem = args
+                    .input
+                    .file_stem()
+                    .map_or(String::new(), |s| s.to_string_lossy().to_uppercase());
+                stem.chars()
+                    .filter(|c| c.is_ascii_graphic() || *c == ' ')
+                    .take(21)
+                    .collect()
+            });
+            let map = match args.map {
+                Map::Lorom => MapMode::LoRom,
+                Map::Hirom => MapMode::HiRom,
+            };
+            let mut rom = SnesRom::new(map, &title);
+            rom.fast = args.fast;
+            rom.region = args.region;
+            rom.version = args.rom_version;
+            rom.fill = args.fill;
+            Box::new(rom)
+        }
+    };
     let mut bytes = Vec::new();
-    let format = RawBinary { fill };
-    format
-        .write(&assembly.image, &mut bytes)
-        .expect("writing to a Vec cannot fail");
-    if let Err(e) = std::fs::write(&output, &bytes) {
-        eprintln!("error: cannot write `{}`: {e}", output.display());
-        return ExitCode::from(2);
+    if let Err(e) = format.write(&assembly.image, &mut bytes) {
+        eprintln!("error: {e}");
+        return ExitCode::from(1);
+    }
+    let output = args
+        .output
+        .clone()
+        .unwrap_or_else(|| args.input.with_extension(format.extension()));
+    if let Err(code) = write_file(&output, &bytes) {
+        return code;
+    }
+
+    if let Some(path) = &args.symbols {
+        let symbols: &dyn SymbolFormat = match args.symbol_format {
+            SymbolKind::Bsnes => &Bsnes,
+            SymbolKind::Plain => &Plain,
+        };
+        let mut text = Vec::new();
+        symbols
+            .write(&labels_of(&assembly), &mut text)
+            .expect("writing to a Vec cannot fail");
+        if let Err(code) = write_file(path, &text) {
+            return code;
+        }
+    }
+    if let Some(path) = &args.listing {
+        if let Err(code) = write_file(path, listing(&assembly).as_bytes()) {
+            return code;
+        }
     }
     ExitCode::SUCCESS
 }

@@ -1,0 +1,285 @@
+//! SNES cartridge images: CPU addresses are translated to ROM offsets for the chosen map mode,
+//! the internal header is filled in (title, map mode, size, checksum), and the ROM is padded to
+//! a power of two.
+//!
+//! The assembler owns the header fields written here; the interrupt vectors (`$FFE4..$FFFF`) are
+//! the program's own, set with `.org` and `.dw`.
+
+use std::io::{self, Write};
+
+use crate::output::{Image, OutputFormat};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MapMode {
+    LoRom,
+    HiRom,
+}
+
+impl MapMode {
+    /// Where the 64-byte internal header sits in the ROM file.
+    pub const fn header_offset(self) -> usize {
+        match self {
+            MapMode::LoRom => 0x7FC0,
+            MapMode::HiRom => 0xFFC0,
+        }
+    }
+
+    /// The smallest ROM: it has to contain the header and the vectors.
+    const fn min_size(self) -> usize {
+        match self {
+            MapMode::LoRom => 0x8000,
+            MapMode::HiRom => 0x10000,
+        }
+    }
+
+    /// The file offset of a CPU address, or `None` if the address is not ROM in this map mode.
+    ///
+    /// LoROM: banks `$00-$7D` and `$80-$FF`, upper half only (`$8000-$FFFF`), 32 KB per bank.
+    /// HiROM: banks `$C0-$FF` and `$40-$7D` in full, and the upper half of `$00-$3F`/`$80-$BF`,
+    /// 64 KB per bank. Banks `$7E`/`$7F` are work RAM in both.
+    pub fn offset(self, address: u32) -> Option<usize> {
+        let bank = (address >> 16) as usize;
+        let low = (address & 0xFFFF) as usize;
+        if bank == 0x7E || bank == 0x7F {
+            return None;
+        }
+        match self {
+            MapMode::LoRom => (low >= 0x8000).then(|| (bank & 0x7F) * 0x8000 + (low - 0x8000)),
+            MapMode::HiRom => match bank {
+                0xC0..=0xFF => Some((bank - 0xC0) * 0x10000 + low),
+                0x40..=0x7D => Some((bank - 0x40) * 0x10000 + low),
+                _ => (low >= 0x8000).then(|| (bank & 0x3F) * 0x10000 + low),
+            },
+        }
+    }
+}
+
+/// Everything the internal header needs that the program does not say.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SnesRom {
+    pub map: MapMode,
+    /// Up to 21 ASCII characters.
+    pub title: String,
+    /// FastROM (the ROM is accessed at 3.58 MHz).
+    pub fast: bool,
+    /// The destination code (0 is Japan, 1 North America, 2 Europe).
+    pub region: u8,
+    pub version: u8,
+    /// What fills the unwritten parts of the ROM.
+    pub fill: u8,
+}
+
+impl SnesRom {
+    pub fn new(map: MapMode, title: &str) -> Self {
+        SnesRom {
+            map,
+            title: title.to_string(),
+            fast: false,
+            region: 1,
+            version: 0,
+            fill: 0,
+        }
+    }
+
+    /// The ROM file as bytes.
+    pub fn build(&self, image: &Image) -> io::Result<Vec<u8>> {
+        let bad = |message: String| io::Error::new(io::ErrorKind::InvalidData, message);
+        if self.title.len() > 21 || !self.title.bytes().all(|b| (0x20..0x7F).contains(&b)) {
+            return Err(bad(format!(
+                "the title `{}` must be at most 21 printable ASCII characters",
+                self.title
+            )));
+        }
+
+        // Where everything goes, and how big the ROM must be.
+        let mut size = self.map.min_size();
+        for segment in image.segments() {
+            let first = self.map.offset(segment.address);
+            let last = self.map.offset((segment.end() - 1) as u32);
+            let (Some(first), Some(last)) = (first, last) else {
+                return Err(bad(format!(
+                    "${:06X} is not ROM in {:?} mode",
+                    segment.address, self.map
+                )));
+            };
+            // A segment must not run across a bank boundary into an unmapped or discontiguous area.
+            if last < first || last - first + 1 != segment.bytes.len() {
+                return Err(bad(format!(
+                    "the code at ${:06X} runs across a bank boundary, which is not contiguous in {:?} ROM",
+                    segment.address, self.map
+                )));
+            }
+            size = size.max(last + 1);
+        }
+        let size = size.next_power_of_two();
+        let mut rom = vec![self.fill; size];
+        for segment in image.segments() {
+            let at = self.map.offset(segment.address).expect("checked above");
+            rom[at..at + segment.bytes.len()].copy_from_slice(&segment.bytes);
+        }
+
+        // The header.
+        let h = self.map.header_offset();
+        let mut title = [b' '; 21];
+        title[..self.title.len()].copy_from_slice(self.title.as_bytes());
+        rom[h..h + 21].copy_from_slice(&title);
+        let map_byte = match self.map {
+            MapMode::LoRom => 0x20,
+            MapMode::HiRom => 0x21,
+        };
+        rom[h + 0x15] = map_byte | if self.fast { 0x10 } else { 0 };
+        rom[h + 0x16] = 0; // ROM only
+        rom[h + 0x17] = (size / 1024).ilog2() as u8;
+        rom[h + 0x18] = 0; // no SRAM
+        rom[h + 0x19] = self.region;
+        rom[h + 0x1A] = 0x33; // the extended header is not used; this means "look at the old fields"
+        rom[h + 0x1B] = self.version;
+        // The checksum is the sum of every byte, counted with the checksum fields as $FFFF, $0000.
+        rom[h + 0x1C..h + 0x20].copy_from_slice(&[0xFF, 0xFF, 0x00, 0x00]);
+        let sum = rom.iter().fold(0u16, |s, &b| s.wrapping_add(u16::from(b)));
+        rom[h + 0x1C..h + 0x1E].copy_from_slice(&(sum ^ 0xFFFF).to_le_bytes());
+        rom[h + 0x1E..h + 0x20].copy_from_slice(&sum.to_le_bytes());
+        Ok(rom)
+    }
+}
+
+impl OutputFormat for SnesRom {
+    fn name(&self) -> &'static str {
+        "snes"
+    }
+
+    fn extension(&self) -> &'static str {
+        "sfc"
+    }
+
+    fn write(&self, image: &Image, out: &mut dyn Write) -> io::Result<()> {
+        out.write_all(&self.build(image)?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn image(parts: &[(u32, &[u8])]) -> Image {
+        let mut image = Image::new();
+        for (address, bytes) in parts {
+            image.place(*address, bytes).unwrap();
+        }
+        image
+    }
+
+    #[test]
+    fn lorom_offsets() {
+        let m = MapMode::LoRom;
+        assert_eq!(m.offset(0x00_8000), Some(0));
+        assert_eq!(m.offset(0x00_FFFF), Some(0x7FFF));
+        assert_eq!(m.offset(0x01_8000), Some(0x8000));
+        assert_eq!(m.offset(0x80_8000), Some(0));
+        assert_eq!(m.offset(0xFF_FFFF), Some(0x3F_FFFF));
+        assert_eq!(m.offset(0x00_7FFF), None);
+        assert_eq!(m.offset(0x7E_8000), None);
+        assert_eq!(m.offset(0x7F_FFFF), None);
+    }
+
+    #[test]
+    fn hirom_offsets() {
+        let m = MapMode::HiRom;
+        assert_eq!(m.offset(0xC0_0000), Some(0));
+        assert_eq!(m.offset(0xC1_2345), Some(0x1_2345));
+        assert_eq!(m.offset(0x40_0000), Some(0));
+        assert_eq!(m.offset(0x00_8000), Some(0x8000));
+        assert_eq!(m.offset(0x80_FFFF), Some(0xFFFF));
+        assert_eq!(m.offset(0x01_8000), Some(0x1_8000));
+        assert_eq!(m.offset(0x00_7FFF), None);
+        assert_eq!(m.offset(0x7E_0000), None);
+        assert_eq!(m.offset(0x7F_8000), None);
+    }
+
+    #[test]
+    fn header_offsets() {
+        assert_eq!(MapMode::LoRom.header_offset(), 0x7FC0);
+        assert_eq!(MapMode::HiRom.header_offset(), 0xFFC0);
+        // The header is where the CPU sees it: $00:FFC0.
+        assert_eq!(MapMode::LoRom.offset(0xFFC0), Some(0x7FC0));
+        assert_eq!(MapMode::HiRom.offset(0xC0_FFC0), Some(0xFFC0));
+    }
+
+    #[test]
+    fn a_small_lorom() {
+        let mut rom = SnesRom::new(MapMode::LoRom, "HELLO");
+        rom.fill = 0xFF;
+        let bytes = rom.build(&image(&[(0x8000, &[0xEA, 0x60])])).unwrap();
+        assert_eq!(bytes.len(), 0x8000);
+        assert_eq!(&bytes[..3], &[0xEA, 0x60, 0xFF]);
+        let h = &bytes[0x7FC0..0x8000];
+        assert_eq!(&h[..5], b"HELLO");
+        assert_eq!(&h[5..21], &[b' '; 16]);
+        assert_eq!(h[0x15], 0x20);
+        assert_eq!(h[0x17], 5); // 32 KB
+        assert_eq!(h[0x19], 1);
+        assert_eq!(h[0x1A], 0x33);
+        // The checksum: all the bytes, with the checksum fields counted as $FFFF/$0000.
+        let check = u16::from_le_bytes([h[0x1E], h[0x1F]]);
+        let complement = u16::from_le_bytes([h[0x1C], h[0x1D]]);
+        assert_eq!(check ^ complement, 0xFFFF);
+        let mut copy = bytes.clone();
+        copy[0x7FC0 + 0x1C..0x7FC0 + 0x20].copy_from_slice(&[0xFF, 0xFF, 0, 0]);
+        let sum = copy.iter().fold(0u16, |s, &b| s.wrapping_add(u16::from(b)));
+        assert_eq!(check, sum);
+    }
+
+    #[test]
+    fn fast_hirom_with_version_and_region() {
+        let mut rom = SnesRom::new(MapMode::HiRom, "X");
+        rom.fast = true;
+        rom.region = 2;
+        rom.version = 3;
+        let bytes = rom.build(&image(&[(0xC0_0000, &[1])])).unwrap();
+        assert_eq!(bytes.len(), 0x10000);
+        let h = &bytes[0xFFC0..];
+        assert_eq!((h[0x15], h[0x17], h[0x19], h[0x1B]), (0x31, 6, 2, 3));
+    }
+
+    #[test]
+    fn the_rom_grows_to_a_power_of_two() {
+        let rom = SnesRom::new(MapMode::LoRom, "BIG");
+        // Bank 2 starts at offset $10000; one byte there needs 128 KB.
+        let bytes = rom.build(&image(&[(0x02_8000, &[7])])).unwrap();
+        assert_eq!(bytes.len(), 0x20000);
+        assert_eq!(bytes[0x10000], 7);
+        assert_eq!(bytes[0x7FC0 + 0x17], 7); // 128 KB
+        // Past 64 KB, up to 96 KB: still 128 KB.
+        let bytes = rom
+            .build(&image(&[(0x02_8000, &[7]), (0x02_FFFF, &[8])]))
+            .unwrap();
+        assert_eq!(bytes.len(), 0x20000);
+    }
+
+    #[test]
+    fn refused_inputs() {
+        let ok = image(&[(0x8000, &[1])]);
+        for title in ["WAY TOO LONG A TITLE HERE", "caf\u{e9}", "tab\t"] {
+            let e = SnesRom::new(MapMode::LoRom, title).build(&ok).unwrap_err();
+            assert!(e.to_string().contains("21 printable ASCII"), "{e}");
+        }
+        let rom = SnesRom::new(MapMode::LoRom, "T");
+        let e = rom.build(&image(&[(0x00_2000, &[1])])).unwrap_err();
+        assert!(e.to_string().contains("$002000 is not ROM"), "{e}");
+        // Runs from ROM into the unmapped lower half of the next bank.
+        let e = rom.build(&image(&[(0x00_FFFF, &[1, 2])])).unwrap_err();
+        assert!(
+            e.to_string().contains("not ROM") || e.to_string().contains("bank boundary"),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn the_output_format_writes_the_rom() {
+        let rom = SnesRom::new(MapMode::LoRom, "W");
+        let mut out = Vec::new();
+        rom.write(&image(&[(0x8000, &[1])]), &mut out).unwrap();
+        assert_eq!(out.len(), 0x8000);
+        assert_eq!((rom.name(), rom.extension()), ("snes", "sfc"));
+    }
+}

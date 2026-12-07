@@ -17,15 +17,21 @@
 //! [`m65c816-isa`](https://crates.io/crates/m65c816-isa). See `plan.md` for what comes next.
 
 pub mod asm;
+#[cfg(feature = "config")]
+pub mod config;
 pub mod diag;
 pub mod encode;
 pub mod expr;
+pub mod ihex;
+pub mod layout;
 pub mod lexer;
+pub mod listing;
 pub mod lower;
 pub mod opcodes_ext;
 pub mod output;
 pub mod parser;
 pub mod report;
+pub mod snes;
 pub mod source;
 pub mod syntax;
 
