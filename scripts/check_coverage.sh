@@ -22,7 +22,7 @@ raise=false
 
 report=$(mktemp)
 trap 'rm -f "$report"' EXIT
-cargo llvm-cov report --workspace --json --summary-only > "$report"
+cargo llvm-cov report --json --summary-only > "$report"
 
 python3 -I - "$report" "$floors" "$raise" <<'PY'
 import json, os, sys

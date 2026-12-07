@@ -1,0 +1,22 @@
+//! The `as65c816` assembler library.
+//!
+//! ## Shape of the API
+//!
+//! The assembler is a pipeline of plain functions over typed data (source text, tokens, syntax
+//! tree, symbols, [`output::Image`]). Traits appear only where something *outside* the assembler
+//! plugs in, so that the command line, a language server, a WASM playground and the tests can all
+//! drive the same engine:
+//!
+//! | Boundary | Trait | Implementations |
+//! |---|---|---|
+//! | Where source and `.incbin` data come from | [`source::SourceLoader`] | [`source::FsLoader`], [`source::MemoryLoader`] |
+//! | Where diagnostics go | [`diag::DiagnosticSink`] | [`diag::Diagnostics`] (collects) |
+//! | What the output file looks like | [`output::OutputFormat`] | [`output::RawBinary`] |
+//!
+//! Today also: [`encode`], the inverse of the instruction table in
+//! [`m65c816-isa`](https://crates.io/crates/m65c816-isa). See `plan.md` for what comes next.
+
+pub mod diag;
+pub mod encode;
+pub mod output;
+pub mod source;

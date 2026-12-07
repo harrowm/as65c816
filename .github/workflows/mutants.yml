@@ -47,7 +47,7 @@ jobs:
         env:
           JOBS: ${{ inputs.jobs || '3' }}
         run: |
-          args=(--all-features --workspace --test-workspace=true --no-shuffle
+          args=(--all-features --no-shuffle
                 --sharding round-robin --shard "${{ matrix.shard }}/$SHARDS")
           total=$(cargo mutants --list "${args[@]}" 2>/dev/null | grep -c . || true)
           echo "This shard has $total mutants."

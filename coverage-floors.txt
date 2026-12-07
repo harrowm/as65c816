@@ -1,4 +1,4 @@
 # The least percentage of lines each part of the project must have covered by the tests.
 # Checked in CI by scripts/check_coverage.sh. A floor only goes up: after adding tests, run
 # `./scripts/check_coverage.sh --raise` and commit.
-crates/ 99
+src/ 99

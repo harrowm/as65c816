@@ -1,6 +1,6 @@
 //! Assemble with the encoder, run on the `m65c816` emulator, check the result.
 
-use as65c816_core::encode::encode;
+use as65c816::encode::encode;
 use m65c816::{Cpu, RamBus};
 use m65c816_isa::opcodes::{Mnemonic::*, Mode::*};
 

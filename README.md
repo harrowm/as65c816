@@ -7,14 +7,16 @@ visible M/X width tracking, rustc-quality diagnostics, an LSP, and a test suite 
 
 What exists today:
 
-* `as65c816-core::encode`: `(mnemonic, mode, operand) -> bytes` for all 256 opcodes, built from the
+* `as65c816::encode`: `(mnemonic, mode, operand) -> bytes` for all 256 opcodes, built from the
   [`m65c816-isa`](https://crates.io/crates/m65c816-isa) table, tested by round trip, by mutation
   testing, and by running the encoded bytes on the emulator.
-* `as65c816`: the command line (`build` is a stub).
+* `source`, `diag`, `output`: the three trait boundaries (file loading, diagnostics, output
+  formats) with their first implementations.
+* the `as65c816` command line (`build` is a stub). Library users: `default-features = false`.
 
 ```sh
-cargo test --workspace
-cargo mutants --workspace --test-workspace=true -j 4 -- --release
+cargo test --all-features
+cargo mutants --all-features -j 4 -- --release
 ```
 
 MIT OR Apache-2.0.

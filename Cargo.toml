@@ -1,26 +1,42 @@
-[workspace]
-resolver = "3"
-members = ["crates/as65c816-core", "crates/as65c816"]
-
-[workspace.package]
+[package]
+name = "as65c816"
+description = "A fully featured assembler for the 65C816 (early development: only instruction encoding so far)"
 version = "0.0.1"
 edition = "2024"
 rust-version = "1.85"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/harrowm/as65c816"
+readme = "README.md"
+keywords = ["65816", "65c816", "assembler", "snes", "retro"]
+categories = ["development-tools"]
 
-[workspace.dependencies]
+[lib]
+name = "as65c816"
+path = "src/lib.rs"
+
+[[bin]]
+name = "as65c816"
+path = "src/main.rs"
+required-features = ["cli"]
+
+[features]
+default = ["cli"]
+# The command-line program. Library users: `default-features = false` to leave out clap.
+cli = ["dep:clap"]
+
+[dependencies]
 m65c816-isa = "0.1.0"
 thiserror = "2"
-clap = { version = "4", features = ["derive"] }
-# dev
+clap = { version = "4", features = ["derive"], optional = true }
+
+[dev-dependencies]
 m65c816 = "0.2.3"
 assert_cmd = "2"
 
-[workspace.lints.rust]
+[lints.rust]
 unsafe_code = "forbid"
 
-[workspace.lints.clippy]
+[lints.clippy]
 all = { level = "warn", priority = -1 }
 
 # Tests are tight loops over the whole opcode space: optimise them.

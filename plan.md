@@ -199,8 +199,34 @@ relaxation) to encode to link.
 
 - Opcode table is data (shared ISA crate), never hand-written match arms.
 - `#![forbid(unsafe_code)]`; hand-written recursive-descent parser for better errors.
-- Workspace layout (proposed): `as65c816-core` (lib), `as65c816-cli`, `as65c816-lsp`, later `as65c816-wasm`.
 - Edition 2024, MSRV 1.85 (match `m65c816`), MIT OR Apache-2.0.
+
+### 10.1 One crate, clean boundaries (DECIDED)
+
+A single crate, `as65c816`: a library (`src/lib.rs`) plus a thin binary (`src/main.rs`) behind a
+default-on `cli` feature, so library users write `default-features = false` and do not pull in
+`clap`. The LSP and WASM front ends are further modules/features of the same crate, not separate
+crates, until there is a reason to split.
+
+The rule for interfaces: **the pipeline is plain functions over typed data; traits appear only
+where something outside the assembler plugs in.** A trait per pipeline stage would add
+indirection and no flexibility.
+
+| Boundary | Trait | Implementations | Status |
+|---|---|---|---|
+| Source and `.incbin` data | `SourceLoader` | `FsLoader`, `MemoryLoader` (tests, LSP buffers, WASM) | done |
+| Diagnostics | `DiagnosticSink` | `Diagnostics` (collects); later terminal renderer, JSON, SARIF, LSP | done |
+| Output files | `OutputFormat` over an `Image` | `RawBinary`; later Intel HEX, S-record, SNES ROM, OMF, IPS/BPS | done (raw) |
+| Target machine | `Target` (CPU level, memory map, header/checksum, default output) | `Flat`, `LoRom`, `HiRom`, `ExHiRom`, `Sa1`, `Iigs` | planned (M3) |
+| Symbol files | `SymbolFormat` | MLB (Mesen), bsnes `.sym`, WLA, JSON | planned (M3) |
+
+Planned entry point (M1): `assemble(entry: &str, loader: &dyn SourceLoader, sink: &mut dyn
+DiagnosticSink, options: &Options) -> Option<Assembly>`, where `Assembly` carries the `Image`,
+symbols and listing data. Everything the CLI does is calling that and then an `OutputFormat`.
+
+Keep the public surface small: modules are `pub` only for the boundaries above; internals are
+`pub(crate)`; public structs are `#[non_exhaustive]` where they may grow; no public type from a
+dependency except `m65c816-isa`.
 
 ## 11. Non-goals for v1
 
@@ -208,9 +234,10 @@ Other CPUs, a built-in emulator/debugger (we *use* `m65c816`), C-like high-level
 
 ## 12. Milestones
 
-1. **M0:** repo scaffold, CI (fmt, clippy, tests, coverage floors, sharded mutation workflow copied
-   from `m65c816`), shared-ISA decision (section 9.2).
-2. **M1:** flat assembler: labels, expressions, all 256 opcodes; exhaustive encoding tests;
+1. **M0 (done):** repo scaffold, CI (fmt, clippy, tests, coverage floors, sharded mutation workflow
+   copied from `m65c816`), shared-ISA decision (section 9.2), encoder, `SourceLoader` /
+   `DiagnosticSink` / `OutputFormat` boundaries (section 10.1).
+2. **M1 (next):** flat assembler: labels, expressions, all 256 opcodes; exhaustive encoding tests;
    round-trip tests; Dormann/gilyon binary-identical corpus tests; mutation testing green.
 3. **M2:** macros, conditionals, includes, scopes; M/X tracking engine; diagnostics framework.
 4. **M3:** memory maps, SNES output and header/checksum, symbol files, listings.

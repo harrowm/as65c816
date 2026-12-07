@@ -1,8 +1,15 @@
 # Mutants that cannot be told apart from the original code (equivalent mutants). Each entry needs
 # a comment saying why, checked by hand. Name the file, line and column so that a real mutant on
-# the same line is not hidden; refresh with `cargo mutants --list --re 'with \^'` after moving code.
+# the same line is not hidden; refresh with `cargo mutants --list --re '...'` after moving code.
 exclude_re = [
-    # Generated reverse table: `opcode as u16` and `opcode += 1` are exercised by every round trip.
+    # `partition_point(|s| s.address < address)` with `<=`: a segment starting at exactly `address`
+    # moves from the "after" neighbour to the "before" neighbour, and both checks report the same
+    # `Overlap { existing: <that segment's address> }`.
+    'src/output\.rs:58:62: replace < with <= in Image::place',
+    # `request.starts_with('/') || Path::is_absolute`: on Unix the two are the same test, so `&&`
+    # gives the same answer. They differ only on Windows (`C:/x`), which the `cfg(windows)` test
+    # `drive_paths_are_absolute` covers in CI.
+    'src/source\.rs:50:33: replace \|\| with && in candidates',
 ]
 # Do not mutate test code.
 exclude_globs = ["**/tests/**"]
