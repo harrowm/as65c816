@@ -94,6 +94,12 @@ fn a_whole_session() {
     assert_eq!(init["capabilities"]["documentSymbolProvider"], true);
     assert_eq!(init["capabilities"]["definitionProvider"], true);
     assert!(init["capabilities"]["completionProvider"].is_object());
+    assert_eq!(init["capabilities"]["referencesProvider"], true);
+    assert_eq!(init["capabilities"]["hoverProvider"], true);
+    assert_eq!(
+        init["capabilities"]["renameProvider"]["prepareProvider"],
+        true
+    );
     client.notify("initialized", json!({}));
 
     // Open a file with a mistake: it is reported.
@@ -147,6 +153,78 @@ fn a_whole_session() {
     assert_eq!(found["uri"], uri);
     assert_eq!(found["range"]["start"]["line"], 3);
 
+    // References, with and without the definition; hover; rename.
+    let at_start = json!({ "line": 5, "character": 6 });
+    let id = client.send_request(
+        "textDocument/references",
+        json!({ "textDocument": doc(uri), "position": at_start, "context": { "includeDeclaration": true } }),
+    );
+    let lines: Vec<u64> = client
+        .result(&id)
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l["range"]["start"]["line"].as_u64().unwrap())
+        .collect();
+    assert_eq!(lines, [3, 5]);
+    let id = client.send_request(
+        "textDocument/references",
+        json!({ "textDocument": doc(uri), "position": at_start, "context": { "includeDeclaration": false } }),
+    );
+    assert_eq!(client.result(&id).as_array().unwrap().len(), 1);
+
+    let id = client.send_request(
+        "textDocument/hover",
+        json!({ "textDocument": doc(uri), "position": at_start }),
+    );
+    let hover = client.result(&id);
+    let shown = hover["contents"]["value"].as_str().unwrap();
+    assert!(
+        shown.contains("label `start` (line 4)") && shown.contains("start: LDA nowhere"),
+        "{shown}"
+    );
+    let id = client.send_request(
+        "textDocument/hover",
+        json!({ "textDocument": doc(uri), "position": { "line": 3, "character": 8 } }),
+    );
+    let hover = client.result(&id);
+    assert!(
+        hover["contents"]["value"]
+            .as_str()
+            .unwrap()
+            .contains("| `lda #imm` | `$A9` | 2\u{2013}3 |")
+    );
+    let id = client.send_request(
+        "textDocument/hover",
+        json!({ "textDocument": doc(uri), "position": { "line": 2, "character": 1 } }),
+    );
+    assert!(client.result(&id).is_null()); // `.endm` has no entry
+
+    let id = client.send_request(
+        "textDocument/prepareRename",
+        json!({ "textDocument": doc(uri), "position": at_start }),
+    );
+    assert_eq!(
+        client.result(&id),
+        json!({ "start": { "line": 5, "character": 5 }, "end": { "line": 5, "character": 10 } })
+    );
+    let id = client.send_request(
+        "textDocument/rename",
+        json!({ "textDocument": doc(uri), "position": at_start, "newName": "begin" }),
+    );
+    let edits = client.result(&id);
+    let edits = edits["changes"][uri].as_array().unwrap();
+    assert_eq!(edits.len(), 2);
+    assert!(edits.iter().all(|e| e["newText"] == "begin"));
+    // Refused names come back as an error the editor can show.
+    for bad in ["lda", "9lives", "has space", "@local", "m"] {
+        let id = client.send_request(
+            "textDocument/rename",
+            json!({ "textDocument": doc(uri), "position": at_start, "newName": bad }),
+        );
+        assert_eq!(client.error_code(&id), -32803, "{bad}");
+    }
+
     let id = client.send_request(
         "textDocument/completion",
         json!({ "textDocument": doc(uri), "position": { "line": 0, "character": 0 } }),
@@ -183,7 +261,7 @@ fn a_whole_session() {
     let id = client.send_request("textDocument/formatting", json!({ "nonsense": true }));
     assert_eq!(client.error_code(&id), -32602);
     client.notify("textDocument/didOpen", json!({ "nonsense": true }));
-    let id = client.send_request("textDocument/hover", json!({}));
+    let id = client.send_request("textDocument/codeLens", json!({}));
     assert_eq!(client.error_code(&id), -32601);
 
     // Fix the mistake: the diagnostics clear.
@@ -241,6 +319,10 @@ fn bad_input_never_stops_the_server() {
         "textDocument/definition",
         "textDocument/completion",
         "textDocument/formatting",
+        "textDocument/references",
+        "textDocument/hover",
+        "textDocument/prepareRename",
+        "textDocument/rename",
     ] {
         let id = client.send_request(method, json!({ "nonsense": 1 }));
         assert_eq!(client.error_code(&id), -32602, "{method}");
@@ -360,4 +442,117 @@ fn local_labels_belong_to_the_last_global_label_even_with_constants_between() {
         definition(text, at(1, 8)).expect("a constant").start.line,
         0
     );
+}
+
+#[test]
+fn references_and_rename_follow_scopes_and_macros() {
+    use as65c816::lsp::{hover, prepare_rename, references, rename};
+    use lsp_types::Position;
+    let text = "first:\n@a: bra @a\nsecond:\n@a: bra @a\n jmp first\n.macro Mac x\n nop\n.endm\n mac 1\n .mac 2\nlimit = 3\n lda #limit\n lda $10,x\nx: nop\n";
+    let at = |line, character| Position { line, character };
+    let lines = |ranges: Vec<lsp_types::Range>| -> Vec<u32> {
+        ranges.iter().map(|r| r.start.line).collect()
+    };
+    // A `@local` is private to its global label.
+    assert_eq!(lines(references(text, at(1, 10), true)), [1, 1]);
+    assert_eq!(lines(references(text, at(3, 10), true)), [3, 3]);
+    // A macro is found in any case, and as `.name`; the dot is not part of the name.
+    let found = references(text, at(8, 2), true);
+    assert_eq!(lines(found.clone()), [5, 8, 9]);
+    assert_eq!(found[2].start.character, 2);
+    // A register `,x` is not a use of the label `x`.
+    assert_eq!(lines(references(text, at(13, 0), true)), [13]);
+    // Rename a macro: all its uses, keeping the dot.
+    let edits = rename(text, at(8, 2), "Other").unwrap();
+    assert_eq!(edits.len(), 3);
+    assert!(edits.iter().all(|e| e.new_text == "Other"));
+    // A local keeps its `@`, and must stay local.
+    assert_eq!(rename(text, at(1, 10), "@b").unwrap().len(), 2);
+    assert!(rename(text, at(1, 10), "b").is_err());
+    // Names that are taken, and names that are not names.
+    assert!(
+        rename(text, at(4, 6), "second")
+            .unwrap_err()
+            .contains("already defined")
+    );
+    assert!(
+        rename(text, at(4, 6), "nop")
+            .unwrap_err()
+            .contains("instruction")
+    );
+    assert!(rename(text, at(4, 6), "").is_err());
+    assert!(rename(text, at(0, 20), "y").is_err()); // nothing there
+    assert_eq!(prepare_rename(text, at(0, 20)), None);
+    // Hover: a constant shows its line; a directive its meaning; nothing else.
+    let shown = |h: Option<lsp_types::Hover>| match h.map(|h| h.contents) {
+        Some(lsp_types::HoverContents::Markup(m)) => m.value,
+        other => panic!("{other:?}"),
+    };
+    assert!(shown(hover(text, at(11, 8))).contains("constant `limit`"));
+    assert!(shown(hover(text, at(5, 8))).contains("macro `Mac`"));
+    assert!(hover("  .org $8000\n", at(0, 3)).is_some());
+    assert!(hover("  .nonsense\n", at(0, 3)).is_none());
+    assert!(hover("  lda 5\n", at(0, 7)).is_none());
+}
+
+#[test]
+fn an_included_file_is_assembled_from_the_projects_entry() {
+    let dir = std::env::temp_dir().join(format!("as65c816-lsp-project-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("inc")).unwrap();
+    std::fs::write(
+        dir.join("as65c816.toml"),
+        "entry='main.s'\ninclude=['inc']\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("main.s"), "base = $10\n.include \"part.s\"\n").unwrap();
+    // On its own, part.s uses a symbol it does not define; in its project it is fine.
+    let part = "  lda base\n";
+    std::fs::write(dir.join("inc/part.s"), part).unwrap();
+    let uri = |name: &str| format!("file://{}/{name}", dir.display());
+
+    let (server_side, client_side) = Connection::memory();
+    let server = std::thread::spawn(move || as65c816::lsp::serve(&server_side));
+    let mut client = Client {
+        connection: client_side,
+        next_id: 0,
+    };
+    let id = client.send_request("initialize", json!({ "capabilities": {} }));
+    client.result(&id);
+    client.notify("initialized", json!({}));
+
+    client.notify(
+        "textDocument/didOpen",
+        json!({ "textDocument": { "uri": uri("inc/part.s"), "languageId": "as65c816", "version": 1, "text": part } }),
+    );
+    let (published, list) = client.diagnostics();
+    // The entry is assembled: its own (empty) diagnostics, and none for part.s.
+    assert!(
+        published.ends_with("main.s") || published.ends_with("part.s"),
+        "{published}"
+    );
+    assert!(list.is_empty(), "{list:?}");
+
+    // A real mistake in the included file is shown on the included file.
+    let broken = "  lda missing\n";
+    client.notify(
+        "textDocument/didChange",
+        json!({ "textDocument": { "uri": uri("inc/part.s"), "version": 2 }, "contentChanges": [{ "text": broken }] }),
+    );
+    let mut errors = Vec::new();
+    // main.s is published (clean) and part.s (with the error), in either order.
+    for _ in 0..2 {
+        let (published, list) = client.diagnostics();
+        if published.ends_with("part.s") {
+            errors = list;
+        }
+    }
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(errors[0]["code"], "E0011");
+
+    let id = client.send_request("shutdown", Value::Null);
+    client.result(&id);
+    client.notify("exit", Value::Null);
+    let _ = server.join();
+    let _ = std::fs::remove_dir_all(&dir);
 }

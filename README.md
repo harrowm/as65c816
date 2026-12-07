@@ -11,7 +11,8 @@ An assembler for the WDC 65C816 (and the 65C02 and NMOS 6502 it descends from), 
   conditionals) assembles to the same 64 KB image as `ca65`'s and passes on the emulator; every opcode in
   every M/X width, random programs and label programs are compared byte-for-byte with `ca65`; the disassembler's output re-assembles to the
   same bytes; the encoded programs are run on the [`m65c816`](https://crates.io/crates/m65c816)
-  emulator.
+  emulator. gilyon's 256 KiB SNES CPU test ROM (68,000 lines) is byte-identical to `ca65` + `ld65`'s, with the
+  project's own `lorom.cfg` as the memory layout.
 * A disassembler, a formatter and a language server come with it.
 
 ```sh
@@ -44,7 +45,7 @@ reset:  sei
         lda >$12                ; force long             (also  lda.l)
         sep #$30                ; back to 8-bit
 @loop:  bra @loop               ; @names belong to the last ordinary label
-        jmp reset               ; jmp/jsr become jml/jsl when the target needs it
+        jmp reset               ; jmp becomes jml when the target needs it; jsr to another bank is an error
 ```
 
 **Operand forms.** `#imm`, `dp`, `dp,x`, `dp,y`, `(dp)`, `(dp,x)`, `(dp),y`, `[dp]`, `[dp],y`,

@@ -14,12 +14,14 @@ fn layout(areas: &[(&str, u32, u32)], segments: &[(&str, &str)]) -> Layout {
                 name: n.to_string(),
                 start: *start,
                 size: *size,
+                fill: false,
             })
             .collect(),
         segments: segments
             .iter()
             .map(|(s, a)| (s.to_string(), a.to_string()))
             .collect(),
+        placements: Default::default(),
     }
 }
 

@@ -34,6 +34,7 @@ pub mod lsp;
 pub mod opcodes_ext;
 pub mod output;
 pub mod parser;
+pub mod project;
 pub mod report;
 pub mod snes;
 pub mod source;
