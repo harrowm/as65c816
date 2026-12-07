@@ -548,4 +548,10 @@ The Dormann functional test (6108 lines, thousands of macro calls) took 250 ms; 
   second round parses nothing.
 
 What is left is flat: parsing and building the tree, hashing, allocation. No further single cause.
-\n
+
+## To do (parked)
+
+- **asar: SPC700 and Super FX.** `--asar` does not read `arch spc700`, `arch superfx`, `spcblock`,
+  or SPC700 inline code. Eight tests in asar's own suite need them (`arch-spc700`, `arch-superfx`,
+  `spcblock`, `spc-inline`, `spcsynonyms`, `db-spc`, `archswitch`, `opcodesize`); they are left out
+  on purpose for now. SPC700 (the SNES audio CPU) is the more useful of the two.
