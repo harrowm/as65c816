@@ -381,3 +381,20 @@ adds clap, annotate-snippets, toml. Run `cargo deny` and `cargo audit` in CI.
   comments at column 32. Lines with syntax errors are left as written. It must be idempotent and
   must not change what a program assembles to; both are tested on random disassembly and on a
   program using every feature.
+- **Language server** (`as65c816 lsp`, feature `lsp`, on with `cli`): `lsp-server` for the
+  transport and `lsp-types` for the messages (they are independent of each other in the versions
+  used). The analysis is plain functions over text (`lsp::diagnostics/symbols/definition/
+  completions/format_edits`), the protocol loop is a thin shell, and the loop is tested over an
+  in-memory connection. Decisions:
+  - Full-document sync; each open file is assembled as its own entry point, with open buffers
+    overriding the disk for `.include`s. Diagnostics are published per file, and withdrawn when a
+    file stops being included or is closed.
+  - Layout errors (E0020/E0022) are not shown in the editor: it cannot know the project's
+    `--config`. (A project file that names its entry and layout is the real fix; deferred.)
+  - Errors inside a macro expansion are shown on the line of the call.
+  - Malformed parameters get `InvalidParams` and the server carries on (found by the tests: it
+    used to exit). Outline = labels, constants, macros, structs/enums; go to definition handles
+    `@local` scoping, `Struct::member` and macros (either call form); completion offers
+    instructions, directives and the document's names.
+  - Not yet: hover, rename, references, workspace-wide symbols, semantic tokens, cross-file
+    definition.

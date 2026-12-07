@@ -82,6 +82,8 @@ enum Command {
     Disasm(DisasmArgs),
     /// Format source files in the one house style.
     Fmt(FmtArgs),
+    /// Run the language server on standard input and output.
+    Lsp,
 }
 
 #[derive(Args)]
@@ -220,6 +222,7 @@ fn main() -> ExitCode {
         Command::Build(args) => build(&args),
         Command::Disasm(args) => disasm(&args),
         Command::Fmt(args) => fmt(&args),
+        Command::Lsp => lsp(),
     }
 }
 
@@ -407,4 +410,18 @@ fn fmt(args: &FmtArgs) -> ExitCode {
         return ExitCode::from(1);
     }
     ExitCode::SUCCESS
+}
+
+fn lsp() -> ExitCode {
+    let (connection, threads) = lsp_server::Connection::stdio();
+    let result = as65c816::lsp::serve(&connection);
+    drop(connection);
+    let _ = threads.join();
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("error: language server: {e}");
+            ExitCode::from(1)
+        }
+    }
 }

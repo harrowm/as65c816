@@ -549,3 +549,32 @@ fn fmt_prints_checks_and_rewrites() {
         assert!(matches!(code, Some(0 | 2)));
     }
 }
+
+fn frame(body: &str) -> String {
+    format!("Content-Length: {}\r\n\r\n{body}", body.len())
+}
+
+#[test]
+fn the_lsp_command_speaks_the_protocol_on_stdio() {
+    let input = [
+        frame(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{}}}"#),
+        frame(r#"{"jsonrpc":"2.0","method":"initialized","params":{}}"#),
+        frame(r#"{"jsonrpc":"2.0","id":2,"method":"shutdown"}"#),
+        frame(r#"{"jsonrpc":"2.0","method":"exit"}"#),
+    ]
+    .concat();
+    let assert = as65c816().arg("lsp").write_stdin(input).assert().success();
+    let out = String::from_utf8(assert.get_output().stdout.clone()).unwrap();
+    assert!(out.contains("documentFormattingProvider"), "{out}");
+    assert!(out.contains(r#""id":2"#), "{out}");
+}
+
+#[test]
+fn the_lsp_command_fails_cleanly_on_a_broken_handshake() {
+    let assert = as65c816()
+        .arg("lsp")
+        .write_stdin("not the protocol\r\n\r\n")
+        .assert()
+        .code(1);
+    assert!(stderr_of(&assert).contains("language server"));
+}
