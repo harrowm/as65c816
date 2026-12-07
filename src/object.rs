@@ -189,7 +189,7 @@ const UNARY: [UnOp; 6] = [
     UnOp::High,
     UnOp::Bank,
 ];
-const BINARY: [BinOp; 17] = [
+const BINARY: [BinOp; 19] = [
     BinOp::Add,
     BinOp::Sub,
     BinOp::Mul,
@@ -207,6 +207,8 @@ const BINARY: [BinOp; 17] = [
     BinOp::Ge,
     BinOp::LAnd,
     BinOp::LOr,
+    BinOp::Mod,
+    BinOp::Pow,
 ];
 
 fn put_ex(out: &mut Vec<u8>, ex: &Ex) {

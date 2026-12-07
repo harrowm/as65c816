@@ -166,10 +166,12 @@ struct BuildArgs {
     #[arg(long)]
     asar: bool,
     /// Make a relocatable object file for `link`, instead of an image.
-    #[arg(long, conflicts_with = "config")]
+    #[arg(long, conflicts_with_all = ["config", "omf"])]
     object: bool,
     #[command(flatten)]
     out: OutputArgs,
+    #[command(flatten)]
+    omf: OmfArgs,
     /// Define a constant before assembling: `-D NAME` (as 1) or `-D NAME=VALUE` (repeatable).
     #[arg(short = 'D', long = "define", value_parser = parse_define)]
     define: Vec<(String, i64)>,
@@ -188,6 +190,96 @@ struct BuildArgs {
     /// Write a listing (address, bytes, source line).
     #[arg(long)]
     listing: Option<PathBuf>,
+}
+
+/// Apple IIgs OMF load files (for `build` and `link`).
+#[derive(Args)]
+struct OmfArgs {
+    /// Write an Apple IIgs OMF load file: the loader places each segment, so addresses are
+    /// relocations and no memory layout is needed.
+    #[arg(long, conflicts_with = "config")]
+    omf: bool,
+    /// OMF: how relocations are written.
+    #[arg(long, value_enum, default_value = "none", requires = "omf")]
+    omf_compress: OmfCompress,
+    /// OMF: segment header version.
+    #[arg(long, value_enum, default_value = "2.0", requires = "omf")]
+    omf_version: OmfVersion,
+    /// OMF: describe a segment, `NAME=kind,attribute,...` (repeatable). Kinds: code, data,
+    /// jump-table, pathname, init, dp-stack. Attributes: bank-relative, skip, reloadable,
+    /// absolute-bank, no-special-memory, position-independent, private, dynamic;
+    /// `align=none|page|bank`, `org=ADDRESS`, `load-name=NAME`.
+    #[arg(long = "omf-segment", requires = "omf", value_parser = as65c816::omf::SegmentSpec::parse)]
+    omf_segments: Vec<(String, as65c816::omf::SegmentSpec)>,
+    /// OMF: add a direct page and stack segment of this many bytes.
+    #[arg(long, requires = "omf", value_parser = parse_address)]
+    omf_stack: Option<u32>,
+    /// OMF: the name where the program starts (default: the start of the first segment).
+    #[arg(long, requires = "omf")]
+    omf_entry: Option<String>,
+    /// OMF: the load name of the segments (up to 10 characters).
+    #[arg(long, requires = "omf", default_value = "")]
+    omf_load_name: String,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum OmfCompress {
+    /// RELOC and INTERSEG records: every loader reads them.
+    None,
+    /// cRELOC and cINTERSEG.
+    Compact,
+    /// SUPER records (GS/OS 5 and later).
+    Super,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum OmfVersion {
+    #[value(name = "2.0")]
+    V20,
+    #[value(name = "2.1")]
+    V21,
+}
+
+impl OmfArgs {
+    fn options(&self) -> as65c816::omf::OmfOptions {
+        use as65c816::omf::{Compress, OmfOptions, Version};
+        OmfOptions {
+            version: match self.omf_version {
+                OmfVersion::V20 => Version::V20,
+                OmfVersion::V21 => Version::V21,
+            },
+            compress: match self.omf_compress {
+                OmfCompress::None => Compress::None,
+                OmfCompress::Compact => Compress::Compact,
+                OmfCompress::Super => Compress::Super,
+            },
+            segments: self.omf_segments.iter().cloned().collect(),
+            stack: self.omf_stack,
+            entry: self.omf_entry.clone(),
+            load_name: self.omf_load_name.clone(),
+        }
+    }
+}
+
+/// Join `objects` into an OMF load file at `output`.
+fn write_omf(objects: &[as65c816::object::Object], args: &OmfArgs, output: &Path) -> ExitCode {
+    match as65c816::omf::link_omf(objects, &args.options()) {
+        Ok(bytes) => match write_file(output, &bytes) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(code) => code,
+        },
+        Err(errors) => {
+            for e in &errors {
+                eprintln!("error: {e}");
+            }
+            eprintln!(
+                "error: could not make a load file ({} error{})",
+                errors.len(),
+                if errors.len() == 1 { "" } else { "s" }
+            );
+            ExitCode::from(1)
+        }
+    }
 }
 
 /// How the finished image is written (for `build` and `link`).
@@ -232,6 +324,8 @@ struct LinkArgs {
     no_project: bool,
     #[command(flatten)]
     out: OutputArgs,
+    #[command(flatten)]
+    omf: OmfArgs,
     /// Write a symbol file of the exported names.
     #[arg(long)]
     symbols: Option<PathBuf>,
@@ -340,6 +434,13 @@ fn link(args: &LinkArgs) -> ExitCode {
                 return ExitCode::from(2);
             }
         }
+    }
+    if args.omf.omf {
+        let output = args
+            .output
+            .clone()
+            .unwrap_or_else(|| args.inputs[0].with_extension("s16"));
+        return write_omf(&objects, &args.omf, &output);
     }
     let layout = if let Some(path) = &args.config {
         match std::fs::read_to_string(path)
@@ -459,8 +560,8 @@ fn build(args: &BuildArgs) -> ExitCode {
         options.bank_relative_labels = true;
     }
     options.asar = args.asar;
-    if args.object {
-        // The layout is the linker's business.
+    if args.object || args.omf.omf {
+        // The layout is the linker's business (or the loader's).
         options.object = true;
         options.layout = None;
     }
@@ -493,7 +594,20 @@ fn build(args: &BuildArgs) -> ExitCode {
         return ExitCode::from(1);
     }
 
-    if let Some(object) = &assembly.object {
+    if args.omf.omf
+        && let Some(object) = &assembly.object
+    {
+        let output = args
+            .output
+            .clone()
+            .unwrap_or_else(|| args.input.with_extension("s16"));
+        let mut object = object.clone();
+        object.name = args.input.to_string_lossy().into_owned();
+        let code = write_omf(&[object], &args.omf, &output);
+        if code != ExitCode::SUCCESS {
+            return code;
+        }
+    } else if let Some(object) = &assembly.object {
         let output = args
             .output
             .clone()

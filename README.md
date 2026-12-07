@@ -164,6 +164,34 @@ is the same bytes as the whole program assembled at once. Not available in an ob
 layout, `link` writes a full ROM like ld65 does. `jsr` to a `far` import is refused (E0014), as
 `jsr` to a far label is.
 
+## Apple IIgs load files (OMF)
+
+```sh
+as65c816 build prog.s --omf                          # prog.s16, one step
+as65c816 link main.o lib.o --omf --omf-entry start -o prog.s16
+```
+
+A GS/OS loader decides where each segment goes, so addresses are written as relocations, not
+fixed values, and no memory layout is needed. Each `.segment` name (and `CODE` for code before
+any) becomes one OMF segment, in the order the names first appear, up to 64 KB each. `jsr`/`jsl`
+to a label, `lda label`, `.word`/`.dl label`, `<label`, `>label`, `^label` and `label + 3` are
+relocated; the difference of two labels in one segment is just a number. A sum of two addresses,
+an address times two, or a branch to another segment cannot be relocated and is an error naming
+the line. The writer's output is checked by reading it back with a separate loader and comparing
+the bytes with what `link` puts at the same addresses.
+
+Options: `--omf-segment NAME=kind,attributes,...` (kinds `code`, `data`, `jump-table`, `pathname`,
+`init`, `dp-stack`; attributes `dynamic`, `private`, `position-independent`, `reloadable`,
+`absolute-bank`, `no-special-memory`, `bank-relative`, `skip`; also `align=none|page|bank`,
+`org=ADDR`, `load-name=NAME`); `--omf-stack SIZE` (adds a direct page and stack segment);
+`--omf-entry NAME` (where the program starts); `--omf-load-name`; `--omf-version 2.0|2.1`
+(2.1 adds `TEMPORG` and the bank-relative and skip attributes); and `--omf-compress
+none|compact|super` for `RELOC`/`INTERSEG` (every loader), `cRELOC`/`cINTERSEG`, or `SUPER`
+records (GS/OS 5 and later; the smallest). Sections named `DATA`, `BSS` and `RODATA` are data
+segments, the rest code. The file is plain OMF: the ProDOS file type (`$B3` for an S16
+application) is for you to set when you copy it to a disk image. Not written: symbol records,
+library files, or a symbol file from `link` (`--symbols` is ignored with `--omf`).
+
 ## Output
 
 `--format bin` (default; gaps filled with `--fill`), `snes` (LoROM or HiROM, header and checksum

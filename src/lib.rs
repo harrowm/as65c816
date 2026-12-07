@@ -34,6 +34,7 @@ pub mod lower;
 #[cfg(feature = "lsp")]
 pub mod lsp;
 pub mod object;
+pub mod omf;
 pub mod opcodes_ext;
 pub mod output;
 pub mod parser;

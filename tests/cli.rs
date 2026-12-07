@@ -824,3 +824,74 @@ fn a_layout_with_filled_areas_links_to_a_full_rom_bank() {
     let rom = fs::read(dir.0.join("main.bin")).unwrap();
     assert_eq!((rom.len(), rom[0], rom[1]), (0x100, 0xEA, 0xFF));
 }
+
+#[test]
+fn builds_and_links_an_omf_load_file() {
+    let dir = Scratch::new("omf");
+    let main = dir.file(
+        "main.s",
+        ".segment CODE\n.import msg\n.export start\nstart: lda msg\n jsl start\n rts\n",
+    );
+    let lib = dir.file("lib.s", ".segment DATA\n.export msg\nmsg: .db 5,6\n");
+    // One step, one file.
+    let single = dir.file("one.s", ".segment CODE\nstart: jsr start\n");
+    as65c816()
+        .arg("build")
+        .arg(&single)
+        .args(["--omf", "--omf-load-name", "ONE"])
+        .assert()
+        .success();
+    let file = std::fs::read(dir.0.join("one.s16")).unwrap();
+    assert_eq!(&file[0x2C..0x2C + 10], b"ONE       ");
+    assert_eq!(&file[0x37..0x3B], b"CODE");
+    // Two objects, linked, with options.
+    for source in [&main, &lib] {
+        as65c816()
+            .arg("build")
+            .arg(source)
+            .arg("--object")
+            .assert()
+            .success();
+    }
+    as65c816()
+        .arg("link")
+        .arg(dir.0.join("main.o"))
+        .arg(dir.0.join("lib.o"))
+        .args(["--omf", "--omf-compress", "super", "--omf-version", "2.1"])
+        .args(["--omf-segment", "DATA=data,private", "--omf-entry", "start"])
+        .args(["--omf-stack", "$800", "-o"])
+        .arg(dir.0.join("prog.s16"))
+        .assert()
+        .success();
+    let file = std::fs::read(dir.0.join("prog.s16")).unwrap();
+    // Three segments: CODE, DATA, and the stack.
+    let mut at = 0;
+    let mut kinds = Vec::new();
+    while at < file.len() {
+        let count = u32::from_le_bytes(file[at..at + 4].try_into().unwrap()) as usize;
+        kinds.push(u16::from_le_bytes(
+            file[at + 0x14..at + 0x16].try_into().unwrap(),
+        ));
+        at += count;
+    }
+    assert_eq!(kinds, [0x0000, 0x4001, 0x0012]);
+    // The OMF options need --omf, and a layout does not go with it.
+    as65c816()
+        .arg("link")
+        .arg(dir.0.join("lib.o"))
+        .args(["--omf-compress", "super"])
+        .assert()
+        .failure();
+    // A link error is reported and nothing is written.
+    let missing = dir.0.join("missing.s16");
+    let assert = as65c816()
+        .arg("link")
+        .arg(dir.0.join("main.o"))
+        .arg("--omf")
+        .arg("-o")
+        .arg(&missing)
+        .assert()
+        .code(1);
+    assert!(stderr_of(&assert).contains("imported"));
+    assert!(!missing.exists());
+}

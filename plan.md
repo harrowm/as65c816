@@ -530,8 +530,7 @@ object (`build --object`), link them with a layout (`link`). Decisions:
   one after another (ld65 style).
 - **Testing:** a program split into files and linked must be byte-identical to the same program assembled whole
   (labels placed above $100 so both size the same way); plus the object reader against truncation at every length.
-- **Not in this step:** Apple IIgs OMF output (it needs relocations kept rather than resolved, and the OMF record
-  formats), object-level debug info, `.import`ed constants (an import is an address), libraries (`.a`).
+- **Not in this step:** object-level debug info, `.import`ed constants (an import is an address), libraries (`.a`).
 
 ### Speed
 
@@ -548,6 +547,17 @@ The Dormann functional test (6108 lines, thousands of macro calls) took 250 ms; 
   second round parses nothing.
 
 What is left is flat: parsing and building the tree, hashing, allocation. No further single cause.
+
+### Apple IIgs OMF output (done)
+
+`src/omf.rs`: `link_omf(objects, options)` joins objects into an OMF 2.0/2.1 load file, one segment per
+section name. A relocation's expression is evaluated to a segment, an offset, a shift and a width (a sum of an
+address and a number, a difference of two addresses in one segment, `<`, `>`, `^`, `&$FFFF`, shifts by constants);
+anything else is an error naming the line. Written as `RELOC`/`INTERSEG`, `cRELOC`/`cINTERSEG` or `SUPER` records.
+Tested by a separate loader in `tests/omf.rs` that reads the file back, places the segments where the normal linker
+puts them and compares every byte, in all compression modes and both versions. Not done: object-file OMF
+(`.o` for the Apple linker), library segments, `GLOBAL`/symbol records, multi-file `INTERSEG` (other load files),
+and the 64 KB limit per segment (OMF allows more with no bank limit).
 
 ## To do (parked)
 
