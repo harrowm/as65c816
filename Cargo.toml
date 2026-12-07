@@ -1,7 +1,7 @@
 [package]
 name = "as65c816"
 description = "A fully featured assembler for the 65C816 (early development: only instruction encoding so far)"
-version = "0.0.1"
+version = "0.1.0"
 edition = "2024"
 rust-version = "1.96"
 license = "MIT OR Apache-2.0"
