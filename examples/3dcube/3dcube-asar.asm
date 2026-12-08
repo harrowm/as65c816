@@ -405,34 +405,34 @@ GetSinCos:
         rts
 
 ; Mul16: Signed 16-bit * 8.8 Fixed-Point Multiply -> (A * X) >> 8
+; Preserves Y and every variable but dx / dy (the line drawing variables, idle
+; while projecting). Input: A = coord, X = trig (8.8 fixed, |X| <= 256).
+; Output: A = result
 Mul16:
         phy
-        sta tmp_b
-        stx sin_val
+        sta dx
+        stx dy
 
-        eor sin_val
+        eor dy
         php                 ; Save N flag (sign of product)
 
-        %Abs16(tmp_b)
-        %Abs16(sin_val)
+        %Abs16(dx)
+        %Abs16(dy)
 
-        ldx sin_val
         lda #$0000
-
-        ldy.w #9
+        ldy.w #9            ; The multiplier has at most 9 bits (|X| <= 256)
 .MulLoop:
-        lsr a
-        txa
-        lsr a
-        tax
+        lsr dy              ; Next multiplier bit into Carry
         bcc .NoAdd
         clc
-        adc tmp_b
+        adc dx
 .NoAdd:
+        asl dx
         dey
         bne .MulLoop
 
-        asl a
+        xba                 ; The product is below 65536: divide it by 256 by
+        and #$00FF          ; keeping only its high byte
 
         plp
         bpl .DoneMul

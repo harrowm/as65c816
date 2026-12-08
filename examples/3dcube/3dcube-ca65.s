@@ -448,49 +448,43 @@ GetSinCos:
         rts
 
 ; Mul16: Signed 16-bit * 8.8 Fixed-Point Multiply -> (A * X) >> 8
-; Preserves Y. Input: A = coord, X = trig (8.8 fixed). Output: A = result
+; Preserves Y and every variable but dx / dy (the line drawing variables, idle
+; while projecting). Input: A = coord, X = trig (8.8 fixed, |X| <= 256).
+; Output: A = result
 Mul16:
         phy
-        sta tmp_b           ; Save multiplicand
-        stx sin_val         ; Save multiplier (reusing var locally)
+        sta dx              ; Save multiplicand
+        stx dy              ; Save multiplier
         ; Determine sign of result
-        eor sin_val
+        eor dy
         php                 ; Save N flag (sign of product)
         ; Abs(A)
-        lda tmp_b
+        lda dx
         bpl @PosA
         eor #$FFFF
         inc a
-        sta tmp_b
+        sta dx
 @PosA:
         ; Abs(X)
-        lda sin_val
+        lda dy
         bpl @PosX
         eor #$FFFF
         inc a
-        sta sin_val
+        sta dy
 @PosX:
-        ldx sin_val         ; X = unsigned multiplier (0..256)
         lda #$0000          ; Accumulator
-        ; 9-bit shift-and-add loop (sufficient since |sin/cos| <= 256)
-        ldy #9
+        ldy #9              ; The multiplier has at most 9 bits (|X| <= 256)
 @MulLoop:
-        lsr a               ; Shift accumulator right (divides by 2 each step)
-        txa
-        lsr a               ; Shift multiplier bit into Carry
-        tax
+        lsr dy              ; Next multiplier bit into Carry
         bcc @NoAdd
-        ; Add (tmp_b << 8) into 16-bit shifted accumulator
-        ; Since we shift right 8 times total, adding tmp_b at step k contributes
-        ; tmp_b * 2^(k-8). Here we accumulate in upper byte:
         clc
-        adc tmp_b
+        adc dx
 @NoAdd:
+        asl dx
         dey
         bne @MulLoop
-        ; Note: Above loop shifts 9 times, so result is (|A| * |X|) >> 9.
-        ; Multiply by 2 to get >> 8:
-        asl a
+        xba                 ; The product is below 65536: divide it by 256 by
+        and #$00FF          ; keeping only its high byte
         ; Restore sign
         plp
         bpl @DoneMul
