@@ -30,6 +30,8 @@ use lsp_types::{
 };
 use m65c816_isa::names;
 use m65c816_isa::opcodes::{Mnemonic, Mode, OPCODES, length};
+
+use crate::arch::Arch;
 use rowan::{NodeOrToken, TextSize};
 
 use crate::diag::{Diagnostics, Severity};
@@ -113,15 +115,38 @@ fn percent_encode(path: &str) -> String {
     out
 }
 
-/// The file path of a `file:` URI.
+/// The file path of a `file:` URI. Windows paths are handled whichever system this runs on:
+/// `file:///c%3A/dir/a.s` (as editors write it) is `C:/dir/a.s`, and `file://server/share/a.s` is
+/// `//server/share/a.s`. (Forward slashes: Windows takes them.)
 pub fn path_of_uri(uri: &Uri) -> Option<String> {
     let rest = uri.as_str().strip_prefix("file://")?;
-    Some(percent_decode(rest))
+    let path = percent_decode(rest);
+    let bytes = path.as_bytes();
+    // `/c:/...`: a drive; the slash before it is the URI's.
+    if bytes.len() >= 3 && bytes[0] == b'/' && bytes[1].is_ascii_alphabetic() && bytes[2] == b':' {
+        let drive = (bytes[1] as char).to_ascii_uppercase();
+        return Some(format!("{drive}{}", &path[2..]));
+    }
+    // `server/share/...`: a host, so a network path.
+    if !path.is_empty() && !path.starts_with('/') {
+        return Some(format!("//{path}"));
+    }
+    Some(path)
 }
 
-/// The `file:` URI of an absolute path.
+/// The `file:` URI of an absolute path (a Windows path, with `\` or `/`, as well as a POSIX one).
 pub fn uri_of_path(path: &str) -> Option<Uri> {
-    Uri::from_str(&format!("file://{}", percent_encode(path))).ok()
+    let path = path.replace('\\', "/");
+    let bytes = path.as_bytes();
+    let text = if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        // `C:/dir`: the drive follows three slashes.
+        format!("file:///{}", percent_encode(&path))
+    } else if let Some(network) = path.strip_prefix("//") {
+        format!("file://{}", percent_encode(network))
+    } else {
+        format!("file://{}", percent_encode(&path))
+    };
+    Uri::from_str(&text).ok()
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -135,7 +160,10 @@ struct Overlay<'a> {
 
 impl SourceLoader for Overlay<'_> {
     fn load(&self, request: &str, including: Option<&str>) -> Result<Loaded, LoadError> {
+        // Names are kept with `/` (as the open documents are keyed), so that a path joined with
+        // `\` on Windows is still the same file.
         for name in candidates(request, including, &self.fs.include_dirs) {
+            let name = name.replace('\\', "/");
             if let Some(text) = self.docs.get(&name) {
                 return Ok(Loaded {
                     name,
@@ -143,7 +171,9 @@ impl SourceLoader for Overlay<'_> {
                 });
             }
         }
-        self.fs.load(request, including)
+        let mut loaded = self.fs.load(request, including)?;
+        loaded.name = loaded.name.replace('\\', "/");
+        Ok(loaded)
     }
 }
 
@@ -420,20 +450,28 @@ const DIRECTIVES: &[&str] = &[
 
 /// Instructions, directives and the labels of this document.
 pub fn completions(text: &str) -> Vec<CompletionItem> {
+    let arch = arch_at(text, text.len());
     let item = |label: &str, kind| CompletionItem {
         label: label.to_string(),
         kind: Some(kind),
         ..Default::default()
     };
-    let mut items: Vec<CompletionItem> = Mnemonic::ALL
-        .iter()
-        .map(|m| {
-            item(
-                &m.as_str().to_ascii_lowercase(),
-                CompletionItemKind::KEYWORD,
-            )
-        })
-        .collect();
+    let mut items: Vec<CompletionItem> = if arch == Arch::W65816 {
+        Mnemonic::ALL
+            .iter()
+            .map(|m| {
+                item(
+                    &m.as_str().to_ascii_lowercase(),
+                    CompletionItemKind::KEYWORD,
+                )
+            })
+            .collect()
+    } else {
+        arch.mnemonics()
+            .iter()
+            .map(|m| item(m, CompletionItemKind::KEYWORD))
+            .collect()
+    };
     items.extend(
         DIRECTIVES
             .iter()
@@ -686,7 +724,7 @@ pub fn hover(text: &str, position: Position) -> Option<Hover> {
         let doc = directive_doc(&token.text().to_ascii_lowercase())?;
         format!("`{}`: {doc}", token.text())
     } else {
-        instruction_doc(token.text())?
+        instruction_doc(token.text(), arch_at(text, offset))?
     };
     Some(Hover {
         contents: HoverContents::Markup(MarkupContent {
@@ -732,8 +770,42 @@ fn mode_syntax(mode: Mode) -> &'static str {
     }
 }
 
+/// The CPU in force at `offset`: the last `.arch name` (or asar's `arch name`) before it.
+fn arch_at(text: &str, offset: usize) -> Arch {
+    let mut arch = Arch::W65816;
+    for line in text[..offset.min(text.len())].lines() {
+        let code = line.split(';').next().unwrap_or("").trim();
+        let mut words = code.split_whitespace();
+        if let (Some(word), Some(name)) = (words.next(), words.next())
+            && (word.eq_ignore_ascii_case(".arch") || word.eq_ignore_ascii_case("arch"))
+            && let Some(found) = Arch::parse(name)
+        {
+            arch = found;
+        }
+    }
+    arch
+}
+
 /// The forms of an instruction: syntax, opcode and size.
-fn instruction_doc(name: &str) -> Option<String> {
+fn instruction_doc(name: &str, arch: Arch) -> Option<String> {
+    if arch != Arch::W65816 {
+        let forms = arch.forms(name);
+        if forms.is_empty() {
+            return None;
+        }
+        let mut out = format!(
+            "**{}** ({})\n\n| form | opcode | bytes |\n|---|---|---|\n",
+            name.to_ascii_lowercase(),
+            arch.name()
+        );
+        for f in forms {
+            out.push_str(&format!(
+                "| `{}` | `{}` | {} |\n",
+                f.syntax, f.opcode, f.bytes
+            ));
+        }
+        return Some(out);
+    }
     let mnemonic = names::lookup(name)?.mnemonic;
     let mut out = format!(
         "**{}**\n\n| form | opcode | bytes |\n|---|---|---|\n",
@@ -1059,7 +1131,7 @@ impl Server<'_> {
         if let Some(main) = project
             .as_ref()
             .and_then(|p| p.entry.as_ref())
-            .map(|e| e.to_string_lossy().into_owned())
+            .map(|e| e.to_string_lossy().replace('\\', "/"))
             .filter(|main| main != path)
         {
             let (by_file, files) = diagnostics_in(&main, &self.docs, &options, &dirs);
@@ -1135,6 +1207,26 @@ mod tests {
         assert_eq!(uri.as_str(), "file:///tmp/my%20dir/a.s");
         assert_eq!(path_of_uri(&uri).unwrap(), "/tmp/my dir/a.s");
         assert_eq!(path_of_uri(&Uri::from_str("http://x/y").unwrap()), None);
+    }
+
+    #[test]
+    fn windows_paths_and_uris() {
+        let path = |uri: &str| path_of_uri(&Uri::from_str(uri).unwrap()).unwrap();
+        // As editors write them: the drive letter lower case, its colon encoded.
+        assert_eq!(path("file:///c%3A/Users/me/a%20b.s"), "C:/Users/me/a b.s");
+        assert_eq!(path("file:///C:/dir/a.s"), "C:/dir/a.s");
+        // A network path.
+        assert_eq!(path("file://server/share/a.s"), "//server/share/a.s");
+        // And back.
+        let uri = |p: &str| uri_of_path(p).unwrap().as_str().to_string();
+        assert_eq!(uri("C:\\Users\\me\\a b.s"), "file:///C:/Users/me/a%20b.s");
+        assert_eq!(uri("C:/dir/a.s"), "file:///C:/dir/a.s");
+        assert_eq!(uri("\\\\server\\share\\a.s"), "file://server/share/a.s");
+        assert_eq!(uri("/tmp/a.s"), "file:///tmp/a.s");
+        // A round trip.
+        for p in ["C:/dir/a b.s", "//server/share/a.s", "/tmp/x y/a.s"] {
+            assert_eq!(path_of_uri(&uri_of_path(p).unwrap()).unwrap(), p);
+        }
         assert_eq!(percent_decode("100%"), "100%"); // a lone % is kept
         assert_eq!(percent_decode("a%zzb"), "a%zzb");
         assert_eq!(percent_decode("a%+fb"), "a%+fb"); // a sign is not a hex digit
@@ -1243,18 +1335,19 @@ mod tests {
         );
         let by_file = diagnostics("/p/a.s", &docs);
         let list = &by_file["/p/a.s"];
-        assert_eq!(list.len(), 2, "{list:?}"); // the error, and the width warning after it
+        assert_eq!(list.len(), 1, "{list:?}");
         assert_eq!(list[0].severity, Some(DiagnosticSeverity::ERROR));
         assert_eq!(list[0].code, Some(NumberOrString::String("E0011".into())));
         assert_eq!(list[0].range.start, Position::new(1, 1));
         assert_eq!(list[0].source.as_deref(), Some("as65c816"));
-        // A warning.
+        // A width that differs by path, where it matters.
         docs.insert(
             "/p/a.s".to_string(),
-            " rep #$20\nl: nop\n sep #$20\n bra l\n".to_string(),
+            " rep #$20\nl: lda #1\n sep #$20\n bra l\n".to_string(),
         );
         let list = &diagnostics("/p/a.s", &docs)["/p/a.s"];
-        assert_eq!(list[0].severity, Some(DiagnosticSeverity::WARNING));
+        assert_eq!(list[0].severity, Some(DiagnosticSeverity::ERROR));
+        assert_eq!(list[0].code, Some(NumberOrString::String("E0040".into())));
         // Clean: an entry with no diagnostics (so it can be cleared).
         docs.insert("/p/a.s".to_string(), " nop\n".to_string());
         assert!(diagnostics("/p/a.s", &docs)["/p/a.s"].is_empty());

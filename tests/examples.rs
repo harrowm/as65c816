@@ -1,0 +1,501 @@
+//! The example programs: each is written twice, in ca65's syntax and in asar's, and the two must
+//! assemble, with no warnings, to the same bytes. (The real `ca65`, `ld65` and `asar` give these
+//! same bytes too: that was checked by hand; this keeps our assembler from drifting.) The solid
+//! cube is also run on the emulator, to see that the right faces get drawn.
+
+use as65c816::diag::{Diagnostics, Severity};
+use as65c816::layout::{Area, Layout};
+use as65c816::output::{OutputFormat, RawBinary};
+use as65c816::source::MemoryLoader;
+use as65c816::{Options, assemble};
+use m65c816::{Bus, Cpu, RamBus};
+
+fn read(dir: &str, name: &str) -> String {
+    // (Line ends are made `\n`: a checkout on Windows may have `\r\n`.)
+    std::fs::read_to_string(format!(
+        "{}/examples/{dir}/{name}",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .unwrap()
+    .replace("\r\n", "\n")
+}
+
+/// Assemble `text`; the bytes from `$2000`, and the messages that were not notes.
+fn build(name: &str, text: &str, options: &Options) -> (Vec<u8>, Vec<String>) {
+    let mut loader = MemoryLoader::new();
+    loader.insert(name, text.as_bytes());
+    let mut sink = Diagnostics::new();
+    let assembly = assemble(name, &loader, &mut sink, options);
+    let messages: Vec<String> = sink
+        .iter()
+        .filter(|d| d.severity != Severity::Note)
+        .map(|d| d.message.clone())
+        .collect();
+    assert!(assembly.succeeded(), "{name}: {messages:?}");
+    if options.asar {
+        return (assembly.rom.unwrap()[0x2000..].to_vec(), messages);
+    }
+    let mut out = Vec::new();
+    RawBinary { fill: 0 }
+        .write(&assembly.image, &mut out)
+        .unwrap();
+    // (The image starts at its lowest address: $00 with direct-page data, $2000 without.)
+    let lowest = assembly
+        .image
+        .segments()
+        .iter()
+        .map(|s| s.address)
+        .min()
+        .unwrap_or(0) as usize;
+    (out[0x2000 - lowest..].to_vec(), messages)
+}
+
+/// The layout the `.cfg` file gives ld65: direct page at $00, the program at $2000, and the
+/// uninitialised buffers after it.
+fn ca65_options() -> Options {
+    let mut ca65 = Options::default();
+    ca65.width_hints = false;
+    ca65.layout = Some(Layout {
+        areas: vec![
+            Area {
+                name: "ZP".into(),
+                start: 0,
+                size: 0x100,
+                ..Default::default()
+            },
+            Area {
+                name: "MAIN".into(),
+                start: 0x2000,
+                size: 0x8000,
+                ..Default::default()
+            },
+        ],
+        segments: vec![
+            ("ZEROPAGE".into(), "ZP".into()),
+            ("CODE".into(), "MAIN".into()),
+            ("RODATA".into(), "MAIN".into()),
+            ("BSS".into(), "MAIN".into()),
+        ],
+        ..Default::default()
+    });
+    ca65.bank_relative_labels = true;
+    ca65
+}
+
+fn asar_options() -> Options {
+    let mut asar = Options::default();
+    asar.asar = true;
+    asar.rom = Some(Vec::new());
+    asar
+}
+
+/// Both dialects of one example, built: (ca65 image from $2000, asar image from $2000).
+fn both(dir: &str, ca65_file: &str, asar_file: &str) -> (Vec<u8>, Vec<u8>) {
+    let (from_ca65, warnings) = build(ca65_file, &read(dir, ca65_file), &ca65_options());
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let (from_asar, warnings) = build(asar_file, &read(dir, asar_file), &asar_options());
+    assert!(warnings.is_empty(), "{warnings:?}");
+    (from_ca65, from_asar)
+}
+
+#[test]
+fn the_3d_cube_is_the_same_program_in_both_dialects() {
+    let (from_ca65, from_asar) = both("3dcube", "3dcube-ca65.s", "3dcube-asar.asm");
+    // The ca65 image also holds the 32 zero bytes of the BSS (ld65 leaves them out of the file).
+    assert_eq!(from_ca65.len(), from_asar.len() + 32);
+    assert_eq!(from_ca65[..from_asar.len()], from_asar[..]);
+    assert_eq!(from_asar.len(), 1459);
+}
+
+#[test]
+fn the_solid_cube_is_the_same_program_in_both_dialects() {
+    let (from_ca65, from_asar) = both("3dsolid", "3dsolid-ca65.s", "3dsolid-asar.asm");
+    // The ca65 image also holds the BSS: 16 + 16 bytes of projected corners, 2 * 400 of spans.
+    assert_eq!(from_ca65.len(), from_asar.len() + 832);
+    assert_eq!(from_ca65[..from_asar.len()], from_asar[..]);
+    assert_eq!(from_asar.len(), 1793);
+}
+
+/// Fixed pseudo-random bytes (an xorshift), the same every run.
+fn fill_with_junk(memory: &mut [u8]) {
+    let mut state = 0x2545_F491_u32;
+    for byte in memory {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        *byte = (state >> 8) as u8;
+    }
+}
+
+/// An Apple IIgs, as far as the demo cares: RAM, a vertical-blank flag that flips every few
+/// reads, and a keyboard with no key pressed.
+struct Iigs {
+    ram: RamBus,
+    vbl_reads: u32,
+    frames: u32,
+}
+
+impl Bus for Iigs {
+    fn read(&mut self, addr: u32) -> u8 {
+        match addr {
+            0xE0_C019 => {
+                // Three reads of "not in the blank", then three of "in the blank": each time the
+                // blank begins, the demo has finished drawing a frame.
+                self.vbl_reads += 1;
+                if self.vbl_reads % 6 == 3 {
+                    self.frames += 1;
+                }
+                if self.vbl_reads % 6 >= 3 { 0x80 } else { 0x00 }
+            }
+            0xE0_C000 => 0x00,
+            _ => self.ram.read(addr),
+        }
+    }
+    fn write(&mut self, addr: u32, value: u8) {
+        self.ram.write(addr, value);
+    }
+}
+
+/// The colours (palette indexes) on the Super Hi-Res screen after `frames` frames, one set per frame.
+fn colours_per_frame(program: &[u8], frames: u32) -> Vec<Vec<u8>> {
+    let (seen, _) = run_frames(program, frames);
+    assert_eq!(seen.len() as u32, frames, "the demo stopped drawing");
+    seen
+}
+
+/// As `colours_per_frame`, and every address an instruction was fetched from.
+fn run_frames(program: &[u8], frames: u32) -> (Vec<Vec<u8>>, std::collections::BTreeSet<u32>) {
+    let (seen, fetched, _) = run_frames_and_palettes(program, frames);
+    (seen, fetched)
+}
+
+/// As `run_frames`, and the 32 bytes of palette 0 as each frame began.
+fn run_frames_and_palettes(
+    program: &[u8],
+    frames: u32,
+) -> (Vec<Vec<u8>>, std::collections::BTreeSet<u32>, Vec<Vec<u8>>) {
+    let mut bus = Iigs {
+        ram: RamBus::new(),
+        vbl_reads: 0,
+        frames: 0,
+    };
+    // A real machine's RAM holds whatever was there before: a program that reads a buffer it has not
+    // written (the BSS is not in the file) must not get away with zeros.
+    fill_with_junk(&mut bus.ram.memory[..0x1_0000]);
+    bus.ram.memory[0x2000..0x2000 + program.len()].copy_from_slice(program);
+    bus.ram.memory[0xFFFC] = 0x00;
+    bus.ram.memory[0xFFFD] = 0x20;
+    let mut cpu = Cpu::new();
+    cpu.reset(&mut bus);
+    let mut seen = Vec::new();
+    let mut palettes = Vec::new();
+    let mut fetched = std::collections::BTreeSet::new();
+    let mut done = 0;
+    for _ in 0..200_000_000u64 {
+        fetched.insert((u32::from(cpu.regs.pbr) << 16) | u32::from(cpu.regs.pc));
+        cpu.step(&mut bus);
+        if bus.frames > done {
+            done = bus.frames;
+            let screen = &bus.ram.memory[0xE1_2000..0xE1_2000 + 32_000];
+            let mut present = [false; 16];
+            for byte in screen {
+                present[usize::from(byte >> 4)] = true;
+                present[usize::from(byte & 15)] = true;
+            }
+            seen.push((1..16).filter(|c| present[usize::from(*c)]).collect());
+            palettes.push(bus.ram.memory[0xE1_9E00..0xE1_9E20].to_vec());
+            if done == frames {
+                return (seen, fetched, palettes);
+            }
+        }
+    }
+    (seen, fetched, palettes)
+}
+
+#[test]
+fn the_solid_cube_shows_only_the_faces_that_face_us() {
+    let (from_ca65, _) = build(
+        "3dsolid-ca65.s",
+        &read("3dsolid", "3dsolid-ca65.s"),
+        &ca65_options(),
+    );
+    // The screen is snapshot as each blank begins, which is before the demo draws that frame's
+    // picture: the first snapshot is blank, and each later one shows the frame before it.
+    let frames = colours_per_frame(&from_ca65, 121).split_off(1);
+    for (n, colours) in frames.iter().enumerate() {
+        // A cube shows one, two or three faces, never both of an opposite pair: colours 1/2,
+        // 3/4 and 5/6 are the opposite faces.
+        assert!((1..=3).contains(&colours.len()), "frame {n}: {colours:?}");
+        for pair in [(1, 2), (3, 4), (5, 6)] {
+            assert!(
+                !(colours.contains(&pair.0) && colours.contains(&pair.1)),
+                "frame {n}: opposite faces {pair:?} both drawn: {colours:?}"
+            );
+        }
+    }
+    // All six faces come into view as it turns.
+    let mut all: Vec<u8> = frames.concat();
+    all.sort_unstable();
+    all.dedup();
+    assert_eq!(all, [1, 2, 3, 4, 5, 6]);
+}
+
+/// Run the wireframe cube and say whether it stays on screen in colour 1 with its palette intact.
+fn wireframe_is_fine(source: &str) -> bool {
+    let (mut program, _) = build("3dcube-ca65.s", source, &ca65_options());
+    // The file ld65 writes has no BSS (32 bytes: ProjX and ProjY): on the machine they are whatever
+    // was in memory.
+    program.truncate(program.len() - 32);
+    let (frames, _, palettes) = run_frames_and_palettes(&program, 60);
+    // (The first snapshot is before anything is drawn. A program that hangs gives fewer frames.)
+    frames.len() == 60
+        && frames.iter().skip(1).all(|colours| colours == &[1])
+        && palettes.iter().all(|p| p[..4] == [0x00, 0x00, 0xEF, 0x03])
+}
+
+#[test]
+fn the_wireframe_cube_stays_on_screen_and_is_drawn_in_one_colour() {
+    assert!(wireframe_is_fine(&read("3dcube", "3dcube-ca65.s")));
+}
+
+#[test]
+fn the_wireframe_check_notices_an_erase_of_a_cube_never_projected() {
+    // Without the `jsr ProjectVertices` before the loop, the first erase draws lines between
+    // whatever the machine had in ProjX and ProjY: 16-bit Bresenham on arbitrary endpoints never
+    // finishes, and the screen stays blank.
+    let original = read("3dcube", "3dcube-ca65.s");
+    let source = original.replacen("        jsr ProjectVertices\n\n", "\n", 1);
+    assert_ne!(source, original);
+    assert!(!wireframe_is_fine(&source));
+}
+
+#[test]
+fn the_native_versions_build_to_the_same_bytes_as_the_ca65_ones() {
+    for (dir, name) in [("3dcube", "3dcube"), ("3dsolid", "3dsolid")] {
+        let ca65 = format!("{name}-ca65.s");
+        let native = format!("{name}-as65c816.s");
+        let (expected, _) = build(&ca65, &read(dir, &ca65), &ca65_options());
+        let (actual, warnings) = build(&native, &read(dir, &native), &ca65_options());
+        assert!(warnings.is_empty(), "{native}: {warnings:?}");
+        assert_eq!(actual, expected, "{native}");
+    }
+}
+
+/// Addresses the CPU fetched an instruction from that the assembler did not put one at, and how
+/// many addresses it fetched from.
+fn strays(name: &str, source: &str, options: &Options) -> (Vec<u32>, usize) {
+    let mut loader = MemoryLoader::new();
+    loader.insert(name, source.as_bytes());
+    let mut sink = Diagnostics::new();
+    let assembly = assemble(name, &loader, &mut sink, options);
+    assert!(assembly.succeeded());
+    let mut image = Vec::new();
+    RawBinary { fill: 0 }
+        .write(&assembly.image, &mut image)
+        .unwrap();
+    let starts: std::collections::BTreeSet<u32> = as65c816::listing::listing(&assembly)
+        .lines()
+        .filter_map(|l| u32::from_str_radix(l.split_whitespace().next()?, 16).ok())
+        .collect();
+    let (_, fetched) = run_frames(&image[0x2000..], 60);
+    let strays = fetched.iter().filter(|pc| !starts.contains(pc)).copied();
+    (strays.collect(), fetched.len())
+}
+
+#[test]
+fn the_cpu_only_ever_fetches_from_where_the_analysis_put_an_instruction() {
+    // If a width had been got wrong, an immediate would be one byte too long or short, and
+    // the CPU, which does know M and X, would land in the middle of an instruction.
+    for (dir, name) in [
+        ("3dcube", "3dcube-as65c816.s"),
+        ("3dsolid", "3dsolid-as65c816.s"),
+    ] {
+        let (strays, fetched) = strays(name, &read(dir, name), &ca65_options());
+        assert!(strays.is_empty(), "{name}: fetched from {strays:06X?}");
+        assert!(fetched > 200, "{name}: only {fetched} addresses");
+    }
+}
+
+#[test]
+fn the_fetch_check_notices_a_wrong_width() {
+    // Without the `.a8` that ca65 needs, following rep and sep in order gets @OddPixel wrong.
+    let original = read("3dcube", "3dcube-ca65.s");
+    let source = original.replace(
+        "        .a8                 ; reached by a branch while the accumulator is 8 bits
+",
+        "",
+    );
+    assert_ne!(source, original, "the `.a8` line was not found");
+    let mut linear = ca65_options();
+    linear.linear_widths = true;
+    let (strays, _) = strays("3dcube-ca65.s", &source, &linear);
+    assert!(!strays.is_empty());
+}
+
+// ---- the rotozoomer ---------------------------------------------------------------------------
+
+/// The screens (32,000 bytes of bank $E1, as each blank begins) and the final texture.
+fn rotozoom_screens(program: &[u8], frames: u32) -> (Vec<Vec<u8>>, Vec<u8>) {
+    let mut bus = Iigs {
+        ram: RamBus::new(),
+        vbl_reads: 0,
+        frames: 0,
+    };
+    // A real machine's RAM holds whatever was there before: a program that reads a buffer it has not
+    // written (the BSS is not in the file) must not get away with zeros.
+    fill_with_junk(&mut bus.ram.memory[..0x1_0000]);
+    bus.ram.memory[0x2000..0x2000 + program.len()].copy_from_slice(program);
+    bus.ram.memory[0xFFFC] = 0x00;
+    bus.ram.memory[0xFFFD] = 0x20;
+    let mut cpu = Cpu::new();
+    cpu.reset(&mut bus);
+    let mut screens = Vec::new();
+    let mut done = 0;
+    for _ in 0..400_000_000u64 {
+        cpu.step(&mut bus);
+        if bus.frames > done {
+            done = bus.frames;
+            screens.push(bus.ram.memory[0xE1_2000..0xE1_2000 + 32_000].to_vec());
+            if done == frames {
+                break;
+            }
+        }
+    }
+    assert_eq!(screens.len() as u32, frames, "the demo stopped drawing");
+    (screens, bus.ram.memory[0x4000..0x5000].to_vec())
+}
+
+/// Bhaskara's approximation, as the programs make their sine table: sin(i * 2pi / 256) * 256.
+fn sine(i: i64) -> i64 {
+    let half = |i: i64| 4096 * (i * (128 - i)) / (81920 - 4 * (i * (128 - i)));
+    if i < 128 { half(i) } else { -half(i - 128) }
+}
+
+/// What the program should draw in frame `n` (the angle is `n`, the zoom position `2n`), worked out
+/// the way the program does, in 16-bit fixed point.
+fn rotozoom_model(n: i64, texture: &[u8]) -> Vec<u8> {
+    let mul = |a: i64, b: i64| {
+        let product = (a.abs() * b) as u64;
+        let magnitude = ((product >> 8) & 0xFFFF) as i64;
+        if a < 0 { -magnitude } else { magnitude }
+    };
+    let low = |a: i64, b: i64| (a * b) & 0xFFFF;
+    let wrap = |x: i64| x & 0xFFFF;
+    let zoom = 256 + (sine((2 * n) & 0xFF) >> 1);
+    let (sin, cos) = (sine(n & 0xFF), sine((n + 64) & 0xFF));
+    let (du_x, dv_x) = (wrap(mul(cos, zoom)), wrap(mul(sin, zoom)));
+    let (du_y, dv_y) = (wrap(-dv_x), du_x);
+    let signed = |x: i64| if x >= 0x8000 { x - 0x10000 } else { x };
+    let mut row_u = wrap(0x2000 - low(signed(du_x), 160) - low(signed(du_y), 100));
+    let mut row_v = wrap(0x2000 - low(signed(dv_x), 160) - low(signed(dv_y), 100));
+    let mut screen = Vec::with_capacity(32_000);
+    for _ in 0..200 {
+        let (mut u, mut v) = (row_u, row_v);
+        for _ in 0..160 {
+            let mut byte = 0;
+            for _ in 0..2 {
+                let index = ((v >> 8) & 63) * 64 + ((u >> 8) & 63);
+                byte = byte << 4 | texture[index as usize];
+                u = wrap(u + du_x);
+                v = wrap(v + dv_x);
+            }
+            screen.push(byte);
+        }
+        row_u = wrap(row_u + du_y);
+        row_v = wrap(row_v + dv_y);
+    }
+    screen
+}
+
+fn rotozoom_checks(program: &[u8]) {
+    // The screen is snapshot as each blank begins, before that frame is drawn: snapshot 0 is blank,
+    // and each later one shows the frame before it.
+    let (screens, texture) = rotozoom_screens(program, 4);
+    assert!(screens[0].iter().all(|b| *b == 0));
+    // The texture: grid lines in colours 1..14, text in 15, black between.
+    assert!(texture.iter().all(|c| *c <= 15));
+    assert!(texture[0] == 1 && texture[1] == 1 && texture[64] == 1 && texture[65] == 0);
+    // (182 set bits in "as65c816", 39 in "-rs".)
+    assert_eq!(texture.iter().filter(|c| **c == 15).count(), 221);
+    // Frame 0 is the texture straight, centred on the middle of the screen.
+    for (x, y) in [(0usize, 0usize), (160, 100), (319, 199), (37, 151)] {
+        let at = |x: usize, y: usize| {
+            let byte = screens[1][y * 160 + x / 2];
+            if x.is_multiple_of(2) {
+                byte >> 4
+            } else {
+                byte & 15
+            }
+        };
+        let expected = texture[((y + 60) % 64) * 64 + x % 64];
+        assert_eq!(at(x, y), expected, "pixel ({x}, {y})");
+    }
+    for n in 0..3 {
+        assert!(
+            screens[n as usize + 1] == rotozoom_model(n, &texture),
+            "frame {n} differs from the model"
+        );
+    }
+    assert_ne!(screens[1], screens[2], "the picture does not move");
+}
+
+#[test]
+fn the_rotozoomer_draws_what_the_model_says() {
+    let (program, warnings) = build(
+        "rotozoom-as65c816.s",
+        &read("rotozoom", "rotozoom-as65c816.s"),
+        &ca65_options(),
+    );
+    assert!(warnings.is_empty(), "{warnings:?}");
+    rotozoom_checks(&program);
+}
+
+#[test]
+fn the_asar_rotozoomer_is_the_same_program_and_draws_the_same_picture() {
+    let (native, _) = build(
+        "rotozoom-as65c816.s",
+        &read("rotozoom", "rotozoom-as65c816.s"),
+        &ca65_options(),
+    );
+    let (asar, warnings) = build(
+        "rotozoom-asar.asm",
+        &read("rotozoom", "rotozoom-asar.asm"),
+        &asar_options(),
+    );
+    assert!(warnings.is_empty(), "{warnings:?}");
+    // (asar's image is the ROM, which runs on past the program: compare what the native one has.)
+    assert_eq!(asar[..native.len()], native[..]);
+    // And the ca65 source, which the real ca65 and ld65 build to these same bytes too.
+    let (ca65, warnings) = build(
+        "rotozoom-ca65.s",
+        &read("rotozoom", "rotozoom-ca65.s"),
+        &ca65_options(),
+    );
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(ca65, native);
+    rotozoom_checks(&asar[..native.len()]);
+}
+
+#[test]
+fn the_native_programs_with_their_toml_files_are_the_files_ld65_writes() {
+    // The `.toml` layouts mark BSS as not part of the file, as the `.cfg` files do: the file is the
+    // same bytes and the same length as the ca65 one (the BSS is whatever the machine had there).
+    for (dir, name) in [("3dcube", "3dcube"), ("3dsolid", "3dsolid")] {
+        let toml = read(dir, &format!("{name}.toml"));
+        let layout = as65c816::config::parse_layout(&toml).unwrap();
+        let mut options = ca65_options();
+        options.layout = Some(layout);
+        let native = format!("{name}-as65c816.s");
+        let (actual, warnings) = build(&native, &read(dir, &native), &options);
+        assert!(warnings.is_empty(), "{native}: {warnings:?}");
+        let ca65 = format!("{name}-ca65.s");
+        let (with_bss, _) = build(&ca65, &read(dir, &ca65), &ca65_options());
+        let (asar, _) = build(
+            &format!("{name}-asar.asm"),
+            &read(dir, &format!("{name}-asar.asm")),
+            &asar_options(),
+        );
+        assert_eq!(actual.len(), asar.len(), "{native}");
+        assert_eq!(actual[..], with_bss[..actual.len()], "{native}");
+    }
+}

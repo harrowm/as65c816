@@ -1,0 +1,97 @@
+#!/usr/bin/env bash
+# Build every example and put the programs on a ProDOS disk image for an Apple IIgs emulator.
+#
+#   examples/build-disk.sh [-o DISK.po] [-i EXISTING.po] [-v VOLUME]
+#
+# Each subfolder of examples/ may hold, for a program NAME:
+#   NAME-as65c816.s  with NAME.toml   built by this assembler (native syntax)
+#   NAME-asar.asm                      built by this assembler in asar's dialect (`--asar`)
+#   NAME-ca65.s      with NAME.cfg     built by ca65 + ld65, if they are installed
+# (The three dialects of an example assemble to the same bytes, so any of them runs the same;
+# having all of them on the disk lets you check that on the machine.)
+#
+# Each program is a ProDOS 8 system file (type $FF, a name ending `.SYSTEM`, loaded and started at
+# $2000), so GS/OS and ProDOS 8 launch it: double-click it in the Finder, or choose it in a program
+# selector, or `-CUBE.N.SYSTEM` from BASIC. The name is the program's, then the dialect (N native, A asar,
+# C ca65): CUBE.N.SYSTEM. The programs end by asking ProDOS 8 to QUIT, back to whatever started them.
+# `-i` adds the programs to a copy of a disk you already have (a ProDOS or GS/OS system disk) so the
+# result can be started directly; without it the volume is blank and not bootable: start the emulator
+# from your system disk and mount this one as a second drive.
+set -euo pipefail
+
+here=$(cd "$(dirname "$0")" && pwd)
+root=$(dirname "$here")
+out="$here/examples.po"
+base=""
+volume="EXAMPLES"
+while getopts "o:i:v:h" opt; do
+  case $opt in
+    o) out=$OPTARG ;;
+    i) base=$OPTARG ;;
+    v) volume=$OPTARG ;;
+    *) sed -n '2,15p' "$0"; exit 2 ;;
+  esac
+done
+
+asm=${AS65C816:-}
+if [ -z "$asm" ]; then
+  # Always build: an old binary would not know the layout options these examples use.
+  (cd "$root" && cargo build --release -q) && asm="$root/target/release/as65c816"
+fi
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+files=()
+
+# ProDOS names are 15 characters at most: `3dcube`, native, is CUBE.N.SYSTEM (`3d` dropped, 6 letters).
+prodos_name() {
+  local dir=$1 variant=$2 stem
+  stem=$(sed -E 's/^[0-9]+d?//' <<<"$dir" | tr '[:lower:]' '[:upper:]' | tr -c 'A-Z0-9\n' '.' | cut -c1-6)
+  printf '%s.%s.SYSTEM' "$stem" "$variant"
+}
+
+# Our assemblers write the image from address 0, and a BIN file must start at its load address.
+# (A program with no direct-page data starts at $2000 already.)
+from_2000() {
+  if cmp -s -n 8192 "$1" /dev/zero; then tail -c +$((0x2000 + 1)) "$1" >"$1.2000" && mv "$1.2000" "$1"; fi
+}
+
+add() { # DIR VARIANT BINARY
+  local name; name=$(prodos_name "$1" "$2")
+  files+=("$name:$3:0xFF:0x0000")
+  printf '  %-16s %6d bytes\n' "$name" "$(wc -c <"$3")"
+}
+
+for dir in "$here"/*/; do
+  dir=${dir%/}; folder=$(basename "$dir")
+  echo "$folder"
+  shopt -s nullglob
+  for src in "$dir"/*-as65c816.s; do
+    name=$(basename "$src" -as65c816.s)
+    args=(); [ -f "$dir/$name.toml" ] && args=(--config "$dir/$name.toml")
+    if "$asm" build "$src" --no-project ${args[@]+"${args[@]}"} -o "$work/$folder-nat.bin" 2>"$work/err"; then
+      from_2000 "$work/$folder-nat.bin"; add "$folder" N "$work/$folder-nat.bin"
+    else echo "  FAILED: $(basename "$src")"; head -5 "$work/err" | sed 's/^/    /'; fi
+  done
+  for src in "$dir"/*-asar.asm; do
+    if "$asm" build "$src" --no-project --asar -o "$work/$folder-asar.bin" 2>"$work/err"; then
+      from_2000 "$work/$folder-asar.bin"; add "$folder" A "$work/$folder-asar.bin"
+    else echo "  FAILED: $(basename "$src")"; head -5 "$work/err" | sed 's/^/    /'; fi
+  done
+  for src in "$dir"/*-ca65.s; do
+    name=$(basename "$src" -ca65.s)
+    if command -v ca65 >/dev/null && command -v ld65 >/dev/null && [ -f "$dir/$name.cfg" ]; then
+      ca65 "$src" -o "$work/$folder.o" && ld65 -C "$dir/$name.cfg" -o "$work/$folder-ca65.bin" "$work/$folder.o" \
+        && add "$folder" C "$work/$folder-ca65.bin"
+    else
+      echo "  (ca65/ld65 not installed: skipping $(basename "$src"))"
+    fi
+  done
+  shopt -u nullglob
+done
+
+if [ ${#files[@]} -eq 0 ]; then echo "nothing was built" >&2; exit 1; fi
+if [ -n "$base" ]; then cp "$base" "$out"; else python3 -I "$here/prodos.py" new "$out" --name "$volume"; fi
+python3 -I "$here/prodos.py" add "$out" "${files[@]}"
+echo "wrote $out"
+python3 -I "$here/prodos.py" ls "$out"

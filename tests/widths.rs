@@ -1,0 +1,194 @@
+//! The register widths (M and X) at each instruction, worked out over the whole program: where
+//! the paths into a label agree they are known, and where they do not, or cannot be known, an
+//! instruction whose size depends on them is an error.
+
+use as65c816::diag::{Diagnostics, Severity};
+use as65c816::output::{OutputFormat, RawBinary};
+use as65c816::source::MemoryLoader;
+use as65c816::{Options, assemble};
+
+/// The bytes, and the errors (code and message).
+fn run(source: &str) -> (Vec<u8>, Vec<(&'static str, String)>) {
+    let mut loader = MemoryLoader::new();
+    loader.insert("main.s", source.as_bytes());
+    let mut sink = Diagnostics::new();
+    let assembly = assemble("main.s", &loader, &mut sink, &Options::default());
+    let mut out = Vec::new();
+    if assembly.succeeded() {
+        RawBinary { fill: 0 }
+            .write(&assembly.image, &mut out)
+            .unwrap();
+    }
+    let errors = sink
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .map(|d| (d.code, d.message.clone()))
+        .collect();
+    (out, errors)
+}
+
+fn bytes(source: &str) -> Vec<u8> {
+    let (out, errors) = run(source);
+    assert!(errors.is_empty(), "{errors:?}");
+    out
+}
+
+fn error(source: &str) -> String {
+    let (_, errors) = run(source);
+    assert!(!errors.is_empty(), "expected an error");
+    assert!(errors.iter().all(|(c, _)| *c == "E0040"), "{errors:?}");
+    errors[0].1.clone()
+}
+
+#[test]
+fn a_program_starts_with_8_bit_registers_and_rep_sep_and_directives_change_them() {
+    assert_eq!(bytes(" lda #1\n ldx #2"), [0xA9, 1, 0xA2, 2]);
+    assert_eq!(
+        bytes(" rep #$30\n lda #1\n ldx #2")[2..],
+        [0xA9, 1, 0, 0xA2, 2, 0]
+    );
+    assert_eq!(bytes(" rep #$20\n sep #$20\n lda #1")[4..], [0xA9, 1]);
+    assert_eq!(
+        bytes(".a16\n.i16\n lda #1\n ldy #2"),
+        [0xA9, 1, 0, 0xA0, 2, 0]
+    );
+}
+
+#[test]
+fn a_label_reached_only_by_a_branch_takes_the_width_the_branch_had() {
+    // After `rts` nothing falls into `odd`; the `bcs` arrives with the accumulator at 8 bits.
+    let out = bytes(" rep #$20\n sep #$20\n bcs odd\n rep #$20\n rts\nodd: and #$F0\n rts\n");
+    assert_eq!(out[out.len() - 3..], [0x29, 0xF0, 0x60]);
+}
+
+#[test]
+fn a_backward_branch_counts_too() {
+    // `top` is entered only by the `bne` below it, which leaves with the accumulator at 8 bits.
+    let out = bytes(" sep #$20\n bra skip\ntop: and #$F0\n rts\nskip: bne top\n rts\n");
+    assert_eq!(out[2 + 2..2 + 2 + 2], [0x29, 0xF0]);
+}
+
+#[test]
+fn paths_that_disagree_are_an_error_where_the_width_matters() {
+    // Falling in at 16 bits and branching in at 8.
+    let message = error(" rep #$20\nl: lda #1\n sep #$20\n bra l\n");
+    assert!(message.contains("not the same on every path"), "{message}");
+    assert!(
+        message.contains("16 bits") && message.contains("8 bits"),
+        "{message}"
+    );
+    assert!(message.contains("`bra l`"), "{message}");
+    assert!(error(" rep #$10\nl: ldx #1\n sep #$10\n jmp l\n").contains("index registers"));
+    // Where nothing depends on it, it does not matter.
+    assert_eq!(
+        bytes(" rep #$20\nl: nop\n sep #$20\n bra l\n").len(),
+        2 + 1 + 2 + 2
+    );
+    // ... and a reset before any use settles it.
+    bytes(" rep #$20\nl: sep #$20\n lda #1\n bra l\n");
+}
+
+#[test]
+fn a_declaration_settles_a_label_and_every_way_in_must_match() {
+    bytes(" sep #$20\n bra l\n rts\nl:\n.a8\n lda #1\n");
+    let message = error(" rep #$20\n bra l\nl:\n.a8\n lda #1\n");
+    assert!(
+        message.contains("`bra l` arrives at `l`") && message.contains("`.a8`"),
+        "{message}"
+    );
+    // A declaration also settles a routine that nothing calls.
+    bytes(" rts\nentry:\n.a16\n lda #$1234\n");
+}
+
+#[test]
+fn a_label_nothing_goes_to_has_unknown_widths() {
+    let message = error(" rts\nentry: lda #1\n");
+    assert!(message.contains("not known here"), "{message}");
+    assert!(
+        message.contains("nothing in this program branches or calls here"),
+        "{message}"
+    );
+    bytes(" rts\nentry: sep #$20\n lda #1\n");
+}
+
+#[test]
+fn a_routine_gets_its_widths_from_its_callers() {
+    let out = bytes(" rep #$30\n jsr r\n rts\nr: lda #1\n rts\n");
+    assert_eq!(out[out.len() - 4..], [0xA9, 1, 0, 0x60]);
+    // Called both ways: it depends on the caller, so it is an error where it matters.
+    let message = error(" rep #$20\n jsr r\n sep #$20\n jsr r\n rts\nr: lda #1\n rts\n");
+    assert!(message.contains("not the same on every path"), "{message}");
+    assert!(message.contains("`jsr r`"), "{message}");
+}
+
+#[test]
+fn what_a_routine_leaves_is_what_its_caller_has_afterwards() {
+    // `r` ends with the accumulator at 16 bits, whatever it was.
+    let out = bytes(" sep #$20\n jsr r\n lda #$1234\n rts\nr: rep #$20\n rts\n");
+    assert_eq!(out[5..8], [0xA9, 0x34, 0x12]);
+    // A routine that is not in the program is assumed to leave the widths alone.
+    assert_eq!(bytes(" sep #$20\n jsr $8000\n lda #1\n")[5..], [0xA9, 1]);
+    // `jmp` to another routine ends where that one ends.
+    let out = bytes(" sep #$20\n jsr r\n lda #$1234\n rts\nr: jmp s\ns: rep #$20\n rts\n");
+    assert_eq!(out[5..8], [0xA9, 0x34, 0x12]);
+    // A routine that can return both ways cannot be relied on.
+    let message = error(" jsr r\n lda #1\n rts\nr: bcs k\n rep #$20\n rts\nk: sep #$20\n rts\n");
+    assert!(message.contains("not the same on every path"), "{message}");
+}
+
+#[test]
+fn php_and_plp_save_and_restore_the_widths() {
+    let out = bytes(" sep #$20\n php\n rep #$20\n plp\n lda #1\n");
+    assert_eq!(out[out.len() - 2..], [0xA9, 1]);
+    let out = bytes(" rep #$20\n php\n sep #$20\n plp\n lda #1\n");
+    assert_eq!(out[out.len() - 3..], [0xA9, 1, 0]);
+    // The saved widths survive a branch.
+    bytes(" sep #$20\n php\n bcc l\n nop\nl: rep #$20\n plp\n lda #1\n");
+    let message = error(" clc\n xce\n rep #$30\n plp\n lda #1\n");
+    assert!(message.contains("no `php`"), "{message}");
+}
+
+#[test]
+fn xce_makes_the_widths_unknown_until_rep_or_sep() {
+    assert!(error(" rts\nentry: .a8\n nop\n xce\n lda #1\n").contains("`xce`"));
+    // Going native keeps what is known: 8 bits if it was emulation, whatever it was if not.
+    bytes(" rts\nentry: .a8\n clc\n xce\n lda #1\n");
+    // From the start of the program (emulation mode), or with `sec`, both are 8 bits.
+    assert_eq!(bytes(" clc\n xce\n lda #1\n")[2..], [0xA9, 1]);
+    assert_eq!(bytes(" rep #$30\n sec\n xce\n lda #1\n")[4..], [0xA9, 1]);
+    assert_eq!(
+        bytes(" lda #1\n clc\n xce\n rep #$30\n lda #1\n")[6..],
+        [0xA9, 1, 0]
+    );
+    bytes(" clc\n xce\n.a8\n lda #1\n");
+}
+
+#[test]
+fn a_size_written_on_the_instruction_needs_no_width() {
+    bytes(" rts\nentry: lda.w #1\n");
+}
+
+#[test]
+fn a_loop_keeps_its_width() {
+    let out = bytes(" rep #$30\n ldx #3\nl: dex\n bne l\n lda #1\n");
+    assert_eq!(out[out.len() - 3..], [0xA9, 1, 0]);
+}
+
+#[test]
+fn plp_in_emulation_mode_keeps_the_registers_at_8_bits() {
+    // A program that never leaves emulation mode (the start of every program).
+    assert_eq!(bytes(" lda #1\n plp\n lda #2\n")[3..], [0xA9, 2]);
+    // Native mode: `plp` can set them to anything.
+    assert!(error(" clc\n xce\n rep #$30\n plp\n lda #1\n").contains("`plp`"));
+}
+
+#[test]
+fn an_equate_after_a_return_does_not_make_the_next_label_a_continuation() {
+    // `bar` is still entered from outside, so what it assumes must be said.
+    let message = error(" rts\nK = 1\nbar: lda #$12\n rts\n");
+    assert!(message.contains("not known"), "{message}");
+    assert_eq!(
+        bytes(" rts\nK = 1\nbar: .a8\n lda #$12\n rts\n"),
+        [0x60, 0xA9, 0x12, 0x60]
+    );
+}

@@ -72,6 +72,7 @@ fn lorom() -> Layout {
         areas,
         segments,
         placements,
+        ..Default::default()
     }
 }
 
@@ -81,6 +82,7 @@ fn area(name: &str, start: u32, size: u32, fill: bool) -> Area {
         start,
         size,
         fill,
+        define: false,
     }
 }
 

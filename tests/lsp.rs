@@ -495,8 +495,6 @@ fn references_and_rename_follow_scopes_and_macros() {
     assert!(hover("  lda 5\n", at(0, 7)).is_none());
 }
 
-// The server reads POSIX `file://` URIs only; Windows drive paths are not handled yet (plan.md).
-#[cfg(unix)]
 #[test]
 fn an_included_file_is_assembled_from_the_projects_entry() {
     let dir = std::env::temp_dir().join(format!("as65c816-lsp-project-{}", std::process::id()));
@@ -511,7 +509,12 @@ fn an_included_file_is_assembled_from_the_projects_entry() {
     // On its own, part.s uses a symbol it does not define; in its project it is fine.
     let part = "  lda base\n";
     std::fs::write(dir.join("inc/part.s"), part).unwrap();
-    let uri = |name: &str| format!("file://{}/{name}", dir.display());
+    let uri = |name: &str| {
+        as65c816::lsp::uri_of_path(&format!("{}/{name}", dir.display()))
+            .unwrap()
+            .as_str()
+            .to_string()
+    };
 
     let (server_side, client_side) = Connection::memory();
     let server = std::thread::spawn(move || as65c816::lsp::serve(&server_side));
@@ -557,4 +560,76 @@ fn an_included_file_is_assembled_from_the_projects_entry() {
     client.notify("exit", Value::Null);
     let _ = server.join();
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn hover_names_what_a_symbol_and_a_directive_are() {
+    use as65c816::lsp::hover;
+    use lsp_types::Position;
+    let at = |line, character| Position { line, character };
+    let shown = |h: Option<lsp_types::Hover>| match h.map(|h| h.contents) {
+        Some(lsp_types::HoverContents::Markup(m)) => m.value,
+        other => panic!("{other:?}"),
+    };
+    let text = ".enum Colour
+ Red
+ Green
+.endenum
+.struct Point
+ x .byte
+.endstruct
+limit = 3
+lab: nop
+ jmp Colour
+ jmp Point
+ jmp limit
+ jmp lab
+";
+    assert!(shown(hover(text, at(9, 7))).contains("enum `Colour`"));
+    assert!(shown(hover(text, at(10, 7))).contains("struct `Point`"));
+    assert!(shown(hover(text, at(11, 7))).contains("constant `limit`"));
+    assert!(shown(hover(text, at(12, 7))).contains("label `lab`"));
+    assert!(shown(hover(" .dl 1\n", at(0, 2))).contains("24-bit"));
+    assert!(shown(hover(" .long 1\n", at(0, 2))).contains("24-bit"));
+    assert!(shown(hover(" .faraddr 1\n", at(0, 2))).contains("24-bit"));
+    for word in [".export", ".import", ".global"] {
+        assert!(
+            shown(hover(&format!(" {word} x\n"), at(0, 2))).contains("one file is one program"),
+            "{word}"
+        );
+    }
+}
+
+#[test]
+fn a_local_label_belongs_to_the_global_label_before_it() {
+    use as65c816::lsp::references;
+    use lsp_types::Position;
+    let text = "one:\n@x: bra @x\ntwo = 1\n@x: bra @x\nthree:\n@x: bra @x\n";
+    let at = |line, character| Position { line, character };
+    let lines = |r: Vec<lsp_types::Range>| -> Vec<u32> { r.iter().map(|r| r.start.line).collect() };
+    // A constant is not a scope: both `@x` after `one:` and before `three:` are one's.
+    assert_eq!(lines(references(text, at(1, 10), true)), [1, 1, 3, 3]);
+    assert_eq!(lines(references(text, at(5, 10), true)), [5, 5]);
+}
+
+#[test]
+fn segments_without_a_layout_are_not_the_users_mistake() {
+    use std::collections::HashMap;
+    let docs = HashMap::from([(
+        "/x/a.s".to_string(),
+        ".segment \"CODE\"\n nop\n.segment \"DATA\"\n.db 1\n lda missing\n".to_string(),
+    )]);
+    let by_file = as65c816::lsp::diagnostics("/x/a.s", &docs);
+    let codes: Vec<_> = by_file["/x/a.s"]
+        .iter()
+        .map(|d| format!("{:?}", d.code))
+        .collect();
+    // The undefined symbol is reported; the missing layout (E0020, E0022) is not.
+    assert!(codes.iter().any(|c| c.contains("E0011")), "{codes:?}");
+    assert!(
+        !codes
+            .iter()
+            .any(|c| c.contains("E0020") || c.contains("E0022")),
+        "{codes:?}"
+    );
 }

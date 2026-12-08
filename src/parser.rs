@@ -129,8 +129,16 @@ const ASAR_DIRECTIVES: &[&str] = &[
 /// `asar` is the dialect of the asar assembler: a label needs its colon, so an instruction may
 /// start in column 0, and directives have no leading dot.
 pub fn parse_with(source: &str, asar: bool) -> Parse {
+    parse_arch(source, asar, false)
+}
+
+/// As `parse_with`; `raw` is set when the code is for a CPU other than the 65816 (see `arch`): an
+/// instruction's operand is then kept as the text of the line, for that CPU's own reading of it.
+/// (A `.arch` directive in the text changes this as it goes.)
+pub fn parse_arch(source: &str, asar: bool, raw: bool) -> Parse {
     let mut parser = Parser {
         asar,
+        raw,
         tokens: lex(source),
         pos: 0,
         offset: TextSize::new(0),
@@ -146,6 +154,8 @@ pub fn parse_with(source: &str, asar: bool) -> Parse {
 
 struct Parser<'a> {
     asar: bool,
+    /// Operands are the rest of the line (another CPU's syntax).
+    raw: bool,
     tokens: Vec<Token<'a>>,
     pos: usize,
     offset: TextSize,
@@ -298,8 +308,12 @@ impl<'a> Parser<'a> {
         } else if self.at(Ident) {
             match self.peek_second_non_ws() {
                 Some(Colon) => self.label(),
-                Some(Eq | ColonEq) if column_zero => self.assign(),
-                Some(DotIdent) if column_zero && self.second_is_assignment_word() => self.assign(),
+                Some(Eq | ColonEq) if column_zero || !self.asar => self.assign(),
+                Some(DotIdent)
+                    if (column_zero || !self.asar) && self.second_is_assignment_word() =>
+                {
+                    self.assign();
+                }
                 _ if column_zero && !self.asar => self.label(),
                 _ => {}
             }
@@ -391,7 +405,15 @@ impl<'a> Parser<'a> {
         }
         self.skip_ws();
         if !matches!(self.peek(), None | Some(Newline) | Some(Comment)) {
-            self.operand();
+            if self.raw {
+                self.start(OperandRaw);
+                while !matches!(self.peek(), None | Some(Newline | Comment)) {
+                    self.bump();
+                }
+                self.finish();
+            } else {
+                self.operand();
+            }
         }
         self.finish();
     }
@@ -411,7 +433,9 @@ impl<'a> Parser<'a> {
             ]
             .iter()
             .any(|n| self.tokens[self.pos].text.eq_ignore_ascii_case(n));
+        let is_arch = self.tokens[self.pos].text.eq_ignore_ascii_case(".arch");
         let is_linkage = is_raw
+            || is_arch
             || [
                 ".export",
                 ".exportzp",
@@ -426,9 +450,14 @@ impl<'a> Parser<'a> {
         self.skip_ws();
         if is_define || is_linkage {
             // `.define NAME replacement`: the replacement is text, not an expression. (And so is
-            // `.export name: far`, which means nothing here.)
+            // `.export name: far`, which means nothing here. `.arch name` is text too.)
+            let mut text = String::new();
             while !matches!(self.peek(), None | Some(Newline | Comment)) {
+                text.push_str(self.tokens[self.pos].text);
                 self.bump();
+            }
+            if is_arch && let Some(arch) = crate::arch::Arch::parse(text.trim()) {
+                self.raw = arch != crate::arch::Arch::W65816;
             }
             self.finish();
             return;
@@ -636,7 +665,7 @@ impl<'a> Parser<'a> {
                 }
                 self.finish();
             }
-            Some(Minus | Plus | Tilde | Lt | Gt | Caret) => {
+            Some(Minus | Plus | Tilde | Lt | Gt | Caret | Bang) => {
                 self.start_at(checkpoint, Unary);
                 self.bump();
                 self.expr_bp(PREFIX_BP);
@@ -720,7 +749,8 @@ impl<'a> Parser<'a> {
         }
         loop {
             self.skip_ws();
-            let Some((left_bp, right_bp)) = self.peek().and_then(binding_power) else {
+            let Some((left_bp, right_bp)) = self.peek().and_then(|k| binding_power(k, self.asar))
+            else {
                 break;
             };
             if left_bp < min_bp {
@@ -739,7 +769,20 @@ impl<'a> Parser<'a> {
 const PREFIX_BP: u8 = 22;
 
 /// Left and right binding power of a binary operator (all left-associative).
-fn binding_power(kind: SyntaxKind) -> Option<(u8, u8)> {
+fn binding_power(kind: SyntaxKind, asar: bool) -> Option<(u8, u8)> {
+    if !asar {
+        // ca65's levels: `+ - |` bind looser than `* / % & ^ << >>`, and comparisons looser still.
+        let level = match kind {
+            OrOr => 1,
+            AndAnd => 2,
+            Eq | EqEq | NotEq | Lt | Gt | LtEq | GtEq => 3,
+            Plus | Minus | Pipe => 4,
+            Star | Slash | Percent | Amp | Caret | Shl | Shr => 5,
+            StarStar => 6,
+            _ => return None,
+        };
+        return Some((level * 2, level * 2 + 1));
+    }
     let level = match kind {
         OrOr => 1,
         AndAnd => 2,

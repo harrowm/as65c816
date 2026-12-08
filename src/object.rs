@@ -26,6 +26,16 @@ pub enum Ex {
 }
 
 impl Ex {
+    /// Does this refer to the name?
+    pub fn mentions(&self, name: &str) -> bool {
+        match self {
+            Ex::Sym(n) => n == name,
+            Ex::Num(_) | Ex::Section(..) => false,
+            Ex::Unary(_, e) => e.mentions(name),
+            Ex::Binary(_, a, b) => a.mentions(name) || b.mentions(name),
+        }
+    }
+
     /// The value, given where each section of the object is and what each name means.
     pub fn eval(
         &self,

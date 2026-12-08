@@ -1014,8 +1014,70 @@ impl Lowerer<'_> {
                 }
                 return;
             }
-            "warnings" | "check" | "asar" | "warn" | "print" | "arch" | "includeonce"
-            | "pushtable" | "pulltable" | "cleartable" => {
+            "arch" => {
+                let name = rest.trim();
+                let Some(arch) = crate::arch::Arch::parse(name) else {
+                    self.error(
+                        "E0003",
+                        format!("`arch {name}`: the CPUs are 65816, spc700 and superfx"),
+                        Some(loc),
+                    );
+                    return;
+                };
+                // What came before is read as the old CPU's.
+                self.flush(ctx, current);
+                if !self.spc_blocks.is_empty() {
+                    self.error(
+                        "E0003",
+                        "`arch` cannot be changed inside an spcblock",
+                        Some(loc),
+                    );
+                    return;
+                }
+                self.asar_spc_leave_inline();
+                self.set_arch(arch);
+                if name.eq_ignore_ascii_case("spc700-inline") {
+                    self.spc_inline = Some(SpcInline {
+                        open: None,
+                        startpos: Expr::Num {
+                            value: 0,
+                            digits: None,
+                        },
+                        loc,
+                    });
+                }
+                if name.eq_ignore_ascii_case("spc700-raw") {
+                    // The deprecated form: code that goes into the file as it is.
+                    self.asar_statement(ctx, "norom", line, current, depth + 1);
+                }
+                return;
+            }
+            "org" | "freespace" | "freecode" | "freedata" | "namespace" | "pushns" | "pullns"
+            | "lorom" | "hirom" | "exlorom" | "exhirom" | "sa1rom" | "fullsa1rom" | "sfxrom"
+            | "norom"
+                if !self.spc_blocks.is_empty() =>
+            {
+                self.error(
+                    "E0003",
+                    format!("`{word}` cannot be used while an spcblock is open"),
+                    Some(loc),
+                );
+                return;
+            }
+            "spcblock" => {
+                self.flush(ctx, current);
+                return self.asar_spcblock(rest, loc);
+            }
+            "endspcblock" => {
+                self.flush(ctx, current);
+                return self.asar_endspcblock(rest, loc);
+            }
+            "org" | "startpos" | "skip" | "base" if self.spc_inline.is_some() => {
+                self.flush(ctx, current);
+                return self.asar_spc_inline_word(&word, rest, loc);
+            }
+            "warnings" | "check" | "asar" | "warn" | "print" | "includeonce" | "pushtable"
+            | "pulltable" | "cleartable" => {
                 if matches!(word.as_str(), "pushtable" | "pulltable" | "cleartable") {
                     self.flush(ctx, current); // what came before used the old table
                 }
@@ -1033,17 +1095,18 @@ impl Lowerer<'_> {
                     .split_whitespace()
                     .map(str::to_ascii_lowercase)
                     .collect();
-                if word == "warnings" && words.first().is_some_and(|w| w == "push") {
-                    self.warn_depth += 1;
-                } else if word == "warnings" && words.first().is_some_and(|w| w == "pull") {
-                    if self.warn_depth == 0 {
-                        self.error(
-                            "E0003",
-                            "`warnings pull` without a `warnings push`",
-                            Some(loc),
-                        );
-                    } else {
-                        self.warn_depth -= 1;
+                if word == "warnings" {
+                    self.asar_warnings(&words, ctx, current, loc);
+                } else if matches!(word.as_str(), "warn" | "print") {
+                    self.flush(ctx, current);
+                    if let Some(pieces) = self.message_pieces(rest, loc) {
+                        self.stmts.push(Stmt {
+                            loc,
+                            item: Item::Message {
+                                warn: word == "warn",
+                                pieces,
+                            },
+                        });
                     }
                 } else if word == "check" && words.first().is_some_and(|w| w == "bankcross") {
                     let check = match words.get(1).map(String::as_str) {
@@ -1440,5 +1503,292 @@ impl Lowerer<'_> {
         }
         flush(&mut word, &mut out);
         Some(out)
+    }
+}
+
+/// The SPC700 blocks of asar: `spcblock` writes a length and an address, then code that runs at
+/// that address; it is `base` to the assembler, with the length found from two labels.
+impl Lowerer<'_> {
+    fn spc_push(&mut self, loc: Loc, item: Item) {
+        self.stmts.push(Stmt { loc, item });
+    }
+
+    /// Open a block that runs at `dest`: its length (found at the end), its address, and the code.
+    /// The label that marks the end.
+    fn spc_open(&mut self, dest: Expr, loc: Loc) -> String {
+        self.spc_count += 1;
+        let start = format!("\u{4}spc{}s", self.spc_count);
+        let end = format!("\u{4}spc{}e", self.spc_count);
+        let length = Expr::Binary(
+            crate::expr::BinOp::Sub,
+            Box::new(Expr::Name(end.clone())),
+            Box::new(Expr::Name(start.clone())),
+        );
+        self.known.insert(start.clone());
+        self.known.insert(end.clone());
+        let word = |e| Item::Data {
+            width: 2,
+            items: vec![DataItem::Value(e)],
+        };
+        self.spc_push(loc, word(length));
+        self.spc_push(loc, word(dest.clone()));
+        self.spc_push(loc, Item::Base(dest));
+        self.spc_push(loc, Item::Label(start));
+        end
+    }
+
+    /// Close a block: its end is here.
+    fn spc_close(&mut self, end: String, loc: Loc) {
+        self.spc_push(loc, Item::Label(end));
+        self.spc_push(loc, Item::BaseOff);
+    }
+
+    /// `warnings push|pull|disable Wname|enable Wname`.
+    fn asar_warnings(&mut self, words: &[String], ctx: &mut Ctx, current: &str, loc: Loc) {
+        let name = |w: Option<&String>| {
+            let w = w.map(String::as_str).unwrap_or_default();
+            match w {
+                "w0100" => "wwarn_command".to_string(),
+                "w0101" => "wvalue_cut".to_string(),
+                "w0001" => "wwidth_mismatch".to_string(),
+                other => other.to_string(),
+            }
+        };
+        match words.first().map(String::as_str) {
+            Some("push") => self.warn_stack.push(self.warn_off.clone()),
+            Some("pull") => match self.warn_stack.pop() {
+                Some(off) => self.warn_off = off,
+                None => self.error(
+                    "E0003",
+                    "`warnings pull` without a `warnings push`",
+                    Some(loc),
+                ),
+            },
+            Some("disable") => {
+                let n = name(words.get(1));
+                if !self.warn_off.contains(&n) {
+                    self.warn_off.push(n);
+                }
+            }
+            Some("enable") => {
+                let n = name(words.get(1));
+                self.warn_off.retain(|w| *w != n);
+            }
+            _ => return,
+        }
+        self.flush(ctx, current);
+        self.stmts.push(Stmt {
+            loc,
+            item: Item::Warnings(self.warn_off.clone()),
+        });
+    }
+
+    /// The arguments of `print` or `warn`: strings, and numbers (`hex(x)`, `hex(x,4)`, `dec(x)`,
+    /// `bin(x)`, `double(x[,places])`, or an expression, which is written in decimal).
+    fn message_pieces(&mut self, rest: &str, loc: Loc) -> Option<Vec<MessagePiece>> {
+        let mut pieces = Vec::new();
+        for arg in Self::split_args(rest) {
+            if arg.is_empty() {
+                continue;
+            }
+            if let Some(text) = arg.strip_prefix('"').and_then(|a| a.strip_suffix('"')) {
+                pieces.push(MessagePiece::Text(text.replace("\\\"", "\"")));
+                continue;
+            }
+            let lower = arg.to_ascii_lowercase();
+            let call = ["hex", "dec", "bin", "double"].iter().find_map(|f| {
+                let inner = lower.strip_prefix(f)?.trim_start().strip_prefix('(')?;
+                let inner = inner.strip_suffix(')')?;
+                Some((
+                    *f,
+                    arg[arg.len() - inner.len() - 1..arg.len() - 1].to_string(),
+                ))
+            });
+            let (radix, inner) = match call {
+                Some(("hex", inner)) => (16, inner),
+                Some(("bin", inner)) => (2, inner),
+                Some(("double", inner)) => (0, inner),
+                Some((_, inner)) => (10, inner),
+                None => (10, arg.clone()),
+            };
+            let parts = Self::split_args(&inner);
+            let digits = match parts.get(1) {
+                Some(d) => d.trim().parse::<usize>().ok()?,
+                None if radix == 0 => 5, // `double`: five places unless told
+                None => 0,
+            };
+            if radix == 0
+                && let Ok(float) = parts.first()?.trim().parse::<f64>()
+            {
+                pieces.push(MessagePiece::Text(format!("{float:.digits$}")));
+                continue;
+            }
+            let expr = self.expr_text(parts.first()?, loc)?;
+            pieces.push(MessagePiece::Number(expr, radix, digits));
+        }
+        Some(pieces)
+    }
+
+    /// `spcblock address [nspc]`. (`spcblock address custom macro` is checked as asar checks it, and
+    /// refused as asar refuses it: asar itself has not built custom blocks yet.)
+    fn asar_spcblock(&mut self, rest: &str, loc: Loc) {
+        let words: Vec<&str> = rest.split_whitespace().collect();
+        let (address, kind, macro_name) = match words.as_slice() {
+            [address] => (*address, None, None),
+            [address, kind] => (*address, Some(*kind), None),
+            [address, kind, name] => (*address, Some(*kind), Some(*name)),
+            [] => {
+                self.error("E0003", "too few arguments to `spcblock`", Some(loc));
+                return;
+            }
+            _ => {
+                self.error("E0003", "too many arguments to `spcblock`", Some(loc));
+                return;
+            }
+        };
+        let custom = kind.is_some_and(|k| k.eq_ignore_ascii_case("custom"));
+        let problem = match (kind, macro_name) {
+            (Some(k), None) if k.eq_ignore_ascii_case("nspc") => None,
+            (Some(_), None) if custom => {
+                Some("a custom `spcblock` must name a macro: `spcblock address custom macro`")
+            }
+            (Some(_), None) => Some("unknown `spcblock` type (the types are `nspc` and `custom`)"),
+            (_, Some(_)) if !custom => {
+                Some("only the `custom` type of `spcblock` takes a fourth argument")
+            }
+            (_, Some(name)) => match self.asar_macros.get(&name.to_ascii_lowercase()) {
+                None => Some("the macro named for a custom `spcblock` does not exist"),
+                Some(m) if !m.variadic => Some(
+                    "a custom `spcblock` macro must be variadic (end its arguments with `...`)",
+                ),
+                Some(m) if m.params.len() != 3 => {
+                    Some("a custom `spcblock` macro must have three fixed arguments")
+                }
+                Some(_) => Some(
+                    "custom `spcblock` types are not supported (asar does not support them either)",
+                ),
+            },
+            (None, None) => None,
+        };
+        if let Some(problem) = problem {
+            self.error("E0003", problem, Some(loc));
+            return;
+        }
+        let Some(dest) = self.expr_text(address, loc) else {
+            return;
+        };
+        let end = self.spc_open(dest, loc);
+        // Labels in the block are in a namespace of their own (asar: `:SPCBLOCK:_` before the
+        // namespace there was): they do not clash with the program's, and the program does not see
+        // them. Names that are not found in it are looked for outside, as in any namespace.
+        let outer = (self.ns_list.clone(), self.ns_nested);
+        let inner = format!(":SPCBLOCK:_{}", self.asar_prefix());
+        self.ns_list = vec![inner.strip_suffix('_').unwrap_or(&inner).to_string()];
+        self.ns_nested = false;
+        self.spc_blocks.push((self.arch, end, loc, outer));
+        self.set_arch(Arch::Spc700);
+    }
+
+    /// `endspcblock [execute address]`
+    fn asar_endspcblock(&mut self, rest: &str, loc: Loc) {
+        let Some((back, end, _, outer)) = self.spc_blocks.pop() else {
+            self.error("E0003", "`endspcblock` without an `spcblock`", Some(loc));
+            return;
+        };
+        self.spc_close(end, loc);
+        let words: Vec<&str> = rest.split_whitespace().collect();
+        // The address to execute is read inside the block, where its labels are visible.
+        let execute = match words.as_slice() {
+            [] => Some(None),
+            ["execute", address] => self.expr_text(address, loc).map(Some),
+            _ => {
+                self.error(
+                    "E0003",
+                    "`endspcblock` is `endspcblock` or `endspcblock execute address`",
+                    Some(loc),
+                );
+                Some(None)
+            }
+        };
+        (self.ns_list, self.ns_nested) = outer;
+        self.set_arch(back);
+        if let Some(Some(address)) = execute {
+            // The end of the data: a zero length, then where to start.
+            let word = |e| Item::Data {
+                width: 2,
+                items: vec![DataItem::Value(e)],
+            };
+            let zero = Expr::Num {
+                value: 0,
+                digits: None,
+            };
+            self.spc_push(loc, word(zero));
+            self.spc_push(loc, word(address));
+        }
+    }
+
+    /// Inside `arch spc700-inline`: `org` starts a block, `startpos` is where the data ends up
+    /// starting.
+    fn asar_spc_inline_word(&mut self, word: &str, rest: &str, loc: Loc) {
+        match word {
+            "org" => {
+                let Some(dest) = self.expr_text(rest, loc) else {
+                    return;
+                };
+                if let Some(inline) = &mut self.spc_inline
+                    && let Some(end) = inline.open.take()
+                {
+                    self.spc_close(end, loc);
+                }
+                let end = self.spc_open(dest, loc);
+                if let Some(inline) = &mut self.spc_inline {
+                    inline.open = Some(end);
+                    inline.loc = loc;
+                }
+            }
+            "startpos" => {
+                if let Some(expr) = self.expr_text(rest, loc)
+                    && let Some(inline) = &mut self.spc_inline
+                {
+                    inline.startpos = expr;
+                }
+            }
+            _ => self.error(
+                "E0003",
+                format!("`{word}` cannot be used in `arch spc700-inline`"),
+                Some(loc),
+            ),
+        }
+    }
+
+    /// Leaving `arch spc700-inline`: the block ends, and a zero length and the start position
+    /// follow.
+    fn asar_spc_leave_inline(&mut self) {
+        let Some(inline) = self.spc_inline.take() else {
+            return;
+        };
+        let loc = inline.loc;
+        if let Some(end) = inline.open {
+            self.spc_close(end, loc);
+        }
+        let word = |e| Item::Data {
+            width: 2,
+            items: vec![DataItem::Value(e)],
+        };
+        let zero = Expr::Num {
+            value: 0,
+            digits: None,
+        };
+        self.spc_push(loc, word(zero));
+        self.spc_push(loc, word(inline.startpos));
+    }
+
+    /// At the end of the program: an inline block is finished, and an `spcblock` still open is a
+    /// mistake.
+    pub(super) fn asar_spc_finish(&mut self) {
+        self.asar_spc_leave_inline();
+        if let Some(&(_, _, loc, _)) = self.spc_blocks.last() {
+            self.error("E0003", "`spcblock` without an `endspcblock`", Some(loc));
+        }
     }
 }

@@ -200,11 +200,11 @@ fn defines_reach_the_source() {
 }
 
 #[test]
-fn warnings_do_not_fail_the_build() {
+fn a_width_that_differs_by_path_fails_the_build() {
     let dir = Scratch::new("warn");
-    let source = dir.file("w.s", " rep #$20\nl: nop\n sep #$20\n bra l\n");
-    let assert = as65c816().arg("build").arg(&source).assert().success();
-    assert!(stderr_of(&assert).contains("W0001"));
+    let source = dir.file("w.s", " rep #$20\nl: lda #1\n sep #$20\n bra l\n");
+    let assert = as65c816().arg("build").arg(&source).assert().failure();
+    assert!(stderr_of(&assert).contains("E0040"));
 }
 
 const GAME: &str = ".org $8000\nreset: sei\n clc\n xce\nloop: bra loop\n.org $FFFC\n.dw reset, 0\n";
@@ -968,4 +968,56 @@ fn link_and_build_report_unreadable_inputs_and_write_the_asar_rom() {
         .arg(dir.0.join("no/such/dir/a.s16"))
         .assert()
         .failure();
+}
+
+#[test]
+fn builds_for_another_cpu_by_flag_or_project_file() {
+    let dir = Scratch::new("arch");
+    let source = dir.file("snd.s", " mov a,#$12\n bne *\n");
+    as65c816()
+        .arg("build")
+        .arg(&source)
+        .args(["--arch", "spc700", "--no-project", "-o"])
+        .arg(dir.0.join("a.bin"))
+        .assert()
+        .success();
+    assert_eq!(
+        std::fs::read(dir.0.join("a.bin")).unwrap(),
+        [0xE8, 0x12, 0xD0, 0xFE]
+    );
+    // The same from a project file; the command line can still say otherwise.
+    dir.file("as65c816.toml", "arch = \"spc700\"\n");
+    as65c816()
+        .arg("build")
+        .arg(&source)
+        .arg("-o")
+        .arg(dir.0.join("b.bin"))
+        .assert()
+        .success();
+    assert_eq!(
+        std::fs::read(dir.0.join("b.bin")).unwrap(),
+        [0xE8, 0x12, 0xD0, 0xFE]
+    );
+    as65c816()
+        .arg("build")
+        .arg(&source)
+        .args(["--arch", "65816", "-o"])
+        .arg(dir.0.join("c.bin"))
+        .assert()
+        .failure();
+}
+
+#[test]
+fn a_load_file_that_cannot_be_made_is_an_error() {
+    let dir = Scratch::new("omf-fail");
+    let single = dir.file("one.s", ".segment CODE\nstart: jsr start\n");
+    let out = as65c816()
+        .arg("build")
+        .arg(&single)
+        .args(["--omf", "--omf-entry", "nosuchlabel"])
+        .assert()
+        .failure();
+    let stderr = String::from_utf8_lossy(&out.get_output().stderr).to_string();
+    assert!(stderr.contains("could not make a load file"), "{stderr}");
+    assert!(!dir.0.join("one.s16").exists());
 }

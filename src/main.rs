@@ -45,6 +45,24 @@ impl From<Cpu> for CpuLevel {
 }
 
 #[derive(Clone, Copy, ValueEnum)]
+enum ArchName {
+    #[value(name = "65816")]
+    W65816,
+    Spc700,
+    Superfx,
+}
+
+impl From<ArchName> for as65c816::arch::Arch {
+    fn from(arch: ArchName) -> Self {
+        match arch {
+            ArchName::W65816 => as65c816::arch::Arch::W65816,
+            ArchName::Spc700 => as65c816::arch::Arch::Spc700,
+            ArchName::Superfx => as65c816::arch::Arch::SuperFx,
+        }
+    }
+}
+
+#[derive(Clone, Copy, ValueEnum)]
 enum Format {
     /// The bytes from the lowest to the highest address.
     Bin,
@@ -125,6 +143,9 @@ struct DisasmArgs {
     /// Add `; address: bytes` comments.
     #[arg(long)]
     annotate: bool,
+    /// The CPU the bytes are for (default 65816).
+    #[arg(long, value_enum)]
+    arch: Option<ArchName>,
     /// Write the source here (default: standard output).
     #[arg(short, long)]
     output: Option<PathBuf>,
@@ -153,6 +174,10 @@ struct BuildArgs {
     /// Refuse instructions the CPU does not have (default: the project file's, else 65c816).
     #[arg(long, value_enum)]
     cpu: Option<Cpu>,
+    /// The CPU the code is for: 65816 (the default), spc700 (the SNES sound CPU) or superfx.
+    /// `.arch` in the source changes it as it goes.
+    #[arg(long, value_enum)]
+    arch: Option<ArchName>,
     /// Ignore any `as65c816.toml` project file.
     #[arg(long)]
     no_project: bool,
@@ -168,6 +193,10 @@ struct BuildArgs {
     /// Make a relocatable object file for `link`, instead of an image.
     #[arg(long, conflicts_with_all = ["config", "omf"])]
     object: bool,
+    /// With `--object`: a name that is used but never defined is an import, as with ca65's `-U`
+    /// (the linker may know it, like `__SEGMENT_LOAD__`).
+    #[arg(short = 'U', long)]
+    auto_import: bool,
     #[command(flatten)]
     out: OutputArgs,
     #[command(flatten)]
@@ -550,6 +579,9 @@ fn build(args: &BuildArgs) -> ExitCode {
     if let Some(cpu) = args.cpu {
         options.cpu = cpu.into();
     }
+    if let Some(arch) = args.arch {
+        options.arch = arch.into();
+    }
     for (name, value) in &args.define {
         // The command line wins over the project file.
         options.defines.retain(|(n, _)| n != name);
@@ -558,8 +590,10 @@ fn build(args: &BuildArgs) -> ExitCode {
     if args.ca65_sizing {
         options.width_hints = false;
         options.bank_relative_labels = true;
+        options.linear_widths = true;
     }
     options.asar = args.asar;
+    options.auto_import = args.auto_import;
     if args.object || args.omf.omf {
         // The layout is the linker's business (or the loader's).
         options.object = true;
@@ -679,6 +713,7 @@ fn disasm(args: &DisasmArgs) -> ExitCode {
         x8: !args.x16,
         track: !args.no_track,
         annotate: args.annotate,
+        arch: args.arch.map_or_else(Default::default, Into::into),
     };
     let text = disassemble_bytes(&data[skip..end], &options);
     match &args.output {

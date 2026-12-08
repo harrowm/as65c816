@@ -16,6 +16,7 @@
 //! Today also: [`encode`], the inverse of the instruction table in
 //! [`m65c816-isa`](https://crates.io/crates/m65c816-isa). See `plan.md` for what comes next.
 
+pub mod arch;
 pub mod asm;
 #[cfg(feature = "config")]
 pub mod config;
@@ -45,5 +46,6 @@ pub mod rom;
 pub mod snes;
 pub mod source;
 pub mod syntax;
+pub(crate) mod widths;
 
 pub use asm::{Assembly, Options, assemble};

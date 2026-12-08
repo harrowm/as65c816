@@ -1,0 +1,108 @@
+//! asar's warnings and messages: `warn`, `print`, `warnings push/pull/disable/enable`, and the
+//! warning for a value that does not fit in a field.
+
+use as65c816::diag::{Diagnostics, Severity};
+use as65c816::source::MemoryLoader;
+use as65c816::{Options, assemble};
+
+/// `(severity, message)` of everything reported, for asar's dialect.
+fn reports(source: &str) -> Vec<(Severity, String)> {
+    let mut loader = MemoryLoader::new();
+    loader.insert("t.asm", source.as_bytes());
+    let mut sink = Diagnostics::new();
+    let mut options = Options::default();
+    options.asar = true;
+    options.rom = Some(vec![0; 0x8000]);
+    let _ = assemble("t.asm", &loader, &mut sink, &options);
+    sink.iter()
+        .map(|d| (d.severity, d.message.clone()))
+        .collect()
+}
+
+fn messages(source: &str, severity: Severity) -> Vec<String> {
+    reports(&format!("lorom\norg $008000\n{source}\n"))
+        .into_iter()
+        .filter(|(s, _)| *s == severity)
+        .map(|(_, m)| m)
+        .collect()
+}
+
+#[test]
+fn warn_reports_its_text_as_a_warning() {
+    assert_eq!(messages("warn \"careful\"", Severity::Warning), ["careful"]);
+    assert!(messages("warn \"careful\"", Severity::Error).is_empty());
+}
+
+#[test]
+fn print_reports_a_note_with_numbers_in_the_radix_asked_for() {
+    let notes = messages(
+        "x = 255\nprint \"x is \", dec(x), \" or $\", hex(x), \" or \", hex(x, 4), \" or %\", bin(5), \" \", x+1",
+        Severity::Note,
+    );
+    assert_eq!(notes, ["x is 255 or $FF or 00FF or %101 256"]);
+}
+
+#[test]
+fn a_label_can_be_printed_once_it_is_known() {
+    let notes = messages("start: nop\nprint hex(start)", Severity::Note);
+    assert_eq!(notes, ["8000"]);
+    // A label defined later too.
+    let notes = messages("print hex(later)\n nop\nlater: nop", Severity::Note);
+    assert_eq!(notes, ["8001"]);
+}
+
+#[test]
+fn a_message_is_given_once_however_many_passes_it_took() {
+    let source = "print \"once\"\n lda later\nlater: nop";
+    assert_eq!(messages(source, Severity::Note), ["once"]);
+}
+
+#[test]
+fn warnings_can_be_turned_off_and_on_by_name() {
+    let off = "warnings disable Wwarn_command\nwarn \"quiet\"\nwarnings enable Wwarn_command\nwarn \"loud\"";
+    assert_eq!(messages(off, Severity::Warning), ["loud"]);
+    // `push` and `pull` bring back what was there.
+    let pushed = "warnings push\nwarnings disable Wwarn_command\nwarn \"quiet\"\nwarnings pull\nwarn \"loud\"";
+    assert_eq!(messages(pushed, Severity::Warning), ["loud"]);
+    // The code works as a name too.
+    assert!(messages("warnings disable W0100\nwarn \"quiet\"", Severity::Warning).is_empty());
+}
+
+#[test]
+fn a_value_that_does_not_fit_is_cut_with_a_warning() {
+    let source = "arch spc700\n mov a,#$123\n";
+    let warnings = messages(source, Severity::Warning);
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(
+        warnings[0].contains("$123") && warnings[0].contains("1 byte"),
+        "{warnings:?}"
+    );
+    assert!(messages(source, Severity::Error).is_empty());
+    // Not when it fits, and not when the warning is off.
+    assert!(messages("arch spc700\n mov a,#$FF\n mov a,#-1\n", Severity::Warning).is_empty());
+    assert!(
+        messages(
+            "arch spc700\nwarnings disable Wvalue_cut\n mov a,#$123\n",
+            Severity::Warning
+        )
+        .is_empty()
+    );
+}
+
+#[test]
+fn print_can_show_a_decimal_fraction() {
+    let notes = messages(
+        "print double(1.5), \" \", double(10.340173, 2), \" \", double(3, 1)",
+        Severity::Note,
+    );
+    assert_eq!(notes, ["1.50000 10.34 3.0"]);
+}
+
+#[test]
+fn a_number_that_cannot_be_worked_out_is_shown_as_a_question_mark() {
+    // Not an error: the message is information, and a function this assembler lacks must not stop
+    // a program that asar would assemble.
+    let source = "print \"v=\", nosuchfunction(1)";
+    assert_eq!(messages(source, Severity::Note), ["v=?"]);
+    assert!(messages(source, Severity::Error).is_empty());
+}

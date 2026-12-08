@@ -13,6 +13,10 @@
 //! area = "ROM"
 //! start = 0xFFC0   # optional: a fixed address
 //! align = 0x100    # optional: round the address up to a multiple of this
+//! run = "RAM"      # optional: stored here, but its labels are addresses in this area
+//! bss = true       # optional: uninitialised data, addresses but no bytes in the image
+//! define = true    # optional: the linker defines __CODE_LOAD__, __CODE_RUN__, __CODE_SIZE__
+//! # (an area with `define = true` gets __NAME_START__ and __NAME_SIZE__)
 //! ```
 
 use serde::Deserialize;
@@ -36,6 +40,9 @@ struct AreaEntry {
     size: u32,
     #[serde(default)]
     fill: bool,
+    /// Define `__NAME_START__` and `__NAME_SIZE__` for the linker.
+    #[serde(default)]
+    define: bool,
 }
 
 #[derive(Deserialize)]
@@ -47,6 +54,14 @@ struct SegmentEntry {
     start: Option<u32>,
     /// Round the address up to a multiple of this.
     align: Option<u32>,
+    /// The area the segment runs in, if not the one it is stored in.
+    run: Option<String>,
+    /// Define `__NAME_LOAD__`, `__NAME_RUN__` and `__NAME_SIZE__` for the linker.
+    #[serde(default)]
+    define: bool,
+    /// Uninitialised data (ld65's `type = bss`): it has addresses, but its bytes are not in the image.
+    #[serde(default)]
+    bss: bool,
 }
 
 /// Parse a layout. The error is a message that says what is wrong and where.
@@ -87,6 +102,7 @@ fn build(file: File) -> Result<Layout, String> {
             start: a.start,
             size: a.size,
             fill: a.fill,
+            define: a.define,
         });
     }
     for s in file.segment {
@@ -98,6 +114,15 @@ fn build(file: File) -> Result<Layout, String> {
                     align: s.align,
                 },
             );
+        }
+        if let Some(run) = s.run {
+            layout.runs.insert(s.name.clone(), run);
+        }
+        if s.define {
+            layout.defines.insert(s.name.clone());
+        }
+        if s.bss {
+            layout.uninitialised.insert(s.name.clone());
         }
         layout.segments.push((s.name, s.area));
     }
@@ -122,7 +147,8 @@ mod tests {
                 name: "ROM".into(),
                 start: 0x8000,
                 size: 0x8000,
-                fill: false
+                fill: false,
+                define: false
             }
         );
         assert_eq!(
@@ -152,6 +178,30 @@ mod tests {
     }
 
     #[test]
+    fn a_segment_with_only_a_start_or_only_an_align_has_a_rule() {
+        let layout = parse_layout(
+            "[[area]]\nname='ROM'\nstart=0x8000\nsize=0x8000\n\
+             [[segment]]\nname='S'\narea='ROM'\nstart=0x8010\n\
+             [[segment]]\nname='A'\narea='ROM'\nalign=0x100\n",
+        )
+        .unwrap();
+        assert_eq!(
+            layout.placements["S"],
+            Placement {
+                start: Some(0x8010),
+                align: None
+            }
+        );
+        assert_eq!(
+            layout.placements["A"],
+            Placement {
+                start: None,
+                align: Some(0x100)
+            }
+        );
+    }
+
+    #[test]
     fn mistakes_are_explained() {
         let err = |text: &str| parse_layout(text).unwrap_err();
         assert!(err("[[area]]\nname='A'\nstart=0\n").contains("size"));
@@ -170,5 +220,28 @@ mod tests {
         assert!(parse_layout("[[area]]\nname='A'\nstart=0xFF0000\nsize=0x10000\n").is_ok());
         let e = parse_layout("[[area]]\nname='A'\nstart=0xFF0000\nsize=0x10001\n").unwrap_err();
         assert!(e.contains("24-bit"), "{e}");
+    }
+
+    #[test]
+    fn bss_segments_are_marked() {
+        let layout = parse_layout(
+            "[[area]]\nname='A'\nstart=0\nsize=0x100\n\
+             [[segment]]\nname='DATA'\narea='A'\n[[segment]]\nname='BSS'\narea='A'\nbss=true\n",
+        )
+        .unwrap();
+        assert!(layout.uninitialised.contains("BSS") && !layout.uninitialised.contains("DATA"));
+    }
+
+    #[test]
+    fn run_and_define() {
+        let layout = parse_layout(
+            "[[area]]\nname='ROM'\nstart=0x8000\nsize=0x100\ndefine=true\n\
+             [[area]]\nname='RAM'\nstart=0x200\nsize=0x100\n\
+             [[segment]]\nname='D'\narea='ROM'\nrun='RAM'\ndefine=true\n",
+        )
+        .unwrap();
+        assert!(layout.areas[0].define && !layout.areas[1].define);
+        assert_eq!(layout.runs["D"], "RAM");
+        assert!(layout.defines.contains("D"));
     }
 }

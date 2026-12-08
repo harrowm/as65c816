@@ -14,6 +14,7 @@ use m65c816_isa::names;
 use m65c816_isa::opcodes::{Mode, opcode_for};
 use rowan::NodeOrToken;
 
+use crate::arch::Arch;
 use crate::parser::parse;
 use crate::syntax::{SyntaxKind, SyntaxNode, SyntaxToken};
 
@@ -26,14 +27,18 @@ pub fn format_source(text: &str) -> String {
     let root = parsed.syntax();
     let mut out = String::new();
     let mut blank_run = 0;
+    let mut arch = Arch::W65816;
     for line in root.children() {
+        if let Some(found) = arch_directive(&line) {
+            arch = found;
+        }
         let had_error = line
             .descendants()
             .any(|n| n.kind() == SyntaxKind::ErrorNode);
         let formatted = if had_error {
             raw_line(&line)
         } else {
-            format_line(&line)
+            format_line(&line, arch)
         };
         if formatted.is_empty() {
             blank_run += 1;
@@ -53,6 +58,19 @@ pub fn format_source(text: &str) -> String {
     } else {
         format!("{trimmed}\n")
     }
+}
+
+/// The CPU a `.arch name` line selects.
+fn arch_directive(line: &SyntaxNode) -> Option<Arch> {
+    let directive = line
+        .children()
+        .find(|n| n.kind() == SyntaxKind::Directive)?;
+    let text = directive.text().to_string();
+    let rest = text
+        .trim()
+        .strip_prefix(".arch")
+        .or_else(|| text.trim().strip_prefix(".ARCH"))?;
+    Arch::parse(rest.trim())
 }
 
 fn raw_line(line: &SyntaxNode) -> String {
@@ -115,7 +133,7 @@ fn join(
     out
 }
 
-fn format_line(line: &SyntaxNode) -> String {
+fn format_line(line: &SyntaxNode, arch: Arch) -> String {
     use SyntaxKind::*;
     let mut label = String::new();
     let mut body = String::new();
@@ -129,7 +147,7 @@ fn format_line(line: &SyntaxNode) -> String {
                     assign = true;
                     body = format_assign(&node);
                 }
-                Instruction => body = format_instruction(&node),
+                Instruction => body = format_instruction(&node, arch),
                 Directive => body = format_directive(&node),
                 _ => {}
             },
@@ -209,8 +227,92 @@ fn mnemonic_case(text: &str) -> String {
     }
 }
 
-fn format_instruction(node: &SyntaxNode) -> String {
+/// An instruction of the SPC700 or the Super FX: the mnemonic in lower case, the operands
+/// separated by a bare comma, registers in lower case. (Symbols keep their case.)
+fn format_other(node: &SyntaxNode, arch: Arch) -> Option<String> {
     use SyntaxKind::*;
+    let mut tokens = leaves(node);
+    let name = tokens.find(|t| t.kind() == Ident)?;
+    let mut head = if arch.has_mnemonic(name.text()) {
+        name.text().to_ascii_lowercase()
+    } else {
+        name.text().to_string()
+    };
+    let mut raw = String::new();
+    for token in tokens {
+        if raw.is_empty() && token.kind() == DotIdent {
+            head.push_str(&token.text().to_ascii_lowercase());
+        } else {
+            raw.push_str(token.text());
+        }
+    }
+    let operands: Vec<String> = split_top_level(raw.trim())
+        .into_iter()
+        .map(|piece| {
+            let piece = piece.trim();
+            let tight: String = piece.chars().filter(|c| !c.is_whitespace()).collect();
+            if arch.is_register_text(&tight) {
+                tight.to_ascii_lowercase()
+            } else {
+                lower_index(piece)
+            }
+        })
+        .collect();
+    let operand = operands.join(",");
+    Some(if operand.is_empty() {
+        head
+    } else {
+        format!("{head} {operand}")
+    })
+}
+
+/// Split at the commas that are not inside parentheses.
+fn split_top_level(text: &str) -> Vec<&str> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+    let mut parts = Vec::new();
+    let (mut depth, mut start) = (0i32, 0);
+    for (i, c) in text.char_indices() {
+        match c {
+            '(' | '[' => depth += 1,
+            ')' | ']' => depth -= 1,
+            ',' if depth == 0 => {
+                parts.push(&text[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(&text[start..]);
+    parts
+}
+
+/// `+X` and `+Y` at the end of an SPC700 operand (or before the `)`) are index registers.
+fn lower_index(piece: &str) -> String {
+    let bytes = piece.as_bytes();
+    let mut out = piece.to_string();
+    for (i, &b) in bytes.iter().enumerate() {
+        let at_end = i + 1 == bytes.len() || bytes[i + 1] == b')';
+        let after_plus = bytes[..i]
+            .iter()
+            .rev()
+            .find(|c| **c != b' ' && **c != b'\t')
+            == Some(&b'+');
+        if after_plus && at_end && matches!(b, b'X' | b'Y') {
+            out.replace_range(i..=i, &(b as char).to_ascii_lowercase().to_string());
+        }
+    }
+    out
+}
+
+fn format_instruction(node: &SyntaxNode, arch: Arch) -> String {
+    use SyntaxKind::*;
+    if arch != Arch::W65816
+        && let Some(text) = format_other(node, arch)
+    {
+        return text;
+    }
     let mut tokens = leaves(node).peekable();
     let Some(name) = tokens.find(|t| t.kind() == Ident) else {
         return raw_line(node);
@@ -255,6 +357,15 @@ fn format_directive(node: &SyntaxNode) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_a_lone_a_is_the_accumulator() {
+        assert_eq!(fmt(" ASL A\n"), "    asl a\n");
+        assert_eq!(fmt(" asl   A  \n"), "    asl a\n");
+        assert_eq!(fmt(" lda A+1\n"), "    lda A+1\n");
+        assert_eq!(fmt(" lda #A\n"), "    lda #A\n");
+        assert_eq!(fmt(" lda A,X\n"), "    lda A,x\n");
+    }
+
     use super::*;
 
     fn fmt(text: &str) -> String {
@@ -406,5 +517,32 @@ mod tests {
         assert_eq!(fmt(" lda #label+1\n"), "    lda #label+1\n");
         assert_eq!(fmt(" lda #label + 1\n"), "    lda #label + 1\n");
         assert_eq!(fmt(" lda <$1234\n"), "    lda <$1234\n");
+    }
+
+    #[test]
+    fn spc700_and_super_fx_lines() {
+        assert_eq!(
+            fmt(".arch spc700\n MOV  A , ($12 + X)\n  Mov a,#$12\n SET1 $12.3\n  mov  x  ,  sp\n"),
+            "    .arch spc700\n    mov a,($12 + x)\n    mov a,#$12\n    set1 $12.3\n    mov x,sp\n"
+        );
+        // A symbol keeps its case; only registers change.
+        assert_eq!(
+            fmt(".arch spc700\n MOV Table+X , A\n MOV A , (X+)\n call Func\n"),
+            "    .arch spc700\n    mov Table+x,a\n    mov a,(x+)\n    call Func\n"
+        );
+        assert_eq!(
+            fmt(".arch superfx\n ADD  R1\n IBT R2 , #$12\n MOVE R3 , ( R4 )\n"),
+            "    .arch superfx\n    add r1\n    ibt r2,#$12\n    move r3,(r4)\n"
+        );
+        // A macro called in that CPU's code keeps its name.
+        assert_eq!(
+            fmt(".arch spc700\n DoThing A\n"),
+            "    .arch spc700\n    DoThing a\n"
+        );
+        // And back to the 65816.
+        assert_eq!(
+            fmt(".arch spc700\n NOP\n.arch 65816\n LDA $10,X\n"),
+            "    .arch spc700\n    nop\n    .arch 65816\n    lda $10,x\n"
+        );
     }
 }

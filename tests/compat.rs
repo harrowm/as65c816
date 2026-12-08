@@ -77,9 +77,9 @@ fn define_makes_a_word_mean_equals() {
         bytes(".define equ =\nfive equ 5\nsix  equ five+1\n .db five, six"),
         [5, 6]
     );
-    // Only that form is supported, and it says so.
-    assert_eq!(codes(".define two 2\n"), ["E0003"]);
     assert_eq!(codes(".define\n"), ["E0003"]);
+    // A `.define` of tokens is a name for them.
+    assert_eq!(bytes(".define two 2\n .db two+1"), [3]);
 }
 
 #[test]
@@ -167,9 +167,14 @@ over:
 fn a_macro_takes_as_many_arguments_as_it_declares() {
     let source = ".macro three a, b, c\n .db a, b, c\n.endmacro\n three 1, 2, 3\n";
     assert_eq!(bytes(source), [1, 2, 3]);
+    // More is an error; fewer leaves the last ones blank, as in ca65.
+    assert_eq!(
+        codes(".macro three a, b, c\n.endmacro\n three 1, 2, 3, 4\n"),
+        ["E0003"]
+    );
     assert_eq!(
         codes(".macro three a, b, c\n.endmacro\n three 1, 2\n"),
-        ["E0003"]
+        <[&str; 0]>::default()
     );
     // But a real instruction does not take three operands.
     assert_eq!(codes(" mvn 1, 2, 3\n"), ["E0003"]);
@@ -267,9 +272,11 @@ fn binary_operators_group_to_the_left() {
 fn only_a_name_in_the_first_column_is_assigned() {
     // `x = 5` at the start of the line defines x; indented, `x` would be an instruction.
     assert_eq!(bytes("x = 5\n .db x"), [5]);
-    assert!(!codes(" x = 5\n").is_empty());
-    assert!(!codes(" x := 5\n").is_empty());
-    assert!(!codes(" x .set 5\n").is_empty());
+    // (ca65 reads it indented too, as macro bodies are written; asar does not.)
+    assert!(codes(" x = 5\n").is_empty());
+    assert!(codes(" x := 5\n").is_empty());
+    // (`.set` is plain enough to read anywhere, as macro bodies are written.)
+    assert!(codes(" x .set 5\n").is_empty());
 }
 
 fn with(source: &str, configure: impl FnOnce(&mut Options)) -> (Vec<u8>, Vec<&'static str>) {

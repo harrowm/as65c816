@@ -4,7 +4,7 @@
 //! segments go in which area, in order. A segment's base is the area's start plus the sizes of the
 //! segments before it in that area. The assembler settles the sizes and the bases together.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::output::Image;
 
@@ -15,6 +15,8 @@ pub struct Area {
     pub size: u32,
     /// Pad the area out to its full size in a ROM image (ld65's `fill = yes`).
     pub fill: bool,
+    /// Define `__NAME_START__` and `__NAME_SIZE__` for the linker's symbols (ld65's `define`).
+    pub define: bool,
 }
 
 /// Where a segment sits within its area, beyond "after the one before".
@@ -33,6 +35,14 @@ pub struct Layout {
     pub segments: Vec<(String, String)>,
     /// Extra placement rules, by segment name.
     pub placements: HashMap<String, Placement>,
+    /// Segments that are stored in their area but run in another (ld65's `load` and `run`): by
+    /// segment name, the area it runs in. Its labels are addresses there.
+    pub runs: HashMap<String, String>,
+    /// Segments that get `__NAME_LOAD__`, `__NAME_RUN__` and `__NAME_SIZE__` symbols.
+    pub defines: HashSet<String>,
+    /// Segments that take room in their area but are not written to the image (ld65's `type = bss`):
+    /// the program finds whatever was in memory there.
+    pub uninitialised: HashSet<String>,
 }
 
 impl Layout {
@@ -52,12 +62,21 @@ impl Layout {
 
     /// The base address of every segment, given the size of each so far.
     pub(crate) fn bases(&self, sizes: &HashMap<String, i64>) -> HashMap<String, i64> {
+        self.placed(sizes).0
+    }
+
+    /// Where each segment is stored, and where it runs (the same, unless it has a `run` area).
+    pub(crate) fn placed(
+        &self,
+        sizes: &HashMap<String, i64>,
+    ) -> (HashMap<String, i64>, HashMap<String, i64>) {
         let mut next: HashMap<&str, i64> = self
             .areas
             .iter()
             .map(|a| (a.name.as_str(), i64::from(a.start)))
             .collect();
         let mut bases = HashMap::new();
+        let mut run_bases = HashMap::new();
         for (segment, area) in &self.segments {
             let Some(cursor) = next.get(area.as_str()).copied() else {
                 continue; // a segment in an area that does not exist: `check` reports it
@@ -71,8 +90,17 @@ impl Layout {
             };
             bases.insert(segment.clone(), at);
             next.insert(area.as_str(), at + size);
+            if let Some(run) = self.runs.get(segment)
+                && let Some(cursor) = next.get(run.as_str()).copied()
+            {
+                run_bases.insert(segment.clone(), cursor);
+                next.insert(run.as_str(), cursor + size);
+            }
         }
-        bases
+        for (segment, at) in &bases {
+            run_bases.entry(segment.clone()).or_insert(*at);
+        }
+        (bases, run_bases)
     }
 
     /// A ROM image the way ld65 writes one: the areas marked `fill`, one after another, each its
@@ -173,12 +201,14 @@ mod tests {
                     start: 0x8000,
                     size: 0x100,
                     fill: false,
+                    ..Default::default()
                 },
                 Area {
                     name: "RAM".into(),
                     start: 0x0200,
                     size: 0x10,
                     fill: false,
+                    ..Default::default()
                 },
             ],
             segments: vec![
@@ -186,7 +216,7 @@ mod tests {
                 ("DATA".into(), "ROM".into()),
                 ("BSS".into(), "RAM".into()),
             ],
-            placements: HashMap::new(),
+            ..Default::default()
         }
     }
 
@@ -300,5 +330,108 @@ mod tests {
         assert!(p[0].contains("not defined") && p[1].contains("placed twice"));
         // A segment in an undefined area has no base.
         assert!(!bad.bases(&HashMap::new()).contains_key("X"));
+    }
+
+    fn one_area(placements: &[(&str, Placement)], segments: &[&str]) -> Layout {
+        Layout {
+            areas: vec![Area {
+                name: "A".into(),
+                start: 0x8000,
+                size: 0x1000,
+                fill: false,
+                define: false,
+            }],
+            segments: segments.iter().map(|s| ((*s).into(), "A".into())).collect(),
+            placements: placements
+                .iter()
+                .map(|(name, p)| ((*name).into(), *p))
+                .collect(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn an_empty_segment_takes_no_room_unless_it_has_a_rule() {
+        let align = Placement {
+            align: Some(0x100),
+            ..Default::default()
+        };
+        let layout = one_area(&[("B", align), ("D", align)], &["A", "B", "C", "D"]);
+        let bases = layout.bases(&sizes(&[("A", 3), ("C", 0), ("D", 4)]));
+        assert_eq!(bases["A"], 0x8000);
+        // B is empty but has an alignment rule, so it is moved up to the next multiple.
+        assert_eq!(bases["B"], 0x8100);
+        // C is empty and has no rule: it stays where the cursor is, after B (which took no room).
+        assert_eq!(bases["C"], 0x8100);
+        // D has a size and a rule.
+        assert_eq!(bases["D"], 0x8100);
+        // Without the empty segment's rule, a sized segment is still placed by its own.
+        let plain = one_area(&[("B", align)], &["A", "B"]);
+        assert_eq!(plain.bases(&sizes(&[("A", 3), ("B", 1)]))["B"], 0x8100);
+        assert_eq!(plain.bases(&sizes(&[("A", 3)]))["B"], 0x8100);
+        let none = one_area(&[], &["A", "B"]);
+        assert_eq!(none.bases(&sizes(&[("A", 3), ("B", 0)]))["B"], 0x8003);
+        assert_eq!(none.bases(&sizes(&[("A", 3), ("B", 2)]))["B"], 0x8003);
+    }
+
+    #[test]
+    fn a_fixed_start_must_be_a_multiple_of_its_alignment() {
+        let rule = |start, align| Placement {
+            start: Some(start),
+            align: Some(align),
+        };
+        let none = HashMap::new();
+        // A multiple: no problem, however large the start is compared with the alignment.
+        assert!(
+            one_area(&[("B", rule(0x8000, 0x100))], &["B"])
+                .check(&none)
+                .is_empty()
+        );
+        assert!(
+            one_area(&[("B", rule(0x8100, 0x100))], &["B"])
+                .check(&none)
+                .is_empty()
+        );
+        // Not a multiple.
+        let problems = one_area(&[("B", rule(0x8010, 0x100))], &["B"]).check(&none);
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].contains("not a multiple"));
+        // An alignment of 1 is every address.
+        assert!(
+            one_area(&[("B", rule(0x8001, 1))], &["B"])
+                .check(&none)
+                .is_empty()
+        );
+        // A rule for a segment that is not placed is not checked.
+        assert!(
+            one_area(&[("Z", rule(0x8010, 0x100))], &["B"])
+                .check(&none)
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn flatten_copies_only_what_overlaps_the_area() {
+        let mut image = Image::new();
+        image.place(0x7FFE, &[1, 2, 3, 4]).unwrap();
+        image.place(0x80FE, &[5, 6, 7]).unwrap();
+        let layout = Layout {
+            areas: vec![Area {
+                name: "A".into(),
+                start: 0x8000,
+                size: 0x100,
+                fill: true,
+                define: false,
+            }],
+            ..Default::default()
+        };
+        let out = layout.flatten(&image, 0xEE).unwrap();
+        assert_eq!(out.len(), 0x100);
+        assert_eq!(out[..3], [3, 4, 0xEE]);
+        assert_eq!(out[0xFD..], [0xEE, 5, 6]);
+        // A segment that ends exactly where the area starts contributes nothing.
+        let mut touching = Image::new();
+        touching.place(0x7FFC, &[9, 9, 9, 9]).unwrap();
+        assert_eq!(layout.flatten(&touching, 0).unwrap(), vec![0; 0x100]);
     }
 }

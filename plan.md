@@ -230,7 +230,7 @@ dependency except `m65c816-isa`.
 
 ## 11. Non-goals for v1
 
-Other CPUs, a built-in emulator/debugger (we *use* `m65c816`), C-like high-level constructs.
+Other CPUs beyond the SPC700 and Super FX (added after v1), a built-in emulator/debugger (we *use* `m65c816`), C-like high-level constructs.
 
 ## 12. Milestones
 
@@ -242,7 +242,7 @@ Other CPUs, a built-in emulator/debugger (we *use* `m65c816`), C-like high-level
    Dormann/gilyon binary-identical corpus tests; mutation testing green (deliberately left to the end).
 3. **M2 (done, same caveat on mutation testing):** conditionals (`.if/.elseif/.else/.endif/.ifdef/.ifndef`),
    macros (`.macro/.endm`, instruction or `.name` call form), `.rept`, `@local` labels, `.struct` /
-   `.enum` (`Name::member`), `-D` defines, includes, M/X width mismatch warning W0001, rustc-style
+   `.enum` (`Name::member`), `-D` defines, includes, M/X width analysis (E0040), rustc-style
    snippet diagnostics (`--error-format human|short`). Known limits: M/X tracking is straight-line
    (the lint only compares a branch with the label's widths when both are known); `.if`/`.rept`/struct
    values must be known while reading (no labels); macro-call args in the instruction form are split at
@@ -561,9 +561,225 @@ and the 64 KB limit per segment (OMF allows more with no bank limit).
 
 ## To do (parked)
 
-- **asar: SPC700 and Super FX.** `--asar` does not read `arch spc700`, `arch superfx`, `spcblock`,
-  or SPC700 inline code. Eight tests in asar's own suite need them (`arch-spc700`, `arch-superfx`,
-  `spcblock`, `spc-inline`, `spcsynonyms`, `db-spc`, `archswitch`, `opcodesize`); they are left out
-  on purpose for now. SPC700 (the SNES audio CPU) is the more useful of the two.
-- **Windows: the language server reads POSIX `file://` URIs only** (`path_of_uri`); `tests/lsp.rs`
-  `an_included_file_is_assembled_from_the_projects_entry` is skipped there until drive paths are handled.
+- Nothing from the earlier list is open. Smaller things noticed along the way: asar's `table` files;
+  `print pc` and `print freespaceuse`; `.warn`/`.print` in the native dialect (accepted and ignored);
+  the mutation survivors listed in the CI run for the first sweep of `src/` (see the workflow summary).
+
+## Other CPUs: SPC700 and Super FX (done; the design as built)
+
+`--asar` does not read `arch spc700`, `arch superfx`, `spcblock` or SPC700 inline code. Eight tests in
+asar's own suite need them (`arch-spc700`, `arch-superfx`, `spcblock`, `spc-inline`, `spcsynonyms`,
+`db-spc`, `archswitch`, `opcodesize`).
+
+### What the survey found
+
+Neither CPU is a 6502 relative, so the 65816 tables cannot be reused. SPC700 has about 256 opcodes with
+its own modes (`dp+X`, `[dp+X]`, `[dp]+Y`, `dp.bit`, `mem.bit,C`, `YA`, `(X)+`, `!abs`) and some
+three-byte forms with a branch offset last (`bbs dp.bit,rel`). Super FX has about 100 instructions on 16
+registers, with prefix bytes (`alt1`/`alt2`/`alt3`, `to`/`from`/`with`) in front of the opcode.
+
+The 65816 is wired in at four places; the rest is already CPU-neutral.
+
+| Where | What is 65816-specific | Size |
+|---|---|---|
+| `m65c816-isa` crate | `Mnemonic`, `Mode`, `CpuLevel`, the opcode table | used in `asm.rs` (87 places), `snes.rs` (24), `lower.rs` (22), `disasm.rs` (18), `encode.rs` (15) |
+| `parser.rs` `operand()` | the operand grammar: `#`, `( )`, `[ ]`, `,x ,y ,s`, block move | about 120 lines, five `Operand*` node kinds |
+| `lower.rs` `instruction()` / `operand()` | `Item::Instr(Instr { Mnemonic, Mode, .. })`, asar pseudo-ops, `brk` signature byte | about 200 lines |
+| `asm.rs` `select()` / `branch()` / width state | choosing dp, abs or long from the value, `.a8`/`.i16` tracking, branch range | about 400 lines (1404-1800) |
+
+Shared as they are: lexer, expressions, the rowan tree, macros, `.if`, `.include`, labels and scopes,
+sections, the layout fixed point, relocations (a 1-byte relative branch is the same `Branch` kind for all
+three CPUs), the object format, the linker, ROM mappers, free space, listings and the asar driver. The
+disassembler, formatter and language server stay 65816-only and pass other-CPU lines through.
+
+### Design: arch modules that produce encoding candidates, not a trait over the whole pipeline
+
+A `Cpu` trait with the 65816 behind it would make that path generic for one real user, and it has many
+special cases (width tracking, `mvn`, asar pseudo-ops) that do not generalise. Instead:
+
+1. **`Arch` enum** (`W65816`, `Spc700`, `SuperFx`) in the lowerer, set by a new `Item::Arch`. Sources:
+   asar `arch spc700|superfx|65816`, a native `.arch` directive, and `--arch` on the CLI and project file.
+   The default stays the 65816, so existing code is unchanged.
+2. **Raw operand node.** When the arch is not the 65816 the parser takes the operand as one `OperandRaw`
+   node (the tokens to the end of the line). The 65816 grammar is untouched.
+3. **`src/arch/{mod,spc700,superfx}.rs`.** Each exposes `encode(mnemonic, operand_text)` returning
+   candidates: the opcode bytes plus fields `Field { expr, width: 1|2, kind: Value | Rel8 | DpBit }`.
+   Operand sub-expressions go through the existing expression parser. Tables are `const` data (about 256
+   and 100 rows) with one small shared pattern matcher, so a new mnemonic is a table row.
+4. **One new item in `asm.rs`: `Item::Fields { candidates }`.** It evaluates the fields, picks the
+   smallest candidate that fits (dp before abs, with the same per-instruction floor the 65816 path uses
+   so layout converges), emits the bytes, and records relocations through the existing path. About 100
+   lines, and the only change to `asm.rs`.
+5. **asar driver** (`src/lower/asar.rs`): `arch`, `spcblock`/`endspcblock` (a block with its length and
+   address in front and its own `base`), and `spc700-inline`, which switches arch for a region of a 65816
+   file. These are text rewrites, the way `autoclean` is done.
+
+### Steps (each ends with the suite and CI green)
+
+1. **Seam.** `Arch`, `Item::Arch`, `OperandRaw`, `Item::Fields`, with a one-instruction test arch. 65816
+   output must stay byte-identical; the existing suite is the check.
+2. **SPC700.** Tables, pattern matcher, relative branches, `dp.bit`, `.b/.w` suffixes (`opcodesize`),
+   `spcsynonyms`; then `spcblock` and inline.
+3. **Super FX.** Tables, prefix handling, `lms`/`sms` scaled offsets, `ibt`/`iwt`.
+4. **asar `arch` switching** across macros and `incsrc` (`archswitch`); un-skip the eight tests.
+
+### Open questions
+
+- Whether a prefix byte is its own line in listings or part of its instruction's line.
+- Tables as `const` arrays first; generate them from a data file only if they prove error-prone.
+- Estimate: 1,200 to 1,800 lines with tests, of which the seam is about 250. The risk is in step 1: if
+  `lower.rs` and `asm.rs` assume `Item::Instr` more than this survey shows, that step grows. Steps 2 to 4
+  are table work.
+
+### Decisions made while building (for review)
+
+Made without asking, while the work was unattended. Each is easy to change.
+
+1. **Seam, not a trait.** As designed above. `Item::Fields` is the only new item in `asm.rs`;
+   `src/arch.rs` holds `Arch`, `Template`/`Field` and the shared pattern matcher; each CPU is a
+   module. Phase 1 went straight to the full SPC700 table rather than a toy CPU, so the seam is
+   tested by something real.
+2. **Raw operands.** In non-65816 mode the parser keeps the operand as an `OperandRaw` node (the
+   rest of the line). The parser follows a `.arch` directive itself, because a native file is parsed
+   whole before it is lowered; the lowerer also tells the parse cache (`raw`) so that macro bodies
+   and asar's chunks are read as the CPU in force when they run. The cache keeps separate maps.
+3. **Operand syntax is asar's** (`mov a,($12)+y`, `(x+)` for `(X)+`, `set1 $12.3`, `bbs $12.3,label`,
+   `or1 c,!$12.3`), and `(x)+` is an error that says to write `(x+)`. Native files use the same
+   syntax; there is no second one.
+4. **Short or long.** In native mode the value decides (known and 0..255 is a direct page address; a
+   value not known yet is taken as short and grows if it must, the same floor mechanism the 65816
+   uses). In asar mode asar's rule: a number written with up to two digits is short, anything with a
+   name in it is long. `.b` / `.w` force either. In an object, an imported or section-relative
+   address is as wide as it was declared.
+5. **Out-of-range bytes.** A byte operand that does not fit is an error in native mode; asar only
+   warns and keeps the low byte, so asar mode does the same (and says nothing, since warnings are
+   not reported for it yet). A bit instruction's address must fit 13 bits (error in both).
+6. **Relative branches.** Native: the target minus the end of the instruction, -128..127, else
+   E0015. asar: a branch operand written as a number of up to two digits is the displacement itself
+   (asar's rule for these, but not for `bbs`/`bbc`, which always compute it). In an object, a branch
+   to another section or an import is left to the linker as a `Branch` relocation.
+7. **`tcall n` and bit numbers must be written out** (a number, not a name), because the number
+   chooses the opcode and is read before expressions are evaluated.
+8. **`arch spc700-raw`** (deprecated in asar) means `arch spc700` plus `norom`.
+9. **Found on the way: `adc.b #1` / `adc.w #1`** in asar mode fix the width of an immediate
+   (8 or 16 bits), which the 65816 path ignored. `opcodesize.asm` found it, and passes now.
+10. **`spcblock` is `base` plus two labels.** `spcblock addr` writes a length word, the address word,
+    and then the code runs at that address (`base addr`); the length is `end - start` of two labels
+    made for the block (named with a `\u{4}` prefix so they cannot clash). `endspcblock execute
+    label` adds a zero word and the label. The CPU that was in force comes back afterwards. Not
+    done: `spcblock ... custom macro`, the namespace asar gives the labels inside a block (here they
+    are ordinary labels), and the deprecated `startpos` after `spcblock`.
+11. **`arch spc700-inline`** (deprecated) is the same machinery: `org` closes the open block and
+    opens the next, `startpos` sets the word written when the mode is left (or the file ends).
+    `skip` and `base` are errors, as in asar.
+12. **Initial CPU.** `Options::arch`, `--arch 65816|spc700|superfx`, and `arch = "spc700"` in the
+    project file all set the CPU a program starts as; `.arch` changes it as the file goes. (A file
+    that is only SPC700 code needs no `.arch` line.)
+13. **Super FX.** Written as asar has it, including two things that look odd and were copied so
+    the bytes match: `moveb (rA),rB` is `from rA` then `stb (rB)` (the register in the parentheses is
+    the one that is `from`), and the `0` cases (`moveb (r0),rB`, `movew (r0),rB`) leave out the
+    prefix. One thing was *not* copied: asar writes `move r1,($10)` as `3D A1 10` (the address, not
+    half of it) but `lms r1,($10)` as `3D A1 08` (half). The GSU's `lms` takes half the address, so
+    `move` here gives `3D A1 08` as well. That is a difference from asar on `move rN,(addr)` and
+    `move (addr),rN` with an even address under $200 (asar's tests only use $00).
+    `ibt r1,#n` takes -128..255 in native mode and cuts the value in asar mode.
+14. **New field kinds** (`SignedByte`, `HalfAddress`) carry the Super FX's two value-dependent forms;
+    candidate selection (`field_fits` in `asm.rs`) treats a value not known yet as fitting, so it
+    grows in a later round, as the 65816's operand sizes do.
+15. **asar mode cuts values silently** for fields of these CPUs (asar warns; warnings from the asar
+    dialect are not reported yet). Native mode reports them as errors.
+
+### Tooling for the other CPUs (done)
+
+16. **Disassembler** (`disasm --arch spc700|superfx`, `DisasmOptions::arch`). The SPC700 decode table
+    is built from the encoder's own tables (`ROWS`, `ALU`, `IMPLIED`), so the two cannot drift
+    apart; the bit instructions, `tcall` and the branches that hold a bit number are decoded by
+    hand. The long form of an instruction that also has a short one is written with `.w`
+    (`mov.w a,$0012`), because the native assembler would pick the short form for a small value.
+    The Super FX has no state but the `ALT` prefix, which is joined to the opcode after it
+    (`3D 51` is `adc r1`); `to`, `with` and `from` stay separate lines (`move r1,r2` comes back as
+    `with r2` / `to r1`, which assembles to the same bytes). An opcode that is not an instruction
+    comes out as `.db`. The output starts with `.arch name` so that it assembles as it is, and
+    `tests/arch_disasm.rs` checks that every opcode (with several operand pairs, and after each
+    `ALT` prefix) assembles back to the bytes it came from.
+17. **Formatter** follows `.arch` as the parser does. For these CPUs the mnemonic is lower-cased if
+    it is one of that CPU's (a macro keeps its case), registers are lower-cased (`a`, `ya`, `sp`,
+    `(x+)`, `r12`, `(r3)`, and `+x`/`+y` as an index), operands are separated by a bare comma, and
+    symbols keep their case.
+18. **Language server:** completion offers the instructions of the CPU in force at the end of the
+    file, and hover shows the forms of an instruction of the CPU in force at the cursor (the last
+    `.arch name` or `arch name` line before it). Diagnostics already came from the assembler.
+
+### asar warnings and messages (done)
+
+19. **`warn` and `print`** are shown (they were accepted and ignored). `warn "text"` is a warning
+    (`W0100`) and `print` is a note (`N0100`), both given once, on the last pass, with the line of the
+    directive. Arguments are strings, and numbers as `dec(x)`, `hex(x)`, `hex(x,4)` (minimum digits),
+    `bin(x)`, or a bare expression (decimal). Not done: asar's other print functions (`double`,
+    `round`, `sqrt` for printing), and `\` escapes other than `\"`.
+20. **A value that does not fit** in a field of an SPC700 or Super FX instruction, in asar's dialect, is
+    now a warning (`W0101`, name `Wvalue_cut`) saying which bytes are used, where decision 15 cut it
+    silently. Native mode is unchanged (an error). Data directives (`db $123`) are still an error in
+    both dialects.
+21. **`warnings push|pull|disable|enable`** work by name: `Wwarn_command` is `warn`, `Wvalue_cut` is
+    ours (asar has no name for this one because it handles these CPUs differently), and the codes
+    (`W0100`, `W0101`) are accepted too. Other names are accepted and have no effect. `warnings pull`
+    without a `push` is an error, as before.
+
+### `spcblock ... custom` (done: as far as asar goes)
+
+22. **asar does not implement `custom` spcblocks itself.** Its source validates the arguments (a macro
+    that exists, is variadic, and has three fixed arguments) and then raises "Custom spcblock types are
+    not yet supported. One day." So there is nothing to copy beyond the checks: `spcblock addr
+    custom macro` gives the same sequence of errors (missing macro name, unknown type, fourth
+    argument on a non-custom block, macro missing, not variadic, not three arguments) and then
+    refuses it the same way. `spcblock addr nspc` is accepted (it is the default). If asar ever builds
+    custom blocks, the place for it is `asar_spcblock` in `src/lower/asar.rs`.
+
+### The namespace inside an `spcblock` (done)
+
+23. **Labels in an `spcblock` are in a namespace of their own**, as asar puts them (`:SPCBLOCK:_`
+    before whatever namespace was in force). The effects, which match asar's: a name defined in the block
+    does not clash with the same name outside; the program cannot see the block's labels (so the block
+    cannot be jumped into from 65816 code by name); a name the block does not define is looked for outside,
+    as in any namespace; `endspcblock execute label` reads its label inside the block; and two blocks
+    share the one namespace, so the same label in both is a redefinition. `org`, `freespace`/`freecode`/
+    `freedata`, `namespace`, `pushns`/`pullns` and the memory-map words are errors inside a block, as in
+    asar. The old namespace comes back at `endspcblock`.
+24. **`print` shows `?`** for a number it cannot work out here (a function this assembler lacks) rather than
+    giving an error: the message is information, and a program asar assembles must not stop because
+    of it. `double(x[,places])` is supported (five places by default); `pc` and `freespaceuse` are not.
+
+### Windows paths in the language server (done, to be confirmed on Windows CI)
+
+25. **`path_of_uri` and `uri_of_path` understand Windows.** `file:///c%3A/dir/a.s` (the form editors send:
+    drive letter in lower case, colon encoded) is the path `C:/dir/a.s`, `file://server/share/a.s` is
+    `//server/share/a.s`, and the reverse turns `C:\dir\a.s` or `C:/dir/a.s` into `file:///C:/dir/a.s`.
+    Paths keep forward slashes (Windows takes them, and the assembler's own paths use them). The code
+    is the same on every system and unit-tested everywhere (`windows_paths_and_uris`); the project-file
+    test `an_included_file_is_assembled_from_the_projects_entry` now runs on Windows too, building its
+    URIs with `uri_of_path`. I could not run Windows here: if that test fails on the Windows CI job, the
+    place to look is how `FsLoader` joins an included path onto a drive path.
+
+## Mutation testing: first partial sweep (Dec 2026)
+
+The first 20-shard run was cancelled about a third of the way through (556 missed, 1,362 caught,
+21 timeouts, 95 unviable; it covered `asm.rs`, `lower.rs`, `freespace.rs`, `expr.rs` and the start of
+the others, and ran on a commit before `tests/asar_sizing.rs`). Decisions:
+
+26. **No more mutation runs, local or remote, until the known misses are fixed** (the user's rule).
+    Tests were written from reading the code, checked with plain `cargo test`, and a few arms were
+    deleted by hand to see that a test fails; nothing was run in bulk.
+27. **`freespace.rs`**: a seeded sweep over every memory map, pinned to one hash (a characterisation
+    test: the port follows libsmw's arithmetic, so any change of an operator changes some answer),
+    plus a boundary test for RATS tags. The sweep keeps the last 8 bytes of every 64 KiB window free,
+    because an aligned search that finds them in use starts at the same place for ever (as libsmw
+    appears to; not checked against asar).
+28. **Equivalent mutants** are excluded by name, not line, in `.cargo/mutants.toml`, each with its
+    reason: uniqueness counters, arms that return what the catch-all returns, linkage words that
+    mean the same as `.global`, ROM-map words with no ROM to see them, and free-space planning with
+    no events.
+29. `promote` (asm.rs) lost its `JSR` arm: `sized` always filtered `JSL` out again, so the arm was
+    dead code.
+30. Windows: file names in the language server are kept with `/` (`Overlay::load`), so an included
+    file found by a joined path matches the open document that is keyed by its URI path.

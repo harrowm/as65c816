@@ -12,13 +12,14 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use m65c816_isa::level::CpuLevel;
 use m65c816_isa::opcodes::{Mnemonic, Mode, opcode_for};
 
+use crate::arch::{Arch, FieldKind};
 use crate::diag::{Diagnostic, DiagnosticSink, Diagnostics, Severity};
 use crate::encode::encode;
 use crate::expr::{BinOp, Env, EvalError, Expr};
 use crate::layout::Layout;
 use crate::lower::{
-    DataItem, Index, IndirectKind, Instr, Item, LinkKind, Loc, Operand, ParseCache, SourceFile,
-    Stmt, WidthChange, lower,
+    Candidate, DataItem, Index, IndirectKind, Instr, Item, LinkKind, Loc, MessagePiece, Operand,
+    ParseCache, SourceFile, Stmt, lower,
 };
 use crate::object::{AddrSize, Ex, Export, Import, Object, Reloc, RelocKind, Section};
 use crate::opcodes_ext::Force;
@@ -51,8 +52,11 @@ struct Config {
     cpu: CpuLevel,
     width_hints: bool,
     bank_relative: bool,
+    linear_widths: bool,
     object: bool,
     asar: bool,
+    /// Segments whose bytes stay out of the image (see `Layout::uninitialised`).
+    uninitialised: std::rc::Rc<HashSet<String>>,
 }
 
 /// What to assemble for.
@@ -76,12 +80,21 @@ pub struct Options {
     /// 16-bit even if the label is above $FFFF, instead of becoming `jsl` and a long address.
     /// `f:label`, `lda.l`, `jsl` and `jml` still take all 24 bits. Default off.
     pub bank_relative_labels: bool,
+    /// Follow `rep`, `sep` and `.a8`... in the order they are written, as ca65's smart mode does,
+    /// instead of working out the widths on every path into every label (and refusing where they
+    /// cannot be known). Default off: the paths are checked.
+    pub linear_widths: bool,
     /// Make a relocatable object ([`Assembly::object`]) instead of an image: each segment is a
     /// section from address 0, and anything that depends on an address not yet known is left for
     /// the linker. Cannot be combined with a layout. Default off.
     pub object: bool,
+    /// With `object`: a name that is used but never defined is an import, as with ca65's `-U`
+    /// (the linker may know it, as it does `__SEGMENT_LOAD__`). Default off.
+    pub auto_import: bool,
     /// Read asar's dialect (see `parser::parse_with`). Default off.
     pub asar: bool,
+    /// The CPU the code is for until a `.arch` (or asar's `arch`) says otherwise. Default 65816.
+    pub arch: Arch,
     /// asar's dialect patches a ROM: this is the file as it was, for `read1()` and the like.
     pub rom: Option<Vec<u8>>,
 }
@@ -95,8 +108,11 @@ impl Default for Options {
             layout: None,
             width_hints: true,
             bank_relative_labels: false,
+            linear_widths: false,
             object: false,
+            auto_import: false,
             asar: false,
+            arch: Arch::default(),
             rom: None,
         }
     }
@@ -152,8 +168,10 @@ pub fn assemble(
 ) -> Assembly {
     let mut probes: HashMap<usize, i64> = HashMap::new();
     let mut cache = ParseCache::new(options.asar);
+    cache.arch = options.arch;
     cache.rom = options.rom.as_deref().map(Into::into);
     cache.text_defines = options.text_defines.clone();
+    cache.auto_import = options.auto_import && options.object;
     for round in 0..MAX_ROUNDS {
         let mut diagnostics = Diagnostics::new();
         let (mut result, found) = assemble_once(
@@ -220,10 +238,18 @@ fn assemble_once(
         cpu: options.cpu,
         width_hints: options.width_hints,
         bank_relative: options.bank_relative_labels,
+        linear_widths: options.linear_widths,
         object: options.object,
         asar: options.asar,
         rom: options.rom.as_deref().map(Into::into),
         free: FreeState::default(),
+        uninitialised: std::rc::Rc::new(
+            options
+                .layout
+                .as_ref()
+                .map(|l| l.uninitialised.clone())
+                .unwrap_or_default(),
+        ),
     };
     let mut config = config;
     let stmts = lowered.stmts;
@@ -337,22 +363,16 @@ struct Pass<'a> {
     diags: Vec<Diagnostic>,
     image: Image,
     pc: i64,
-    m8: bool,
-    x8: bool,
-    /// Is `m8`/`x8` still known? It is not, once code is reached by a label that follows an
-    /// unconditional jump, until a REP/SEP or width directive says again.
-    m_known: bool,
-    x_known: bool,
-    /// After an unconditional jump or return, until the next label.
-    unreachable: bool,
-    /// The widths known where each label was defined.
-    label_widths: HashMap<String, (Option<bool>, Option<bool>)>,
+    /// The widths of M and X at each statement, from `widths::analyse`.
+    widths: Vec<(bool, bool)>,
     labels: BTreeSet<String>,
     listing: Vec<ListEntry>,
     /// Segment bases for this pass, from the sizes found by the last one.
     bases: HashMap<String, i64>,
     /// Was a memory layout given? Without one, segments place themselves.
     has_layout: bool,
+    /// Segments whose bytes are not written to the image.
+    uninitialised: std::rc::Rc<HashSet<String>>,
     /// Bytes used so far in each segment.
     sizes: HashMap<String, i64>,
     segment: Option<String>,
@@ -363,7 +383,6 @@ struct Pass<'a> {
     /// The address at each `Item::Probe`.
     probes: HashMap<usize, i64>,
     /// Branches and jumps to a label, with the widths known where they were made.
-    transfers: Vec<Transfer>,
     /// Making an object: the sections (in order of first use), the one in use, and what is known
     /// about names before the code is laid out.
     object: bool,
@@ -386,6 +405,8 @@ struct Pass<'a> {
     /// mirrors), the dp base, the bank assumed for code (-1: the one it is in), and whether the
     /// free space block being filled is for code.
     opt_dp: u8,
+    /// Warnings switched off (`warnings disable`), by lower-case name.
+    warn_off: Vec<String>,
     opt_addr: u8,
     dp_base: i64,
     opt_bank: i64,
@@ -417,13 +438,6 @@ struct Pass<'a> {
     object_out: Option<Object>,
     /// Where each relocation came from: (section, index in it, statement).
     reloc_sites: Vec<(usize, usize, Loc)>,
-}
-
-struct Transfer {
-    target: String,
-    mnemonic: Mnemonic,
-    widths: (Option<bool>, Option<bool>),
-    loc: Loc,
 }
 
 /// Why an instruction could not be selected.
@@ -464,13 +478,10 @@ const LONG: &ModeList = &[
 ];
 const LONG_Y: &ModeList = &[(Mode::DirectIndirectLongY, 1)];
 
-/// `JMP` and `JSR` have long forms under other names.
+/// `JMP` has a long form under another name. (`JSR` has `JSL`, but is never turned into it: the
+/// routine ends in `RTS`, which would pop two bytes where `JSL` pushed three.)
 fn promote(mnemonic: Mnemonic) -> Option<Mnemonic> {
-    match mnemonic {
-        Mnemonic::JMP => Some(Mnemonic::JML),
-        Mnemonic::JSR => Some(Mnemonic::JSL),
-        _ => None,
-    }
+    (mnemonic == Mnemonic::JMP).then_some(Mnemonic::JML)
 }
 
 fn has(mnemonic: Mnemonic, mode: Mode) -> bool {
@@ -490,10 +501,12 @@ impl<'a> Pass<'a> {
             cpu,
             width_hints,
             bank_relative,
+            linear_widths,
             object,
             asar,
             rom,
             free,
+            uninitialised,
         } = config;
         let mut pass = Pass {
             cpu,
@@ -502,6 +515,7 @@ impl<'a> Pass<'a> {
             relocatable: HashSet::new(),
             last,
             has_layout: bases.is_some(),
+            uninitialised,
             symbols: symbols_in.clone(),
             defined: HashSet::new(),
             floors,
@@ -509,12 +523,7 @@ impl<'a> Pass<'a> {
             diags: Vec::new(),
             image: Image::new(),
             pc: if asar { 0x8000 } else { 0 },
-            m8: true,
-            x8: true,
-            m_known: true,
-            x_known: true,
-            unreachable: false,
-            label_widths: HashMap::new(),
+            widths: Vec::new(),
             labels: BTreeSet::new(),
             listing: Vec::new(),
             bases: bases.unwrap_or_default(),
@@ -523,7 +532,6 @@ impl<'a> Pass<'a> {
             absolute_pcs: HashMap::new(),
             absolute: None,
             probes: HashMap::new(),
-            transfers: Vec::new(),
             object,
             asar,
             shift: 0,
@@ -534,6 +542,7 @@ impl<'a> Pass<'a> {
             base_stack: Vec::new(),
             bank_check: Some(false),
             opt_dp: 0,
+            warn_off: Vec::new(),
             opt_addr: 0,
             dp_base: 0,
             opt_bank: -1,
@@ -562,6 +571,16 @@ impl<'a> Pass<'a> {
             object_out: None,
             reloc_sites: Vec::new(),
         };
+        pass.widths = vec![(true, true); stmts.len()];
+        if !asar {
+            let found = crate::widths::analyse(stmts, symbols_in, !linear_widths, cpu);
+            pass.widths = found.before;
+            if last {
+                for (i, message) in found.errors {
+                    pass.error("E0040", message, stmts[i].loc);
+                }
+            }
+        }
         if object {
             pass.prescan(stmts);
         }
@@ -571,11 +590,8 @@ impl<'a> Pass<'a> {
         pass.end_block();
         pass.leave_segment();
         pass.leave_absolute();
-        if last {
-            pass.check_widths();
-            if object {
-                pass.finish_object();
-            }
+        if last && object {
+            pass.finish_object();
         }
         pass
     }
@@ -826,39 +842,14 @@ impl<'a> Pass<'a> {
         self.segment = Some(name.to_string());
     }
 
-    fn widths(&self) -> (Option<bool>, Option<bool>) {
-        (
-            self.m_known.then_some(self.m8),
-            self.x_known.then_some(self.x8),
-        )
+    /// Whether the warning called `name` (lower case, as `warnings disable` names it) is on.
+    fn warns(&self, name: &str) -> bool {
+        !self.warn_off.iter().any(|w| w == name)
     }
 
-    /// Warn where a branch or jump arrives at a label with a different M or X width than it
-    /// left with. (Only where both are known: this follows straight-line code.)
-    fn check_widths(&mut self) {
-        let transfers = std::mem::take(&mut self.transfers);
-        for t in transfers {
-            let Some(&label) = self.label_widths.get(&t.target) else {
-                continue;
-            };
-            for (flag, here, there) in [("M", t.widths.0, label.0), ("X", t.widths.1, label.1)] {
-                if let (Some(here), Some(there)) = (here, there)
-                    && here != there
-                {
-                    let bits = |b: bool| if b { "8" } else { "16" };
-                    self.diags.push(
-                            Diagnostic::warning(
-                                "W0001",
-                                format!(
-                                    "`{}` to `{}` with {flag} at {} bits, but the label was reached with {flag} at {} bits",
-                                    t.mnemonic, t.target, bits(here), bits(there)
-                                ),
-                            )
-                            .with_span(t.loc.span()),
-                        );
-                }
-            }
-        }
+    fn warning(&mut self, code: &'static str, message: impl Into<String>, loc: Loc) {
+        self.diags
+            .push(Diagnostic::warning(code, message).with_span(loc.span()));
     }
 
     fn error(&mut self, code: &'static str, message: impl Into<String>, loc: Loc) {
@@ -981,7 +972,12 @@ impl<'a> Pass<'a> {
             {
                 advance += 0x8000;
             }
-        } else if self.last {
+        } else if self.last
+            && !self
+                .segment
+                .as_ref()
+                .is_some_and(|name| self.uninitialised.contains(name))
+        {
             // An address past u32 cannot be placed: `place` refuses it as out of range.
             let address = u32::try_from(self.pc - self.shift).unwrap_or(u32::MAX);
             if let Err(e) = self.image.place(address, bytes) {
@@ -1022,15 +1018,6 @@ impl<'a> Pass<'a> {
                         bytes: Vec::new(),
                     });
                 }
-                let mut widths = self.widths();
-                if self.unreachable {
-                    // Whatever got here set its own widths: ours are stale.
-                    self.unreachable = false;
-                    self.m_known = false;
-                    self.x_known = false;
-                    widths = (None, None);
-                }
-                self.label_widths.insert(name.clone(), widths);
             }
             Item::Assign(name, expr) => {
                 if let Some((value, _)) = self.eval(expr, loc) {
@@ -1175,7 +1162,40 @@ impl<'a> Pass<'a> {
                     }
                 }
             }
-            Item::Assert(cond, message) => {
+            Item::Warnings(off) => self.warn_off.clone_from(off),
+            Item::Message { warn, pieces } => {
+                if self.last && (!warn || self.warns("wwarn_command")) {
+                    let mut text = String::new();
+                    for piece in pieces {
+                        match piece {
+                            MessagePiece::Text(t) => text.push_str(t),
+                            MessagePiece::Number(expr, radix, digits) => {
+                                // A number that cannot be worked out here (a function this
+                                // assembler does not have) is shown as `?`, not an error.
+                                let Some((value, _)) = self.peek(expr) else {
+                                    text.push('?');
+                                    continue;
+                                };
+                                text.push_str(&match radix {
+                                    16 => format!("{value:0>digits$X}"),
+                                    2 => format!("{value:0>digits$b}"),
+                                    0 => format!("{:.digits$}", value as f64),
+                                    _ => format!("{value:0>digits$}"),
+                                });
+                            }
+                        }
+                    }
+                    let diagnostic = if *warn {
+                        Diagnostic::warning("W0100", text)
+                    } else {
+                        Diagnostic::new(Severity::Note, "N0100", text)
+                    };
+                    self.diags.push(diagnostic.with_span(loc.span()));
+                }
+            }
+            // (In an object, what depends on an address the linker decides cannot be checked here.)
+            Item::Assert(cond, _, _) if self.object && self.mentions_address(cond) => {}
+            Item::Assert(cond, message, warning) => {
                 if let Some((value, unresolved)) = self.eval(cond, loc)
                     && !unresolved
                     && value == 0
@@ -1185,7 +1205,11 @@ impl<'a> Pass<'a> {
                     } else {
                         message
                     };
-                    self.error("E0030", message.to_string(), loc);
+                    if *warning {
+                        self.warning("W0030", message.to_string(), loc);
+                    } else {
+                        self.error("E0030", message.to_string(), loc);
+                    }
                 }
             }
             Item::Org(expr) => {
@@ -1204,26 +1228,210 @@ impl<'a> Pass<'a> {
                     }
                 }
             }
-            Item::Width(change) => {
-                // A directive states what the code after it assumes, even after a `rts`.
-                self.unreachable = false;
-                match change {
-                    WidthChange::A8 | WidthChange::A16 => {
-                        self.m8 = *change == WidthChange::A8;
-                        self.m_known = true;
-                    }
-                    WidthChange::I8 | WidthChange::I16 => {
-                        self.x8 = *change == WidthChange::I8;
-                        self.x_known = true;
-                    }
+            Item::Skip(count) => {
+                if self.object {
+                    self.error("E0003", "`skip` needs a ROM to leave alone, not an object", loc);
+                } else if let Some((count, unresolved)) = self.eval(count, loc)
+                    && !unresolved
+                {
+                    self.pc += count;
                 }
             }
+            // `.a8`, `.i16`...: the width analysis (`widths.rs`) reads them.
+            Item::Width(_) => {}
             Item::Bytes(bytes) => self.emit(bytes, loc),
             Item::Data { width, items } => self.data(*width, items, loc),
             Item::Space { count, fill } => self.space(count, fill.as_ref(), loc),
             Item::Align { boundary, fill } => self.align(boundary, fill.as_ref(), loc),
             Item::Instr(instr) => self.instruction(index, instr, loc),
+            Item::Fields(candidates) => self.fields(index, candidates, loc),
         }
+    }
+
+    /// An expression's value without reporting anything: for choosing between encodings, before
+    /// the one chosen is evaluated (and any mistake in it reported) for real.
+    fn peek(&self, expr: &Expr) -> Option<(i64, bool)> {
+        let funcs = |name: &str, args: &[i64]| self.rom_function(name, args);
+        let env = Env {
+            symbols: &self.symbols,
+            pc: self.pc,
+            lenient: !self.last,
+            funcs: Some(&funcs),
+        };
+        let mut unresolved = false;
+        expr.eval(&env, &mut unresolved)
+            .ok()
+            .map(|value| (value, unresolved))
+    }
+
+    /// Is this operand a short one (a byte)? asar goes by how it is written: a number of up to
+    /// two digits, anything with a name in it being a long one. Otherwise the value decides, and a
+    /// value not known yet is taken to be short (it will grow if it must).
+    fn is_short(&self, expr: &Expr) -> bool {
+        // In an object an address is as wide as it was declared (`.importzp` is a byte).
+        if let Some(class) = self.hints(expr).fixed_class {
+            return class == 0;
+        }
+        let Some((value, unresolved)) = self.peek(expr) else {
+            return true;
+        };
+        if self.asar {
+            return !expr.any_name(&|_| true)
+                && (0..=0xFF).contains(&value)
+                && expr.literal_digits().is_none_or(|d| d <= 2);
+        }
+        unresolved || (0..=0xFF).contains(&value)
+    }
+
+    /// Does this field's value fit the form it belongs to? (One that is not known yet is taken to
+    /// fit: it will be known in a later round, and the choice is made again.)
+    fn field_fits(&self, field: &crate::lower::CandidateField) -> bool {
+        match field.kind {
+            FieldKind::Value if field.width == 1 => self.is_short(&field.expr),
+            FieldKind::SignedByte => self.peek(&field.expr).is_none_or(|(value, unresolved)| {
+                unresolved || (value & 0xFFFF) < 0x80 || (value & 0xFFFF) >= 0xFF80
+            }),
+            FieldKind::HalfAddress => self.peek(&field.expr).is_none_or(|(value, unresolved)| {
+                unresolved || ((0..0x200).contains(&value) && value % 2 == 0)
+            }),
+            _ => true,
+        }
+    }
+
+    /// An instruction of another CPU: the first encoding whose byte operands are bytes (and not
+    /// before the one an earlier round needed), then its operands evaluated and written.
+    fn fields(&mut self, index: usize, candidates: &[Candidate], loc: Loc) {
+        let Some(last) = candidates.len().checked_sub(1) else {
+            return;
+        };
+        let mut pick = usize::from(self.floors[index]).min(last);
+        while pick < last && !candidates[pick].fields.iter().all(|f| self.field_fits(f)) {
+            pick += 1;
+        }
+        if pick as u8 > self.floors[index] {
+            self.floors[index] = pick as u8;
+            self.grew = true;
+        }
+        let cand = &candidates[pick];
+        let length: usize = cand.bytes.len()
+            + cand
+                .fields
+                .iter()
+                .map(|f| usize::from(f.width))
+                .sum::<usize>();
+        let next = self.pc + length as i64;
+        let mut bytes = cand.bytes.clone();
+        for field in &cand.fields {
+            let Some((value, unresolved)) = self.eval(&field.expr, loc) else {
+                self.pc += length as i64;
+                return;
+            };
+            let at = bytes.len();
+            let bits = 8 * u32::from(field.width);
+            let reloc = self.object && self.mentions_address(&field.expr);
+            let word = match field.kind {
+                FieldKind::Value => {
+                    let fits = (-(1i64 << (bits - 1))..(1i64 << bits)).contains(&value);
+                    // asar writes the low bytes of a value that is too big (and warns).
+                    if !fits && !unresolved && !self.asar && !reloc {
+                        self.error(
+                            "E0012",
+                            format!("{value} does not fit in a {}-byte operand", field.width),
+                            loc,
+                        );
+                    } else if !fits
+                        && !unresolved
+                        && self.last
+                        && !reloc
+                        && self.warns("wvalue_cut")
+                    {
+                        self.warning(
+                            "W0101",
+                            format!(
+                                "${value:X} does not fit in {} byte(s): the low {} are used",
+                                field.width,
+                                if field.width == 1 { "byte" } else { "bytes" }
+                            ),
+                            loc,
+                        );
+                    }
+                    if reloc {
+                        let kind = if field.width == 2 {
+                            RelocKind::Address
+                        } else {
+                            RelocKind::Value
+                        };
+                        let ex = self.to_ex(&field.expr);
+                        self.relocate(at as i64, field.width, kind, ex, loc);
+                        0
+                    } else {
+                        value
+                    }
+                }
+                FieldKind::Rel { short_is_distance } => {
+                    let external = reloc && self.external(&field.expr);
+                    if external {
+                        let end = Ex::Section(self.cur as u32, next);
+                        let ex = Ex::Binary(
+                            BinOp::Sub,
+                            Box::new(self.to_ex(&field.expr)),
+                            Box::new(end),
+                        );
+                        self.relocate(at as i64, 1, RelocKind::Branch, ex, loc);
+                        0
+                    } else {
+                        let distance =
+                            if short_is_distance && self.asar && self.is_short(&field.expr) {
+                                value
+                            } else {
+                                value - next
+                            };
+                        if !unresolved && !(-128..=127).contains(&distance) {
+                            self.error(
+                                "E0015",
+                                format!(
+                                    "the branch target is {distance} bytes away but this reaches only -128..127"
+                                ),
+                                loc,
+                            );
+                        }
+                        distance
+                    }
+                }
+                FieldKind::SignedByte => value,
+                FieldKind::HalfAddress => {
+                    if !unresolved && !((0..0x200).contains(&value) && value % 2 == 0) {
+                        self.error(
+                            "E0012",
+                            format!("${value:X} must be even and under $200 for the short form"),
+                            loc,
+                        );
+                    }
+                    value >> 1
+                }
+                FieldKind::MemBit(bit) => {
+                    if reloc {
+                        self.error(
+                            "E0003",
+                            "an address with a bit number must be a constant in an object file",
+                            loc,
+                        );
+                    }
+                    if !unresolved && !(0..0x2000).contains(&value) {
+                        self.error(
+                            "E0012",
+                            format!(
+                                "${value:X} is outside the 13 bits of address a bit instruction has"
+                            ),
+                            loc,
+                        );
+                    }
+                    (value & 0x1FFF) | i64::from(bit) << 13
+                }
+            };
+            bytes.extend((0..field.width).map(|i| (word >> (8 * i)) as u8));
+        }
+        self.emit(&bytes, loc);
     }
 
     fn data(&mut self, width: u8, items: &[DataItem], loc: Loc) {
@@ -1401,15 +1609,21 @@ impl<'a> Pass<'a> {
 
     /// The register widths an instruction is encoded with. In asar's dialect an immediate that is
     /// written with more than two digits, or is over 255, is 16 bits whatever M and X say.
-    fn immediate_widths(&self, instr: &Instr, chosen: &Chosen) -> (bool, bool) {
-        let (mut m8, mut x8) = (self.m8, self.x8);
+    fn immediate_widths(&self, index: usize, instr: &Instr, chosen: &Chosen) -> (bool, bool) {
+        let (mut m8, mut x8) = self.widths[index];
         if self.asar
             && let Operand::Immediate(expr) = &instr.operand
         {
             // A number is as wide as it was written; anything with a name in it is 16 bits.
-            let wide = expr.literal_digits().is_some_and(|d| d > 2)
-                || !(-128..=255).contains(&chosen.operand)
-                || expr.any_name(&|_| true);
+            let wide = match instr.suffix {
+                // `adc.b #1` and `adc.w #1` say how wide the operand is.
+                Some(force) => force != Force::Direct,
+                None => {
+                    expr.literal_digits().is_some_and(|d| d > 2)
+                        || !(-128..=255).contains(&chosen.operand)
+                        || expr.any_name(&|_| true)
+                }
+            };
             match chosen.mode {
                 Mode::ImmediateM => m8 = !wide,
                 Mode::ImmediateX => x8 = !wide,
@@ -1428,7 +1642,6 @@ impl<'a> Pass<'a> {
             && self.cpu != CpuLevel::W65C816
         {
             self.emit(&[0x00], loc);
-            self.unreachable = false;
             return;
         }
         let chosen = match self.select(instr, self.floors[index], loc) {
@@ -1480,7 +1693,7 @@ impl<'a> Pass<'a> {
             return;
         }
         let reloc = self.reloc_expr(instr, chosen.mode);
-        let (m8, x8) = self.immediate_widths(instr, &chosen);
+        let (m8, x8) = self.immediate_widths(index, instr, &chosen);
         let encoded = match encode(
             chosen.mnemonic,
             chosen.mode,
@@ -1511,18 +1724,6 @@ impl<'a> Pass<'a> {
                 return;
             }
         };
-        if matches!(chosen.mnemonic, Mnemonic::REP | Mnemonic::SEP) && chosen.known {
-            let set = chosen.mnemonic == Mnemonic::SEP;
-            if chosen.operand & 0x20 != 0 {
-                self.m8 = set;
-                self.m_known = true;
-            }
-            if chosen.operand & 0x10 != 0 {
-                self.x8 = set;
-                self.x_known = true;
-            }
-        }
-        self.note_transfer(instr, chosen.mnemonic, loc);
         if let Some(expr) = reloc {
             // The operand is an address the linker decides: leave a hole, and say what goes in it.
             let size = (encoded.len() - 1) as u8;
@@ -1574,32 +1775,6 @@ impl<'a> Pass<'a> {
                 || self.symex.contains_key(n)
                 || self.sec_of_label.get(n).is_some_and(|s| *s != self.cur)
         })
-    }
-
-    /// Remember a branch or jump to a label (for the width check), and notice code that ends.
-    fn note_transfer(&mut self, instr: &Instr, mnemonic: Mnemonic, loc: Loc) {
-        use Mnemonic::*;
-        if let Operand::Plain {
-            expr: Expr::Name(target),
-            index: None,
-            ..
-        } = &instr.operand
-            && matches!(
-                mnemonic,
-                BRA | BRL | BEQ | BNE | BCC | BCS | BMI | BPL | BVC | BVS | JMP | JML
-            )
-        {
-            let widths = self.widths();
-            self.transfers.push(Transfer {
-                target: target.clone(),
-                mnemonic,
-                widths,
-                loc,
-            });
-        }
-        if matches!(mnemonic, BRA | BRL | JMP | JML | RTS | RTL | RTI) {
-            self.unreachable = true;
-        }
     }
 
     // --- instruction selection ---
@@ -1828,10 +2003,10 @@ fn sized(
     force: Option<Force>,
     floor: u8,
 ) -> Result<Chosen, Fail> {
-    if known && value < 0 {
+    if known && value < 0 && hints.fixed_class.is_none() {
         return fail("E0012", format!("an address cannot be negative ({value})"));
     }
-    if known && value > 0xFF_FFFF {
+    if known && value > 0xFF_FFFF && hints.fixed_class.is_none() {
         return fail(
             "E0012",
             format!("${value:X} is outside the 24-bit address space"),
@@ -1881,9 +2056,8 @@ fn sized(
                 })
                 .map(|&(mode, bytes)| (m, mode, bytes - 1))
         };
-        // `jsr` is never turned into `jsl` on its own: the routine ends in `rts`, which would pop
-        // two bytes where `jsl` pushed three. `jmp` to `jml` changes nothing on the stack.
-        find(mn).or_else(|| promote(mn).filter(|m| *m != Mnemonic::JSL).and_then(find))
+        // `jmp` to `jml` changes nothing on the stack.
+        find(mn).or_else(|| promote(mn).and_then(find))
     };
     let base = force.map_or(need.max(floor), Force::class);
     let found = if force.is_none() {
