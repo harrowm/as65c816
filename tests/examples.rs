@@ -465,6 +465,14 @@ fn the_asar_rotozoomer_is_the_same_program_and_draws_the_same_picture() {
     assert!(warnings.is_empty(), "{warnings:?}");
     // (asar's image is the ROM, which runs on past the program: compare what the native one has.)
     assert_eq!(asar[..native.len()], native[..]);
+    // And the ca65 source, which the real ca65 and ld65 build to these same bytes too.
+    let (ca65, warnings) = build(
+        "rotozoom-ca65.s",
+        &read("rotozoom", "rotozoom-ca65.s"),
+        &ca65_options(),
+    );
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(ca65, native);
     rotozoom_checks(&asar[..native.len()]);
 }
 
