@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+# Build every example and put the programs on a ProDOS disk image for an Apple IIgs emulator.
+#
+#   examples/build-disk.sh [-o DISK.po] [-i EXISTING.po] [-v VOLUME]
+#
+# Each subfolder of examples/ may hold, for a program NAME:
+#   NAME-as65c816.s  with NAME.toml   built by this assembler (native syntax)
+#   NAME-asar.asm                      built by this assembler in asar's dialect (`--asar`)
+#   NAME-ca65.s      with NAME.cfg     built by ca65 + ld65, if they are installed
+# (The three dialects of an example assemble to the same bytes, so any of them runs the same;
+# having all of them on the disk lets you check that on the machine.)
+#
+# Each program is a ProDOS BIN file (type $06) loaded at $2000: from BASIC.SYSTEM (or the
+# Applesoft prompt of a booted ProDOS 8 disk) `BRUN CUBE3D.NAT`. `-i` adds the programs to a
+# copy of a disk you already have (such as a ProDOS or GS/OS system disk) instead of making a
+# blank, unbootable volume, so the result can be started directly.
+set -euo pipefail
+
+here=$(cd "$(dirname "$0")" && pwd)
+root=$(dirname "$here")
+out="$here/examples.po"
+base=""
+volume="EXAMPLES"
+while getopts "o:i:v:h" opt; do
+  case $opt in
+    o) out=$OPTARG ;;
+    i) base=$OPTARG ;;
+    v) volume=$OPTARG ;;
+    *) sed -n '2,15p' "$0"; exit 2 ;;
+  esac
+done
+
+asm=${AS65C816:-}
+if [ -z "$asm" ]; then
+  if [ -x "$root/target/release/as65c816" ]; then asm="$root/target/release/as65c816"
+  else (cd "$root" && cargo build --release -q) && asm="$root/target/release/as65c816"; fi
+fi
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+files=()
+
+# ProDOS names: a letter first, then letters, digits and dots, 15 at most. `3dcube` is `CUBE3D`.
+prodos_name() {
+  local dir=$1 variant=$2 digits rest
+  digits=$(grep -oE '^[0-9]+' <<<"$dir" || true)
+  rest=${dir#"$digits"}
+  # (`3dcube` reads best as CUBE3D.)
+  if [ -n "$digits" ] && [ "${rest:0:1}" = d ]; then rest=${rest:1}; digits="${digits}d"; fi
+  printf '%s%s.%s' "$rest" "$digits" "$variant" | tr '[:lower:]' '[:upper:]' | tr -c 'A-Z0-9.' '.' | cut -c1-15
+}
+
+# Our assemblers write the image from address 0, and a BIN file must start at its load address.
+from_2000() { tail -c +$((0x2000 + 1)) "$1" >"$1.2000" && mv "$1.2000" "$1"; }
+
+add() { # DIR VARIANT BINARY
+  local name; name=$(prodos_name "$1" "$2")
+  files+=("$name:$3:0x06:0x2000")
+  printf '  %-16s %6d bytes\n' "$name" "$(wc -c <"$3")"
+}
+
+for dir in "$here"/*/; do
+  dir=${dir%/}; folder=$(basename "$dir")
+  echo "$folder"
+  shopt -s nullglob
+  for src in "$dir"/*-as65c816.s; do
+    name=$(basename "$src" -as65c816.s)
+    args=(); [ -f "$dir/$name.toml" ] && args=(--config "$dir/$name.toml")
+    if "$asm" build "$src" --no-project ${args[@]+"${args[@]}"} -o "$work/$folder-nat.bin" 2>"$work/err"; then
+      from_2000 "$work/$folder-nat.bin"; add "$folder" NAT "$work/$folder-nat.bin"
+    else echo "  FAILED: $(basename "$src")"; head -5 "$work/err" | sed 's/^/    /'; fi
+  done
+  for src in "$dir"/*-asar.asm; do
+    if "$asm" build "$src" --no-project --asar -o "$work/$folder-asar.bin" 2>"$work/err"; then
+      from_2000 "$work/$folder-asar.bin"; add "$folder" ASAR "$work/$folder-asar.bin"
+    else echo "  FAILED: $(basename "$src")"; head -5 "$work/err" | sed 's/^/    /'; fi
+  done
+  for src in "$dir"/*-ca65.s; do
+    name=$(basename "$src" -ca65.s)
+    if command -v ca65 >/dev/null && command -v ld65 >/dev/null && [ -f "$dir/$name.cfg" ]; then
+      ca65 "$src" -o "$work/$folder.o" && ld65 -C "$dir/$name.cfg" -o "$work/$folder-ca65.bin" "$work/$folder.o" \
+        && add "$folder" CA65 "$work/$folder-ca65.bin"
+    else
+      echo "  (ca65/ld65 not installed: skipping $(basename "$src"))"
+    fi
+  done
+  shopt -u nullglob
+done
+
+if [ ${#files[@]} -eq 0 ]; then echo "nothing was built" >&2; exit 1; fi
+if [ -n "$base" ]; then cp "$base" "$out"; else python3 -I "$here/prodos.py" new "$out" --name "$volume"; fi
+python3 -I "$here/prodos.py" add "$out" "${files[@]}"
+echo "wrote $out"
+python3 -I "$here/prodos.py" ls "$out"

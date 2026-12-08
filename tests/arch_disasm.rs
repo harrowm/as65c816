@@ -169,3 +169,48 @@ fn the_command_line_disassembles_for_another_cpu() {
         ".arch spc700\n.org $0400\n    mov a,#$12\n    ret\n"
     );
 }
+
+/// Bytes that end inside an instruction come back as nothing (the caller turns them into data),
+/// whichever byte is missing.
+#[test]
+fn every_prefix_of_every_instruction_is_cut_or_whole() {
+    use as65c816::arch::{spc700, superfx};
+    for op in 0..=255u8 {
+        for second in [0x00u8, 0x12, 0xA5, 0xF0] {
+            let bytes = [op, second, 0x34, 0x56];
+            for len in 0..=bytes.len() {
+                for (name, f) in [
+                    (
+                        "spc700",
+                        spc700::disassemble as fn(&[u8], u32) -> Option<(String, usize)>,
+                    ),
+                    ("superfx", superfx::disassemble),
+                ] {
+                    if let Some((text, taken)) = f(&bytes[..len], 0x8000) {
+                        assert!(taken >= 1 && taken <= len, "{name} {op:02X} {len}: {text}");
+                    } else {
+                        assert!(len < 4 || len == 0, "{name} {op:02X} {len}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Every instruction of the two CPUs has documented forms, and each says its syntax and length.
+#[test]
+fn every_instruction_lists_its_forms() {
+    for arch in [Arch::Spc700, Arch::SuperFx] {
+        let names = arch.mnemonics();
+        assert!(names.len() > 40, "{arch:?}");
+        for name in names {
+            let forms = arch.forms(&name);
+            assert!(!forms.is_empty(), "{arch:?} {name}");
+            for form in forms {
+                assert!(form.syntax.starts_with(&name), "{}", form.syntax);
+                assert!(!form.opcode.is_empty() && form.bytes >= 1);
+            }
+        }
+        assert!(arch.forms("nothing-like-this").is_empty());
+    }
+}

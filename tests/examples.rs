@@ -11,11 +11,13 @@ use as65c816::{Options, assemble};
 use m65c816::{Bus, Cpu, RamBus};
 
 fn read(dir: &str, name: &str) -> String {
+    // (Line ends are made `\n`: a checkout on Windows may have `\r\n`.)
     std::fs::read_to_string(format!(
         "{}/examples/{dir}/{name}",
         env!("CARGO_MANIFEST_DIR")
     ))
     .unwrap()
+    .replace("\r\n", "\n")
 }
 
 /// Assemble `text`; the bytes from `$2000`, and the messages that were not notes.
@@ -266,11 +268,13 @@ fn the_cpu_only_ever_fetches_from_where_the_analysis_put_an_instruction() {
 #[test]
 fn the_fetch_check_notices_a_wrong_width() {
     // Without the `.a8` that ca65 needs, following rep and sep in order gets @OddPixel wrong.
-    let source = read("3dcube", "3dcube-ca65.s").replace(
+    let original = read("3dcube", "3dcube-ca65.s");
+    let source = original.replace(
         "        .a8                 ; reached by a branch while the accumulator is 8 bits
 ",
         "",
     );
+    assert_ne!(source, original, "the `.a8` line was not found");
     let mut linear = ca65_options();
     linear.linear_widths = true;
     let (strays, _) = strays("3dcube-ca65.s", &source, &linear);

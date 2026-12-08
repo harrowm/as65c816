@@ -154,3 +154,150 @@ fn operators_have_ca65_precedence() {
     assert_eq!(bytes(" .db 1 << 2 + 1, 6 & 3 | 8, 2 + 3 * 4"), [5, 10, 14]);
     assert_eq!(bytes(" .db 1 + 1 = 2"), [1]);
 }
+
+#[test]
+fn more_keyword_operators() {
+    // (`.and` and `.or` are the boolean operators; `.bitand` and `.bitor` work on the bits.)
+    assert_eq!(
+        bytes(" .db 6 .bitxor 3, (.bitnot 0) .and $FF, 8 .shr 2, 1 .or 0\n"),
+        [5, 1, 2, 1]
+    );
+}
+
+#[test]
+fn c_comments_are_removed_but_not_inside_strings_or_after_semicolons() {
+    assert_eq!(
+        bytes(
+            " .db 1 /* two\n lines */\n .db 2 ; /* not a comment start\n .db 3\n .byte \"a/*b\"\n"
+        ),
+        [1, 2, 3, b'a', b'/', b'*', b'b']
+    );
+}
+
+#[test]
+fn sprintf_formats() {
+    let text = |format: &str, arg: &str| {
+        build(&format!(".define s .sprintf({format}, {arg})\n .byte s\n"))
+    };
+    assert_eq!(text("\"%x\"", "255").0, b"ff");
+    assert_eq!(text("\"%X\"", "255").0, b"FF");
+    assert_eq!(text("\"%5d|\"", "42").0, b"   42|");
+    assert_eq!(text("\"%-5d|\"", "42").0, b"42   |");
+    assert_eq!(text("\"%05d\"", "42").0, b"00042");
+    assert_eq!(text("\"%c\"", "65").0, b"A");
+    assert_eq!(text("\"%s\"", "\"hi\"").0, b"hi");
+    for (format, arg) in [
+        ("%s", "3"),
+        ("%d", "\"x\""),
+        ("%q", "1"),
+        ("%", "1"),
+        ("none", "1"),
+    ] {
+        assert!(
+            !text(&format!("\"{format}\""), arg).1.is_empty(),
+            "{format}"
+        );
+    }
+}
+
+#[test]
+fn string_escapes_and_functions_on_token_lists() {
+    assert_eq!(bytes(" .byte \"a\\tb\"\n"), [b'a', 9, b'b']);
+    assert_eq!(bytes(" .db .tcount({}), .tcount({a})\n"), [0, 1]);
+    // .left and .right take tokens from the ends, .mid from the middle (commas count as tokens).
+    assert_eq!(
+        bytes("ab = 1\ncd = 2\n .db .left(1, {ab}), .right(1, {cd})\n"),
+        [1, 2]
+    );
+    assert_eq!(bytes(" .db .mid(1, 1, {5 6 7})\n"), [6]);
+    assert_eq!(
+        bytes(" .db .bankbyte($123456), .hibyte($1234)\n"),
+        [0x12, 0x12]
+    );
+    for bad in [
+        " .db .left(-1, {a})\n",
+        " .db .mid(-1, 1, {a})\n",
+        " .db .mid(1, -1, {a})\n",
+    ] {
+        assert!(!codes(bad).is_empty(), "{bad}");
+    }
+}
+
+#[test]
+fn function_errors() {
+    for bad in [
+        " .db .strlen(1, 2)\n",
+        " .db .strlen(5)\n",
+        " .db .concat(1)\n",
+        " .db .sprintf(5)\n",
+        " .db .ident(\"\")\n",
+        " .db .nonsense(1)\n",
+        ".define f(a, b) a\n .db f(1)\n",
+        ".define f(a) a\n .db f(1, 2, 3)\n",
+        ".define f(a, b) a\n .db f\n",
+        ".define f(a\n",
+        " .db .const(\n",
+    ] {
+        assert!(!codes(bad).is_empty(), "{bad}");
+    }
+    assert_eq!(bytes(".define f() 1\n .db f\n"), [1]);
+}
+
+#[test]
+fn defines_inside_function_arguments_and_directives() {
+    assert_eq!(
+        bytes(".define name x1\nx1 = 4\n .db .ident(.concat(\"x\", .string(1)))\n .db name\n"),
+        [4, 4]
+    );
+    assert_eq!(bytes(".define two 2\n.ifndef three\n .db 2\n.endif\n"), [2]);
+    assert_eq!(
+        bytes(".define sz 3\n.macro m a\n .db a, sz\n.endmac\nlabel: m 7\n"),
+        [7, 3]
+    );
+}
+
+#[test]
+fn unnamed_label_syntax_is_not_confused_with_address_size_prefixes() {
+    // `z:-x+$12` is `z:` (direct page) and the expression `-x+$12`.
+    assert_eq!(bytes("x = $10\n lda z:-x+$12\n"), [0xA5, 0x02]);
+}
+
+#[test]
+fn auto_import_makes_unknown_names_imports_in_object_mode() {
+    let mut loader = MemoryLoader::new();
+    loader.insert(
+        "main.s",
+        " lda outside\n lda mine\nmine: nop\n asl a\n".as_bytes(),
+    );
+    let mut sink = Diagnostics::new();
+    let mut options = Options::default();
+    options.object = true;
+    options.auto_import = true;
+    let assembly = assemble("main.s", &loader, &mut sink, &options);
+    assert!(assembly.succeeded());
+    let object = assembly.object.expect("an object");
+    let names: Vec<&str> = object.imports.iter().map(|i| i.name.as_str()).collect();
+    // Only `outside`: `mine` is defined here and `a` is a register.
+    assert_eq!(names, ["outside"]);
+}
+
+#[test]
+fn local_labels_passed_to_a_macro_belong_to_the_caller() {
+    // `@top` is the caller's, so the macro's `bra @top` reaches it; the macro's own `@skip` is not.
+    assert_eq!(
+        bytes(
+            ".macro again target\n bra target\n bra @skip\n@skip: nop\n.endmacro\n\
+             start:\n@top: nop\n again @top\n again @top\n"
+        ),
+        [
+            0xEA, 0x80, 0xFD, 0x80, 0x00, 0xEA, 0x80, 0xF8, 0x80, 0x00, 0xEA
+        ]
+    );
+}
+
+#[test]
+fn text_level_mistakes() {
+    assert!(!codes(".define\n").is_empty());
+    assert!(!codes(".macro m\n nop\n").is_empty());
+    assert!(!codes(".undef\n").is_empty());
+}

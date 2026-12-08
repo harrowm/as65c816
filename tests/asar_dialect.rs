@@ -195,3 +195,54 @@ fn directives_that_need_a_partner_or_a_file() {
     assert!(asar("lorom\norg $008000\nnamespace nested on\nnamespace a\nnamespace b\nnamespace off\nnamespace off\n").is_ok());
     assert!(asar("lorom\norg $008000\npushns\nnamespace a\npullns\n").is_ok());
 }
+
+/// Like `asar`, with other files for `incbin` to find.
+fn with_files(source: &str, files: &[(&str, &[u8])]) -> Result<Vec<u8>, Vec<String>> {
+    let mut loader = MemoryLoader::new();
+    loader.insert("t.asm", source.as_bytes());
+    for (name, bytes) in files {
+        loader.insert(*name, *bytes);
+    }
+    let mut sink = Diagnostics::new();
+    let mut options = Options::default();
+    options.asar = true;
+    options.rom = Some(vec![0; 0x8000]);
+    let assembly = assemble("t.asm", &loader, &mut sink, &options);
+    let errors: Vec<String> = sink
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .map(|d| d.message.clone())
+        .collect();
+    if errors.is_empty() {
+        Ok(assembly.rom.expect("a rom"))
+    } else {
+        Err(errors)
+    }
+}
+
+#[test]
+fn incbin_to_a_label_and_of_a_range() {
+    let data: &[u8] = &[1, 2, 3, 4, 5];
+    let rom = with_files(
+        "lorom\norg $008000\nincbin \"d.bin\":1..3\n",
+        &[("d.bin", data)],
+    )
+    .unwrap();
+    assert_eq!(rom[..2], [2, 3]);
+    // The blob goes in free space, and a ROM this small has none (a message, not a panic).
+    let full = with_files(
+        "lorom\norg $008000\nincbin \"d.bin\" -> blob\nlda.l blob\n",
+        &[("d.bin", data)],
+    )
+    .unwrap_err();
+    assert!(full[0].contains("free space"), "{full:?}");
+    let missing = with_files("lorom\norg $008000\nincbin \"nope.bin\" -> blob\n", &[]).unwrap_err();
+    assert!(missing[0].contains("nope.bin"), "{missing:?}");
+}
+
+#[test]
+fn built_in_defines_cannot_be_redefined_and_defaults_do_not_overwrite() {
+    refused("!assembler = 1", "built in");
+    assert_eq!(bytes("!x = 1\n!x ?= 2\ndb !x", 1), [1]);
+    assert_eq!(bytes("!y ?= 5\ndb !y", 1), [5]);
+}
