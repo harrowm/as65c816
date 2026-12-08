@@ -471,13 +471,10 @@ const LONG: &ModeList = &[
 ];
 const LONG_Y: &ModeList = &[(Mode::DirectIndirectLongY, 1)];
 
-/// `JMP` and `JSR` have long forms under other names.
+/// `JMP` has a long form under another name. (`JSR` has `JSL`, but is never turned into it: the
+/// routine ends in `RTS`, which would pop two bytes where `JSL` pushed three.)
 fn promote(mnemonic: Mnemonic) -> Option<Mnemonic> {
-    match mnemonic {
-        Mnemonic::JMP => Some(Mnemonic::JML),
-        Mnemonic::JSR => Some(Mnemonic::JSL),
-        _ => None,
-    }
+    (mnemonic == Mnemonic::JMP).then_some(Mnemonic::JML)
 }
 
 fn has(mnemonic: Mnemonic, mode: Mode) -> bool {
@@ -2123,9 +2120,8 @@ fn sized(
                 })
                 .map(|&(mode, bytes)| (m, mode, bytes - 1))
         };
-        // `jsr` is never turned into `jsl` on its own: the routine ends in `rts`, which would pop
-        // two bytes where `jsl` pushed three. `jmp` to `jml` changes nothing on the stack.
-        find(mn).or_else(|| promote(mn).filter(|m| *m != Mnemonic::JSL).and_then(find))
+        // `jmp` to `jml` changes nothing on the stack.
+        find(mn).or_else(|| promote(mn).and_then(find))
     };
     let base = force.map_or(need.max(floor), Force::class);
     let found = if force.is_none() {
