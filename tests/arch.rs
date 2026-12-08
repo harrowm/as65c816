@@ -502,3 +502,43 @@ fn some_directives_cannot_be_used_inside_an_spcblock() {
         );
     }
 }
+
+#[test]
+fn byte_operands_of_the_super_fx_are_signed_bytes_and_halves_are_even() {
+    assert_eq!(gsu(" ibt r1,#127"), [0xA1, 0x7F]);
+    assert_eq!(gsu(" ibt r1,#128"), [0xA1, 0x80]);
+    assert_eq!(gsu(" ibt r1,#-128"), [0xA1, 0x80]);
+    assert!(gsu_error(" ibt r1,#-129").contains("does not fit"));
+    assert!(gsu_error(" ibt r1,#$FF80").contains("does not fit"));
+    assert_eq!(gsu(" lms r1,($1FE)"), [0x3D, 0xA1, 0xFF]);
+    assert_eq!(gsu(" lms r1,($0)"), [0x3D, 0xA1, 0x00]);
+    assert_eq!(gsu(" sms ($1FE),r1"), [0x3E, 0xA1, 0xFF]);
+    assert!(gsu_error(" lms r1,($1FF)").contains("even and under $200"));
+    assert!(gsu_error(" lms r1,($200)").contains("even and under $200"));
+    assert!(gsu_error(" sms ($1FF),r1").contains("even and under $200"));
+}
+
+#[test]
+fn spc700_direct_page_absolute_and_bit_addresses() {
+    assert_eq!(spc(" mov a,$FF"), [0xE4, 0xFF]);
+    assert_eq!(spc(" mov a,$100"), [0xE5, 0x00, 0x01]);
+    assert!(spc_error(" mov a,#$100").contains("does not fit"));
+    // A bit address is 13 bits of address and 3 of bit number.
+    assert_eq!(spc(" mov1 c,$1FFF.7"), [0xAA, 0xFF, 0xFF]);
+    assert_eq!(spc(" mov1 c,$0.7"), [0xAA, 0x00, 0xE0]);
+    assert_eq!(spc(" mov1 c,$123.1"), [0xAA, 0x23, 0x21]);
+    assert!(spc_error(" mov1 c,$2000.0").contains("13 bits"));
+}
+
+#[test]
+fn spc700_branches_reach_127_forward_and_128_back() {
+    let at = |text: &str| spc(&format!(".org $1000\n{text}\n"));
+    assert_eq!(at(" bne $1081"), [0xD0, 0x7F]);
+    assert_eq!(at(" bne $0F82"), [0xD0, 0x80]);
+    assert_eq!(at(" bbs $12.3,$1082"), [0x63, 0x12, 0x7F]);
+    assert_eq!(at(" bbs $12.3,$0F83"), [0x63, 0x12, 0x80]);
+    let far = |text: &str| spc_error(&format!(".org $1000\n{text}\n"));
+    assert!(far(" bne $1082").contains("bytes away"));
+    assert!(far(" bne $0F81").contains("bytes away"));
+    assert!(far(" bbs $12.3,$1083").contains("bytes away"));
+}
