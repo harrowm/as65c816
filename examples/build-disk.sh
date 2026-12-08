@@ -51,7 +51,10 @@ prodos_name() {
 }
 
 # Our assemblers write the image from address 0, and a BIN file must start at its load address.
-from_2000() { tail -c +$((0x2000 + 1)) "$1" >"$1.2000" && mv "$1.2000" "$1"; }
+# (A program with no direct-page data starts at $2000 already.)
+from_2000() {
+  if cmp -s -n 8192 "$1" /dev/zero; then tail -c +$((0x2000 + 1)) "$1" >"$1.2000" && mv "$1.2000" "$1"; fi
+}
 
 add() { # DIR VARIANT BINARY
   local name; name=$(prodos_name "$1" "$2")

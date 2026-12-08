@@ -224,7 +224,7 @@ constant, `-I dir` adds an include directory, `--error-format short` prints one 
 
 ## asar dialect
 
-`skip n` moves on without writing (the ROM keeps what it had there). `examples/3dcube/` holds one program, a 3D wireframe cube for the Apple IIgs, in ca65's syntax and in asar's. The real `ca65`/`ld65` and `asar` build them to the same bytes as this assembler does (`tests/examples.rs` keeps ours the same).
+`skip n` moves on without writing (the ROM keeps what it had there). `examples/rotozoom/` is a rotating, zooming texture with colour cycling, in native syntax and in asar's (the two build to the same bytes; `tests/examples.rs` runs it on the CPU model and checks every pixel against a model). `examples/build-disk.sh` builds every example and puts the programs on a ProDOS disk image for an Apple IIgs emulator (`examples/prodos.py` writes the volume; `-i disk.po` adds them to a copy of a bootable disk). `examples/3dcube/` holds one program, a 3D wireframe cube for the Apple IIgs, in ca65's syntax and in asar's. The real `ca65`/`ld65` and `asar` build them to the same bytes as this assembler does (`tests/examples.rs` keeps ours the same).
 
 `--asar` reads asar's language and patches a ROM the way asar does (`Options::rom` is the ROM to
 patch; `Assembly::rom` is the result, and `build` writes it). Supported: directives without a dot,

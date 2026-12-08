@@ -39,7 +39,15 @@ fn build(name: &str, text: &str, options: &Options) -> (Vec<u8>, Vec<String>) {
     RawBinary { fill: 0 }
         .write(&assembly.image, &mut out)
         .unwrap();
-    (out[0x2000..].to_vec(), messages)
+    // (The image starts at its lowest address: $00 with direct-page data, $2000 without.)
+    let lowest = assembly
+        .image
+        .segments()
+        .iter()
+        .map(|s| s.address)
+        .min()
+        .unwrap_or(0) as usize;
+    (out[0x2000 - lowest..].to_vec(), messages)
 }
 
 /// The layout the `.cfg` file gives ld65: direct page at $00, the program at $2000, and the
@@ -279,4 +287,137 @@ fn the_fetch_check_notices_a_wrong_width() {
     linear.linear_widths = true;
     let (strays, _) = strays("3dcube-ca65.s", &source, &linear);
     assert!(!strays.is_empty());
+}
+
+// ---- the rotozoomer ---------------------------------------------------------------------------
+
+/// The screens (32,000 bytes of bank $E1, as each blank begins) and the final texture.
+fn rotozoom_screens(program: &[u8], frames: u32) -> (Vec<Vec<u8>>, Vec<u8>) {
+    let mut bus = Iigs {
+        ram: RamBus::new(),
+        vbl_reads: 0,
+        frames: 0,
+    };
+    bus.ram.memory[0x2000..0x2000 + program.len()].copy_from_slice(program);
+    bus.ram.memory[0xFFFC] = 0x00;
+    bus.ram.memory[0xFFFD] = 0x20;
+    let mut cpu = Cpu::new();
+    cpu.reset(&mut bus);
+    let mut screens = Vec::new();
+    let mut done = 0;
+    for _ in 0..400_000_000u64 {
+        cpu.step(&mut bus);
+        if bus.frames > done {
+            done = bus.frames;
+            screens.push(bus.ram.memory[0xE1_2000..0xE1_2000 + 32_000].to_vec());
+            if done == frames {
+                break;
+            }
+        }
+    }
+    assert_eq!(screens.len() as u32, frames, "the demo stopped drawing");
+    (screens, bus.ram.memory[0x4000..0x5000].to_vec())
+}
+
+/// Bhaskara's approximation, as the programs make their sine table: sin(i * 2pi / 256) * 256.
+fn sine(i: i64) -> i64 {
+    let half = |i: i64| 4096 * (i * (128 - i)) / (81920 - 4 * (i * (128 - i)));
+    if i < 128 { half(i) } else { -half(i - 128) }
+}
+
+/// What the program should draw in frame `n` (the angle is `n`, the zoom position `2n`), worked out
+/// the way the program does, in 16-bit fixed point.
+fn rotozoom_model(n: i64, texture: &[u8]) -> Vec<u8> {
+    let mul = |a: i64, b: i64| {
+        let product = (a.abs() * b) as u64;
+        let magnitude = ((product >> 8) & 0xFFFF) as i64;
+        if a < 0 { -magnitude } else { magnitude }
+    };
+    let low = |a: i64, b: i64| (a * b) & 0xFFFF;
+    let wrap = |x: i64| x & 0xFFFF;
+    let zoom = 256 + (sine((2 * n) & 0xFF) >> 1);
+    let (sin, cos) = (sine(n & 0xFF), sine((n + 64) & 0xFF));
+    let (du_x, dv_x) = (wrap(mul(cos, zoom)), wrap(mul(sin, zoom)));
+    let (du_y, dv_y) = (wrap(-dv_x), du_x);
+    let signed = |x: i64| if x >= 0x8000 { x - 0x10000 } else { x };
+    let mut row_u = wrap(0x2000 - low(signed(du_x), 160) - low(signed(du_y), 100));
+    let mut row_v = wrap(0x2000 - low(signed(dv_x), 160) - low(signed(dv_y), 100));
+    let mut screen = Vec::with_capacity(32_000);
+    for _ in 0..200 {
+        let (mut u, mut v) = (row_u, row_v);
+        for _ in 0..160 {
+            let mut byte = 0;
+            for _ in 0..2 {
+                let index = ((v >> 8) & 63) * 64 + ((u >> 8) & 63);
+                byte = byte << 4 | texture[index as usize];
+                u = wrap(u + du_x);
+                v = wrap(v + dv_x);
+            }
+            screen.push(byte);
+        }
+        row_u = wrap(row_u + du_y);
+        row_v = wrap(row_v + dv_y);
+    }
+    screen
+}
+
+fn rotozoom_checks(program: &[u8]) {
+    // The screen is snapshot as each blank begins, before that frame is drawn: snapshot 0 is blank,
+    // and each later one shows the frame before it.
+    let (screens, texture) = rotozoom_screens(program, 4);
+    assert!(screens[0].iter().all(|b| *b == 0));
+    // The texture: grid lines in colours 1..14, text in 15, black between.
+    assert!(texture.iter().all(|c| *c <= 15));
+    assert!(texture[0] == 1 && texture[1] == 1 && texture[64] == 1 && texture[65] == 0);
+    // (182 set bits in "as65c816", 39 in "-rs".)
+    assert_eq!(texture.iter().filter(|c| **c == 15).count(), 221);
+    // Frame 0 is the texture straight, centred on the middle of the screen.
+    for (x, y) in [(0usize, 0usize), (160, 100), (319, 199), (37, 151)] {
+        let at = |x: usize, y: usize| {
+            let byte = screens[1][y * 160 + x / 2];
+            if x.is_multiple_of(2) {
+                byte >> 4
+            } else {
+                byte & 15
+            }
+        };
+        let expected = texture[((y + 60) % 64) * 64 + x % 64];
+        assert_eq!(at(x, y), expected, "pixel ({x}, {y})");
+    }
+    for n in 0..3 {
+        assert!(
+            screens[n as usize + 1] == rotozoom_model(n, &texture),
+            "frame {n} differs from the model"
+        );
+    }
+    assert_ne!(screens[1], screens[2], "the picture does not move");
+}
+
+#[test]
+fn the_rotozoomer_draws_what_the_model_says() {
+    let (program, warnings) = build(
+        "rotozoom-as65c816.s",
+        &read("rotozoom", "rotozoom-as65c816.s"),
+        &ca65_options(),
+    );
+    assert!(warnings.is_empty(), "{warnings:?}");
+    rotozoom_checks(&program);
+}
+
+#[test]
+fn the_asar_rotozoomer_is_the_same_program_and_draws_the_same_picture() {
+    let (native, _) = build(
+        "rotozoom-as65c816.s",
+        &read("rotozoom", "rotozoom-as65c816.s"),
+        &ca65_options(),
+    );
+    let (asar, warnings) = build(
+        "rotozoom-asar.asm",
+        &read("rotozoom", "rotozoom-asar.asm"),
+        &asar_options(),
+    );
+    assert!(warnings.is_empty(), "{warnings:?}");
+    // (asar's image is the ROM, which runs on past the program: compare what the native one has.)
+    assert_eq!(asar[..native.len()], native[..]);
+    rotozoom_checks(&asar[..native.len()]);
 }
