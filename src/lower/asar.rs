@@ -1531,7 +1531,6 @@ impl Lowerer<'_> {
         self.spc_push(loc, Item::BaseOff);
     }
 
-    /// `spcblock address [nspc]`
     /// `warnings push|pull|disable Wname|enable Wname`.
     fn asar_warnings(&mut self, words: &[String], ctx: &mut Ctx, current: &str, loc: Loc) {
         let name = |w: Option<&String>| {
@@ -1610,26 +1609,49 @@ impl Lowerer<'_> {
         Some(pieces)
     }
 
+    /// `spcblock address [nspc]`. (`spcblock address custom macro` is checked as asar checks it, and
+    /// refused as asar refuses it: asar itself has not built custom blocks yet.)
     fn asar_spcblock(&mut self, rest: &str, loc: Loc) {
         let words: Vec<&str> = rest.split_whitespace().collect();
-        let (address, kind) = match words.as_slice() {
-            [address] => (*address, "nspc"),
-            [address, kind] => (*address, *kind),
+        let (address, kind, macro_name) = match words.as_slice() {
+            [address] => (*address, None, None),
+            [address, kind] => (*address, Some(*kind), None),
+            [address, kind, name] => (*address, Some(*kind), Some(*name)),
+            [] => {
+                self.error("E0003", "too few arguments to `spcblock`", Some(loc));
+                return;
+            }
             _ => {
-                self.error(
-                    "E0003",
-                    "`spcblock` is `spcblock address [nspc]`",
-                    Some(loc),
-                );
+                self.error("E0003", "too many arguments to `spcblock`", Some(loc));
                 return;
             }
         };
-        if !kind.eq_ignore_ascii_case("nspc") {
-            self.error(
-                "E0003",
-                format!("`spcblock ... {kind}`: only the `nspc` kind is supported"),
-                Some(loc),
-            );
+        let custom = kind.is_some_and(|k| k.eq_ignore_ascii_case("custom"));
+        let problem = match (kind, macro_name) {
+            (Some(k), None) if k.eq_ignore_ascii_case("nspc") => None,
+            (Some(_), None) if custom => {
+                Some("a custom `spcblock` must name a macro: `spcblock address custom macro`")
+            }
+            (Some(_), None) => Some("unknown `spcblock` type (the types are `nspc` and `custom`)"),
+            (_, Some(_)) if !custom => {
+                Some("only the `custom` type of `spcblock` takes a fourth argument")
+            }
+            (_, Some(name)) => match self.asar_macros.get(&name.to_ascii_lowercase()) {
+                None => Some("the macro named for a custom `spcblock` does not exist"),
+                Some(m) if !m.variadic => Some(
+                    "a custom `spcblock` macro must be variadic (end its arguments with `...`)",
+                ),
+                Some(m) if m.params.len() != 3 => {
+                    Some("a custom `spcblock` macro must have three fixed arguments")
+                }
+                Some(_) => Some(
+                    "custom `spcblock` types are not supported (asar does not support them either)",
+                ),
+            },
+            (None, None) => None,
+        };
+        if let Some(problem) = problem {
+            self.error("E0003", problem, Some(loc));
             return;
         }
         let Some(dest) = self.expr_text(address, loc) else {

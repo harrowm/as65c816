@@ -726,3 +726,13 @@ Made without asking, while the work was unattended. Each is easy to change.
     ours (asar has no name for this one because it handles these CPUs differently), and the codes
     (`W0100`, `W0101`) are accepted too. Other names are accepted and have no effect. `warnings pull`
     without a `push` is an error, as before.
+
+### `spcblock ... custom` (done: as far as asar goes)
+
+22. **asar does not implement `custom` spcblocks itself.** Its source validates the arguments (a macro
+    that exists, is variadic, and has three fixed arguments) and then raises "Custom spcblock types are
+    not yet supported. One day." So there is nothing to copy beyond the checks: `spcblock addr
+    custom macro` gives the same sequence of errors (missing macro name, unknown type, fourth
+    argument on a non-custom block, macro missing, not variadic, not three arguments) and then
+    refuses it the same way. `spcblock addr nspc` is accepted (it is the default). If asar ever builds
+    custom blocks, the place for it is `asar_spcblock` in `src/lower/asar.rs`.

@@ -214,7 +214,8 @@ crossing checks, the optimizer settings (`optimize dp`/`address`, `dpbase`, `ban
 the other ROM functions, and free space (`freecode`, `freedata`, `autoclean`, `prot`, RATS tags,
 `incbin file -> label`), `arch spc700`/`superfx`/`65816`, `spcblock` and `arch spc700-inline`,
 `warn` and `print` (with `dec`, `hex` and `bin`), and `warnings push`/`pull`/`disable`/`enable`. Not
-supported: `table` files and `spcblock ... custom`.
+supported: `table` files. (`spcblock ... custom` is checked and refused as asar does, which has not
+built it yet.)
 
 asar's own test suite is the check (`tests/asar_corpus.rs`, run with `ASAR_TESTS_DIR` pointing at a
 checkout of asar): every test passes (94 of 94). Twenty-two of them are tests that expect an error

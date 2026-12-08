@@ -265,8 +265,8 @@ fn spcblock_mistakes() {
     let error = |text: &str| asar(text).unwrap_err().remove(0);
     assert!(error("norom\nspcblock $5000\nnop\n").contains("without an `endspcblock`"));
     assert!(error("norom\nendspcblock\n").contains("without an `spcblock`"));
-    assert!(error("norom\nspcblock $5000 custom\nendspcblock\n").contains("nspc"));
-    assert!(error("norom\nspcblock\nendspcblock\n").contains("spcblock address"));
+    assert!(error("norom\nspcblock\nendspcblock\n").contains("too few"));
+    assert!(error("norom\nspcblock $5000 nspc x y\nendspcblock\n").contains("too many"));
     assert!(
         error("norom\nspcblock $5000\narch 65816\nendspcblock\n").contains("inside an spcblock")
     );
@@ -415,4 +415,40 @@ fn super_fx_in_asar_and_in_objects() {
     assert_eq!(relocations.len(), 2);
     assert_eq!(relocations[0].offset, 1);
     assert_eq!(relocations[1].offset, 4);
+}
+
+#[test]
+fn custom_spcblocks_are_checked_as_asar_checks_them_and_then_refused() {
+    let error = |text: &str| asar(text).unwrap_err().remove(0);
+    let has = |text: &str, part: &str| {
+        let e = error(text);
+        assert!(e.contains(part), "{text:?}: {e}");
+    };
+    // The block type.
+    has(
+        "norom\nspcblock $5000 custom\nendspcblock\n",
+        "must name a macro",
+    );
+    has(
+        "norom\nspcblock $5000 weird\nendspcblock\n",
+        "unknown `spcblock` type",
+    );
+    has(
+        "norom\nspcblock $5000 nspc thing\nendspcblock\n",
+        "fourth argument",
+    );
+    // The macro.
+    has(
+        "norom\nspcblock $5000 custom nothere\nendspcblock\n",
+        "does not exist",
+    );
+    let with = |header: &str| {
+        format!("norom\nmacro {header}\n nop\nendmacro\nspcblock $5000 custom m\nendspcblock\n")
+    };
+    has(&with("m(a, b, c)"), "must be variadic");
+    has(&with("m(a, b, ...)"), "three fixed arguments");
+    // A macro that would do: still refused, as asar has not built this yet.
+    has(&with("m(a, b, c, ...)"), "not supported");
+    // `nspc` can be named.
+    assert!(asar("norom\nspcblock $5000 nspc\nnop\nendspcblock\n").is_ok());
 }
