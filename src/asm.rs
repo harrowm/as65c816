@@ -18,8 +18,8 @@ use crate::encode::encode;
 use crate::expr::{BinOp, Env, EvalError, Expr};
 use crate::layout::Layout;
 use crate::lower::{
-    Candidate, DataItem, Index, IndirectKind, Instr, Item, LinkKind, Loc, Operand, ParseCache,
-    SourceFile, Stmt, WidthChange, lower,
+    Candidate, DataItem, Index, IndirectKind, Instr, Item, LinkKind, Loc, MessagePiece, Operand,
+    ParseCache, SourceFile, Stmt, WidthChange, lower,
 };
 use crate::object::{AddrSize, Ex, Export, Import, Object, Reloc, RelocKind, Section};
 use crate::opcodes_ext::Force;
@@ -391,6 +391,8 @@ struct Pass<'a> {
     /// mirrors), the dp base, the bank assumed for code (-1: the one it is in), and whether the
     /// free space block being filled is for code.
     opt_dp: u8,
+    /// Warnings switched off (`warnings disable`), by lower-case name.
+    warn_off: Vec<String>,
     opt_addr: u8,
     dp_base: i64,
     opt_bank: i64,
@@ -539,6 +541,7 @@ impl<'a> Pass<'a> {
             base_stack: Vec::new(),
             bank_check: Some(false),
             opt_dp: 0,
+            warn_off: Vec::new(),
             opt_addr: 0,
             dp_base: 0,
             opt_bank: -1,
@@ -866,6 +869,16 @@ impl<'a> Pass<'a> {
         }
     }
 
+    /// Whether the warning called `name` (lower case, as `warnings disable` names it) is on.
+    fn warns(&self, name: &str) -> bool {
+        !self.warn_off.iter().any(|w| w == name)
+    }
+
+    fn warning(&mut self, code: &'static str, message: impl Into<String>, loc: Loc) {
+        self.diags
+            .push(Diagnostic::warning(code, message).with_span(loc.span()));
+    }
+
     fn error(&mut self, code: &'static str, message: impl Into<String>, loc: Loc) {
         self.diags
             .push(Diagnostic::error(code, message).with_span(loc.span()));
@@ -1180,6 +1193,34 @@ impl<'a> Pass<'a> {
                     }
                 }
             }
+            Item::Warnings(off) => self.warn_off.clone_from(off),
+            Item::Message { warn, pieces } => {
+                if self.last && (!warn || self.warns("wwarn_command")) {
+                    let mut text = String::new();
+                    for piece in pieces {
+                        match piece {
+                            MessagePiece::Text(t) => text.push_str(t),
+                            MessagePiece::Number(expr, radix, digits) => {
+                                let Some((value, _)) = self.eval(expr, loc) else {
+                                    return;
+                                };
+                                let shown = match radix {
+                                    16 => format!("{value:X}"),
+                                    2 => format!("{value:b}"),
+                                    _ => value.to_string(),
+                                };
+                                text.push_str(&format!("{shown:0>digits$}"));
+                            }
+                        }
+                    }
+                    let diagnostic = if *warn {
+                        Diagnostic::warning("W0100", text)
+                    } else {
+                        Diagnostic::new(Severity::Note, "N0100", text)
+                    };
+                    self.diags.push(diagnostic.with_span(loc.span()));
+                }
+            }
             Item::Assert(cond, message) => {
                 if let Some((value, unresolved)) = self.eval(cond, loc)
                     && !unresolved
@@ -1321,6 +1362,21 @@ impl<'a> Pass<'a> {
                         self.error(
                             "E0012",
                             format!("{value} does not fit in a {}-byte operand", field.width),
+                            loc,
+                        );
+                    } else if !fits
+                        && !unresolved
+                        && self.last
+                        && !reloc
+                        && self.warns("wvalue_cut")
+                    {
+                        self.warning(
+                            "W0101",
+                            format!(
+                                "${value:X} does not fit in {} byte(s): the low {} are used",
+                                field.width,
+                                if field.width == 1 { "byte" } else { "bytes" }
+                            ),
                             loc,
                         );
                     }

@@ -247,6 +247,14 @@ pub(crate) enum Item {
     Pad(Expr, Vec<u8>),
     /// asar's `assert`: an error if the condition is false.
     Assert(Expr, String),
+    /// asar's `warn` (a warning) and `print` (a note): text and numbers, shown on the last pass.
+    Message {
+        warn: bool,
+        pieces: Vec<MessagePiece>,
+    },
+    /// The warnings that are switched off from here on (`warnings disable Wname`), by lower-case
+    /// name.
+    Warnings(Vec<String>),
     Segment(String),
     Data {
         width: u8,
@@ -352,7 +360,8 @@ pub(crate) fn lower(
         asar_structs: HashMap::new(),
         char_table: HashMap::new(),
         macro_rest: Vec::new(),
-        warn_depth: 0,
+        warn_stack: Vec::new(),
+        warn_off: Vec::new(),
         xkas: false,
         macro_calls: 0,
         repeat_next: None,
@@ -392,7 +401,7 @@ pub(crate) fn lower(
     }
     lowerer.file(entry, None, None);
     lowerer.asar_spc_finish();
-    if lowerer.warn_depth > 0 {
+    if !lowerer.warn_stack.is_empty() {
         lowerer.error("E0003", "`warnings push` without a `warnings pull`", None);
     }
     Lowered {
@@ -568,7 +577,9 @@ struct Lowerer<'a> {
     /// The extra arguments (`...`) of the macros being run.
     macro_rest: Vec<Vec<String>>,
     /// `warnings push` without `pull` yet.
-    warn_depth: usize,
+    warn_stack: Vec<Vec<String>>,
+    /// The warnings that are switched off now.
+    warn_off: Vec<String>,
     /// asar's `;@xkas` mode, and a `rep N` waiting for the statement it repeats.
     xkas: bool,
     /// How many macros asar has run (each one's `?labels` are its own).
@@ -577,6 +588,14 @@ struct Lowerer<'a> {
     /// asar: where the last `org` or `base` put the program counter (a struct without an
     /// address starts there).
     struct_pos: i64,
+}
+
+/// One part of a `print` or `warn`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MessagePiece {
+    Text(String),
+    /// A number: in this radix (2, 10 or 16), at least this many digits.
+    Number(Expr, u32, usize),
 }
 
 fn is_expr(kind: SyntaxKind) -> bool {

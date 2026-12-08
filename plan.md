@@ -710,3 +710,19 @@ Made without asking, while the work was unattended. Each is easy to change.
 18. **Language server:** completion offers the instructions of the CPU in force at the end of the
     file, and hover shows the forms of an instruction of the CPU in force at the cursor (the last
     `.arch name` or `arch name` line before it). Diagnostics already came from the assembler.
+
+### asar warnings and messages (done)
+
+19. **`warn` and `print`** are shown (they were accepted and ignored). `warn "text"` is a warning
+    (`W0100`) and `print` is a note (`N0100`), both given once, on the last pass, with the line of the
+    directive. Arguments are strings, and numbers as `dec(x)`, `hex(x)`, `hex(x,4)` (minimum digits),
+    `bin(x)`, or a bare expression (decimal). Not done: asar's other print functions (`double`,
+    `round`, `sqrt` for printing), and `\` escapes other than `\"`.
+20. **A value that does not fit** in a field of an SPC700 or Super FX instruction, in asar's dialect, is
+    now a warning (`W0101`, name `Wvalue_cut`) saying which bytes are used, where decision 15 cut it
+    silently. Native mode is unchanged (an error). Data directives (`db $123`) are still an error in
+    both dialects.
+21. **`warnings push|pull|disable|enable`** work by name: `Wwarn_command` is `warn`, `Wvalue_cut` is
+    ours (asar has no name for this one because it handles these CPUs differently), and the codes
+    (`W0100`, `W0101`) are accepted too. Other names are accepted and have no effect. `warnings pull`
+    without a `push` is an error, as before.

@@ -1083,17 +1083,18 @@ impl Lowerer<'_> {
                     .split_whitespace()
                     .map(str::to_ascii_lowercase)
                     .collect();
-                if word == "warnings" && words.first().is_some_and(|w| w == "push") {
-                    self.warn_depth += 1;
-                } else if word == "warnings" && words.first().is_some_and(|w| w == "pull") {
-                    if self.warn_depth == 0 {
-                        self.error(
-                            "E0003",
-                            "`warnings pull` without a `warnings push`",
-                            Some(loc),
-                        );
-                    } else {
-                        self.warn_depth -= 1;
+                if word == "warnings" {
+                    self.asar_warnings(&words, ctx, current, loc);
+                } else if matches!(word.as_str(), "warn" | "print") {
+                    self.flush(ctx, current);
+                    if let Some(pieces) = self.message_pieces(rest, loc) {
+                        self.stmts.push(Stmt {
+                            loc,
+                            item: Item::Message {
+                                warn: word == "warn",
+                                pieces,
+                            },
+                        });
                     }
                 } else if word == "check" && words.first().is_some_and(|w| w == "bankcross") {
                     let check = match words.get(1).map(String::as_str) {
@@ -1531,6 +1532,84 @@ impl Lowerer<'_> {
     }
 
     /// `spcblock address [nspc]`
+    /// `warnings push|pull|disable Wname|enable Wname`.
+    fn asar_warnings(&mut self, words: &[String], ctx: &mut Ctx, current: &str, loc: Loc) {
+        let name = |w: Option<&String>| {
+            let w = w.map(String::as_str).unwrap_or_default();
+            match w {
+                "w0100" => "wwarn_command".to_string(),
+                "w0101" => "wvalue_cut".to_string(),
+                "w0001" => "wwidth_mismatch".to_string(),
+                other => other.to_string(),
+            }
+        };
+        match words.first().map(String::as_str) {
+            Some("push") => self.warn_stack.push(self.warn_off.clone()),
+            Some("pull") => match self.warn_stack.pop() {
+                Some(off) => self.warn_off = off,
+                None => self.error(
+                    "E0003",
+                    "`warnings pull` without a `warnings push`",
+                    Some(loc),
+                ),
+            },
+            Some("disable") => {
+                let n = name(words.get(1));
+                if !self.warn_off.contains(&n) {
+                    self.warn_off.push(n);
+                }
+            }
+            Some("enable") => {
+                let n = name(words.get(1));
+                self.warn_off.retain(|w| *w != n);
+            }
+            _ => return,
+        }
+        self.flush(ctx, current);
+        self.stmts.push(Stmt {
+            loc,
+            item: Item::Warnings(self.warn_off.clone()),
+        });
+    }
+
+    /// The arguments of `print` or `warn`: strings, and numbers (`hex(x)`, `hex(x,4)`, `dec(x)`,
+    /// `bin(x)`, or an expression, which is written in decimal).
+    fn message_pieces(&mut self, rest: &str, loc: Loc) -> Option<Vec<MessagePiece>> {
+        let mut pieces = Vec::new();
+        for arg in Self::split_args(rest) {
+            if arg.is_empty() {
+                continue;
+            }
+            if let Some(text) = arg.strip_prefix('"').and_then(|a| a.strip_suffix('"')) {
+                pieces.push(MessagePiece::Text(text.replace("\\\"", "\"")));
+                continue;
+            }
+            let lower = arg.to_ascii_lowercase();
+            let call = ["hex", "dec", "bin"].iter().find_map(|f| {
+                let inner = lower.strip_prefix(f)?.trim_start().strip_prefix('(')?;
+                let inner = inner.strip_suffix(')')?;
+                Some((
+                    *f,
+                    arg[arg.len() - inner.len() - 1..arg.len() - 1].to_string(),
+                ))
+            });
+            let (radix, inner) = match call {
+                Some(("hex", inner)) => (16, inner),
+                Some(("bin", inner)) => (2, inner),
+                Some((_, inner)) => (10, inner),
+                None => (10, arg.clone()),
+            };
+            let parts = Self::split_args(&inner);
+            let expr = self.expr_text(parts.first()?, loc)?;
+            let digits = match parts.get(1) {
+                Some(d) => d.trim().parse::<usize>().ok()?,
+                None => 0,
+            };
+            pieces.push(MessagePiece::Number(expr, radix, digits));
+        }
+        Some(pieces)
+    }
+
     fn asar_spcblock(&mut self, rest: &str, loc: Loc) {
         let words: Vec<&str> = rest.split_whitespace().collect();
         let (address, kind) = match words.as_slice() {
