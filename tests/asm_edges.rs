@@ -175,3 +175,52 @@ fn a_section_that_aligns_asks_the_linker_for_the_common_multiple() {
         15
     );
 }
+
+fn error_count(source: &str, options: &Options) -> usize {
+    let mut loader = MemoryLoader::new();
+    loader.insert("main.s", source.as_bytes());
+    let mut sink = Diagnostics::new();
+    let assembly = assemble("main.s", &loader, &mut sink, options);
+    let reported = sink
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .count();
+    assert_eq!(assembly.errors, reported, "the count and the reports agree");
+    assembly.errors
+}
+
+#[test]
+fn the_error_count_is_the_number_of_errors() {
+    let options = Options::default();
+    assert_eq!(error_count(".db 1", &options), 0);
+    assert_eq!(error_count(".db 300", &options), 1);
+    assert_eq!(error_count(".db 300\n.db 400\n.db 500", &options), 3);
+    // A mistake the lowering finds stops the count there.
+    assert_eq!(error_count(".bogus\n.db 300", &options), 1);
+    // An object file is made without a layout.
+    let mut both = Options::default();
+    both.object = true;
+    both.layout = Some(Default::default());
+    assert_eq!(error_count(".db 1", &both), 1);
+}
+
+#[test]
+fn each_layout_problem_is_an_error() {
+    use as65c816::layout::{Area, Layout};
+    let area = |name: &str, start| Area {
+        name: name.into(),
+        start,
+        size: 2,
+        ..Default::default()
+    };
+    let mut options = Options::default();
+    options.layout = Some(Layout {
+        areas: vec![area("A", 0x8000), area("B", 0xC000)],
+        segments: vec![("CODE".into(), "A".into()), ("DATA".into(), "B".into())],
+        ..Default::default()
+    });
+    let source = ".segment \"CODE\"\n.db 1,2,3\n.segment \"DATA\"\n.db 1,2,3,4\n";
+    assert_eq!(error_count(source, &options), 2);
+    let fits = ".segment \"CODE\"\n.db 1,2\n.segment \"DATA\"\n.db 1\n";
+    assert_eq!(error_count(fits, &options), 0);
+}
