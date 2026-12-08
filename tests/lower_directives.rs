@@ -255,7 +255,64 @@ fn asar_words_the_native_dialect_accepts_and_ignores() {
 fn power_and_decimal_sums_in_asar_expressions() {
     assert_eq!(values("2**3, 3**2, 2**0", 3), [8, 9, 1]);
     // Math is done in floating point: a sum of decimals that comes out whole is that number.
-    assert_eq!(values("0.5+0.5, 1.5+1.5, 2.25*4, (0.1+0.2)*10, -(0.5+0.5)+3", 5), [1, 3, 9, 3, 2]);
+    assert_eq!(
+        values("0.5+0.5, 1.5+1.5, 2.25*4, (0.1+0.2)*10, -(0.5+0.5)+3", 5),
+        [1, 3, 9, 3, 2]
+    );
     // One that does not is not zero, and keeps its sign.
     assert_eq!(values("0.5+0.25 != 0, 0.1+0.1 > 0", 2), [1, 1]);
+}
+
+fn data(source: &str) -> Vec<u8> {
+    // A ROM of 1 MiB whose byte at offset `i` is `i % 251`.
+    let mut loader = MemoryLoader::new();
+    loader.insert("main.s", source.as_bytes());
+    let mut sink = Diagnostics::new();
+    let mut options = Options::default();
+    options.asar = true;
+    options.rom = Some((0..0x10_0000).map(|i| (i % 251) as u8).collect());
+    let assembly = assemble("main.s", &loader, &mut sink, &options);
+    let messages: Vec<String> = sink.iter().map(|d| d.message.clone()).collect();
+    assert!(assembly.succeeded(), "{messages:?}");
+    assembly.rom.unwrap()
+}
+
+#[test]
+fn address_conversion_and_rom_reads() {
+    let rom = data(
+        "lorom\norg $8000\ndl snestopc($008000), snestopc($018000), pctosnes($0), pctosnes($8000)\n",
+    );
+    assert_eq!(
+        rom[..12],
+        [0, 0, 0, 0, 0x80, 0, 0, 0x80, 0x80, 0, 0x80, 0x81]
+    );
+    // The ROM's bytes at 3, 4, 5, 6 are 3, 4, 5, 6.
+    let rom = data(
+        "lorom\norg $8000\ndb read1($008003), read2($008003)>>8, read3($008003)>>16, read4($008003)>>24\n",
+    );
+    assert_eq!(rom[..4], [3, 4, 5, 6]);
+    // With a default, a read outside the ROM gives it; inside, the value.
+    let rom = data(
+        "lorom\norg $8000\ndb read1($FFFFFF, 7), read1($008001, 7), read2($00FFFF, 8), read4($008000, 9)>>24\n",
+    );
+    assert_eq!(rom[..4], [7, 1, 8, 3]);
+    let rom = data(
+        "lorom\norg $8000\ndb canread1($008000), canread1($FFFFFF), canread2($00FFFF), canread2($0FFFFF), canread3($00FFFE), canread4($00FFFD)\ndb canread($008000, 4), canread($008000, 0), canread($FFFFFF, 1), canread($0FFFFF, 2)\n",
+    );
+    assert_eq!(rom[..10], [1, 0, 0, 0, 0, 0, 1, 1, 0, 0]);
+    assert!(!asar_errors("lorom\norg $8000\ndb read1($FFFFFF)\n", &[]).is_empty());
+}
+
+#[test]
+fn realbase_and_datasize() {
+    let rom = data("lorom\norg $8005\ndb realbase()&$FF, realbase()>>8\n");
+    assert_eq!(rom[5..7], [5, 0x80]);
+    // With `base`, the real address is what the file sees (after the `nop`, one past the start).
+    let rom = data("lorom\norg $8000\nbase $108000\nnop\ndb realbase()&$FF, realbase()>>8\n");
+    assert_eq!(rom[..3], [0xEA, 1, 0x80]);
+    // The distance to the next label above (the last one has all the way up to $FFFFFF).
+    let rom = data(
+        "lorom\norg $8000\na: db 1,2,3\nb: db 4\nc: db datasize(a), datasize(b), datasize(c)&$FF, datasize(c)>>8&$FF\n",
+    );
+    assert_eq!(rom[4..8], [3, 1, 0xFB, 0x7F]);
 }
