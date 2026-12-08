@@ -561,8 +561,9 @@ and the 64 KB limit per segment (OMF allows more with no bank limit).
 
 ## To do (parked)
 
-- **Other CPUs, not done:** `spcblock ... custom macro`; the namespace asar puts
-  labels in inside an `spcblock`; warnings (asar warns about a byte that was cut).
+- Nothing from the earlier list is open. Smaller things noticed along the way: asar's `table` files;
+  `print pc` and `print freespaceuse`; `.warn`/`.print` in the native dialect (accepted and ignored);
+  the mutation survivors listed in the CI run for the first sweep of `src/` (see the workflow summary).
 
 ## Other CPUs: SPC700 and Super FX (done; the design as built)
 
