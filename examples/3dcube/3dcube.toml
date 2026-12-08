@@ -18,3 +18,4 @@ area='MAIN'
 [[segment]]
 name='BSS'
 area='MAIN'
+bss=true

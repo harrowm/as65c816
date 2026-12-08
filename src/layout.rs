@@ -40,6 +40,9 @@ pub struct Layout {
     pub runs: HashMap<String, String>,
     /// Segments that get `__NAME_LOAD__`, `__NAME_RUN__` and `__NAME_SIZE__` symbols.
     pub defines: HashSet<String>,
+    /// Segments that take room in their area but are not written to the image (ld65's `type = bss`):
+    /// the program finds whatever was in memory there.
+    pub uninitialised: HashSet<String>,
 }
 
 impl Layout {

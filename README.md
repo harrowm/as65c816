@@ -126,7 +126,7 @@ area = "ROM"
 
 `as65c816 build game.s --config layout.toml`. Code before any `.segment` stays at its `.org`.
 A segment can also have `start = 0xFFC0` (a fixed address) and `align = 0x100`, and an area `fill = true`
-(padded to its full size in a ROM image).
+(padded to its full size in a ROM image). As in ld65: a segment with `run = "RAM"` is stored in its own area but its labels are addresses in RAM; `define = true` (on a segment or an area) makes the linker define `__NAME_LOAD__`, `__NAME_RUN__`, `__NAME_SIZE__` (areas: `__NAME_START__`, `__NAME_SIZE__`); and `bss = true` keeps a segment's bytes out of the image (it has addresses, but the file ends before it). `-U` / `--auto-import` makes a name used but never defined an import, as with ca65's `-U`, so libSFX's Template links to the same ROM as ca65 and ld65.
 
 ## The project file
 

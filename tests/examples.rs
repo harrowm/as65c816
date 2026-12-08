@@ -467,3 +467,27 @@ fn the_asar_rotozoomer_is_the_same_program_and_draws_the_same_picture() {
     assert_eq!(asar[..native.len()], native[..]);
     rotozoom_checks(&asar[..native.len()]);
 }
+
+#[test]
+fn the_native_programs_with_their_toml_files_are_the_files_ld65_writes() {
+    // The `.toml` layouts mark BSS as not part of the file, as the `.cfg` files do: the file is the
+    // same bytes and the same length as the ca65 one (the BSS is whatever the machine had there).
+    for (dir, name) in [("3dcube", "3dcube"), ("3dsolid", "3dsolid")] {
+        let toml = read(dir, &format!("{name}.toml"));
+        let layout = as65c816::config::parse_layout(&toml).unwrap();
+        let mut options = ca65_options();
+        options.layout = Some(layout);
+        let native = format!("{name}-as65c816.s");
+        let (actual, warnings) = build(&native, &read(dir, &native), &options);
+        assert!(warnings.is_empty(), "{native}: {warnings:?}");
+        let ca65 = format!("{name}-ca65.s");
+        let (with_bss, _) = build(&ca65, &read(dir, &ca65), &ca65_options());
+        let (asar, _) = build(
+            &format!("{name}-asar.asm"),
+            &read(dir, &format!("{name}-asar.asm")),
+            &asar_options(),
+        );
+        assert_eq!(actual.len(), asar.len(), "{native}");
+        assert_eq!(actual[..], with_bss[..actual.len()], "{native}");
+    }
+}

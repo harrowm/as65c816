@@ -55,6 +55,8 @@ struct Config {
     linear_widths: bool,
     object: bool,
     asar: bool,
+    /// Segments whose bytes stay out of the image (see `Layout::uninitialised`).
+    uninitialised: std::rc::Rc<HashSet<String>>,
 }
 
 /// What to assemble for.
@@ -241,6 +243,13 @@ fn assemble_once(
         asar: options.asar,
         rom: options.rom.as_deref().map(Into::into),
         free: FreeState::default(),
+        uninitialised: std::rc::Rc::new(
+            options
+                .layout
+                .as_ref()
+                .map(|l| l.uninitialised.clone())
+                .unwrap_or_default(),
+        ),
     };
     let mut config = config;
     let stmts = lowered.stmts;
@@ -362,6 +371,8 @@ struct Pass<'a> {
     bases: HashMap<String, i64>,
     /// Was a memory layout given? Without one, segments place themselves.
     has_layout: bool,
+    /// Segments whose bytes are not written to the image.
+    uninitialised: std::rc::Rc<HashSet<String>>,
     /// Bytes used so far in each segment.
     sizes: HashMap<String, i64>,
     segment: Option<String>,
@@ -495,6 +506,7 @@ impl<'a> Pass<'a> {
             asar,
             rom,
             free,
+            uninitialised,
         } = config;
         let mut pass = Pass {
             cpu,
@@ -503,6 +515,7 @@ impl<'a> Pass<'a> {
             relocatable: HashSet::new(),
             last,
             has_layout: bases.is_some(),
+            uninitialised,
             symbols: symbols_in.clone(),
             defined: HashSet::new(),
             floors,
@@ -959,7 +972,12 @@ impl<'a> Pass<'a> {
             {
                 advance += 0x8000;
             }
-        } else if self.last {
+        } else if self.last
+            && !self
+                .segment
+                .as_ref()
+                .is_some_and(|name| self.uninitialised.contains(name))
+        {
             // An address past u32 cannot be placed: `place` refuses it as out of range.
             let address = u32::try_from(self.pc - self.shift).unwrap_or(u32::MAX);
             if let Err(e) = self.image.place(address, bytes) {
