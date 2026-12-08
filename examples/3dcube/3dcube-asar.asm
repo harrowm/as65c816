@@ -224,7 +224,11 @@ MainLoop:
         jsr CleanupSHR
         sec
         xce                 ; Back to 6502 emulation mode
-        rts
+        jsr $BF00             ; ProDOS 8: QUIT, back to the program that started this one
+        db $65
+        dw QuitParms
+QuitParms:
+        db 4, 0, 0, 0, 0, 0, 0
 
 ; ============================================================================
 ; InitSHR: Enable 320x200 Super Hi-Res Graphics & Set Palette

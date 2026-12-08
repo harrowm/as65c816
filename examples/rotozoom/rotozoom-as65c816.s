@@ -175,7 +175,11 @@ MainLoop:
         sta NEWVIDEO
         sec
         xce
-        rts
+        jsr $BF00             ; ProDOS 8: QUIT, back to the program that started this one
+        .byte $65
+        .word QuitParms
+QuitParms:
+        .byte 4, 0, 0, 0, 0, 0, 0
 
 ; ---- Super Hi-Res on, palettes and screen cleared ---------------------------
 InitSHR:
