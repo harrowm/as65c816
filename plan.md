@@ -561,9 +561,73 @@ and the 64 KB limit per segment (OMF allows more with no bank limit).
 
 ## To do (parked)
 
-- **asar: SPC700 and Super FX.** `--asar` does not read `arch spc700`, `arch superfx`, `spcblock`,
-  or SPC700 inline code. Eight tests in asar's own suite need them (`arch-spc700`, `arch-superfx`,
-  `spcblock`, `spc-inline`, `spcsynonyms`, `db-spc`, `archswitch`, `opcodesize`); they are left out
-  on purpose for now. SPC700 (the SNES audio CPU) is the more useful of the two.
+- **asar: SPC700 and Super FX.** Parked; the design is in "Other CPUs" at the end of this file. SPC700
+  (the SNES audio CPU) is the more useful of the two.
 - **Windows: the language server reads POSIX `file://` URIs only** (`path_of_uri`); `tests/lsp.rs`
   `an_included_file_is_assembled_from_the_projects_entry` is skipped there until drive paths are handled.
+
+## Other CPUs: SPC700 and Super FX (design, not started)
+
+`--asar` does not read `arch spc700`, `arch superfx`, `spcblock` or SPC700 inline code. Eight tests in
+asar's own suite need them (`arch-spc700`, `arch-superfx`, `spcblock`, `spc-inline`, `spcsynonyms`,
+`db-spc`, `archswitch`, `opcodesize`).
+
+### What the survey found
+
+Neither CPU is a 6502 relative, so the 65816 tables cannot be reused. SPC700 has about 256 opcodes with
+its own modes (`dp+X`, `[dp+X]`, `[dp]+Y`, `dp.bit`, `mem.bit,C`, `YA`, `(X)+`, `!abs`) and some
+three-byte forms with a branch offset last (`bbs dp.bit,rel`). Super FX has about 100 instructions on 16
+registers, with prefix bytes (`alt1`/`alt2`/`alt3`, `to`/`from`/`with`) in front of the opcode.
+
+The 65816 is wired in at four places; the rest is already CPU-neutral.
+
+| Where | What is 65816-specific | Size |
+|---|---|---|
+| `m65c816-isa` crate | `Mnemonic`, `Mode`, `CpuLevel`, the opcode table | used in `asm.rs` (87 places), `snes.rs` (24), `lower.rs` (22), `disasm.rs` (18), `encode.rs` (15) |
+| `parser.rs` `operand()` | the operand grammar: `#`, `( )`, `[ ]`, `,x ,y ,s`, block move | about 120 lines, five `Operand*` node kinds |
+| `lower.rs` `instruction()` / `operand()` | `Item::Instr(Instr { Mnemonic, Mode, .. })`, asar pseudo-ops, `brk` signature byte | about 200 lines |
+| `asm.rs` `select()` / `branch()` / width state | choosing dp, abs or long from the value, `.a8`/`.i16` tracking, branch range | about 400 lines (1404-1800) |
+
+Shared as they are: lexer, expressions, the rowan tree, macros, `.if`, `.include`, labels and scopes,
+sections, the layout fixed point, relocations (a 1-byte relative branch is the same `Branch` kind for all
+three CPUs), the object format, the linker, ROM mappers, free space, listings and the asar driver. The
+disassembler, formatter and language server stay 65816-only and pass other-CPU lines through.
+
+### Design: arch modules that produce encoding candidates, not a trait over the whole pipeline
+
+A `Cpu` trait with the 65816 behind it would make that path generic for one real user, and it has many
+special cases (width tracking, `mvn`, asar pseudo-ops) that do not generalise. Instead:
+
+1. **`Arch` enum** (`W65816`, `Spc700`, `SuperFx`) in the lowerer, set by a new `Item::Arch`. Sources:
+   asar `arch spc700|superfx|65816`, a native `.arch` directive, and `--arch` on the CLI and project file.
+   The default stays the 65816, so existing code is unchanged.
+2. **Raw operand node.** When the arch is not the 65816 the parser takes the operand as one `OperandRaw`
+   node (the tokens to the end of the line). The 65816 grammar is untouched.
+3. **`src/arch/{mod,spc700,superfx}.rs`.** Each exposes `encode(mnemonic, operand_text)` returning
+   candidates: the opcode bytes plus fields `Field { expr, width: 1|2, kind: Value | Rel8 | DpBit }`.
+   Operand sub-expressions go through the existing expression parser. Tables are `const` data (about 256
+   and 100 rows) with one small shared pattern matcher, so a new mnemonic is a table row.
+4. **One new item in `asm.rs`: `Item::Fields { candidates }`.** It evaluates the fields, picks the
+   smallest candidate that fits (dp before abs, with the same per-instruction floor the 65816 path uses
+   so layout converges), emits the bytes, and records relocations through the existing path. About 100
+   lines, and the only change to `asm.rs`.
+5. **asar driver** (`src/lower/asar.rs`): `arch`, `spcblock`/`endspcblock` (a block with its length and
+   address in front and its own `base`), and `spc700-inline`, which switches arch for a region of a 65816
+   file. These are text rewrites, the way `autoclean` is done.
+
+### Steps (each ends with the suite and CI green)
+
+1. **Seam.** `Arch`, `Item::Arch`, `OperandRaw`, `Item::Fields`, with a one-instruction test arch. 65816
+   output must stay byte-identical; the existing suite is the check.
+2. **SPC700.** Tables, pattern matcher, relative branches, `dp.bit`, `.b/.w` suffixes (`opcodesize`),
+   `spcsynonyms`; then `spcblock` and inline.
+3. **Super FX.** Tables, prefix handling, `lms`/`sms` scaled offsets, `ibt`/`iwt`.
+4. **asar `arch` switching** across macros and `incsrc` (`archswitch`); un-skip the eight tests.
+
+### Open questions
+
+- Whether a prefix byte is its own line in listings or part of its instruction's line.
+- Tables as `const` arrays first; generate them from a data file only if they prove error-prone.
+- Estimate: 1,200 to 1,800 lines with tests, of which the seam is about 250. The risk is in step 1: if
+  `lower.rs` and `asm.rs` assume `Item::Instr` more than this survey shows, that step grows. Steps 2 to 4
+  are table work.
