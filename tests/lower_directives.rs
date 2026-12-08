@@ -316,3 +316,30 @@ fn realbase_and_datasize() {
     );
     assert_eq!(rom[4..8], [3, 1, 0xFB, 0x7F]);
 }
+
+#[test]
+fn asar_immediates_and_width_tracking() {
+    let rom = |source: &str| data(&format!("lorom\norg $8000\n{source}\n"));
+    // `sep`'s operand is one byte: it cannot be written with more than two digits.
+    assert!(!asar_errors("lorom\norg $8000\nsep #$001\n", &[]).is_empty());
+    assert_eq!(rom("sep #$30")[..2], [0xE2, 0x30]);
+    // `rep #$20` makes the accumulator 16 bits and leaves the index registers alone.
+    assert_eq!(
+        rom("sep #$30\nrep #$20\nlda #$1234\nldx #$12")[..8],
+        [0xE2, 0x30, 0xC2, 0x20, 0xA9, 0x34, 0x12, 0xA2]
+    );
+    assert_eq!(
+        rom("rep #$10\nlda.b #$12\nldx #$1234")[..7],
+        [0xC2, 0x10, 0xA9, 0x12, 0xA2, 0x34, 0x12]
+    );
+    // `sep #$10` sets the index registers to 8 bits and leaves the accumulator.
+    assert_eq!(
+        rom("rep #$30\nsep #$10\nldx #$12\nlda #$1234")[..9],
+        [0xC2, 0x30, 0xE2, 0x10, 0xA2, 0x12, 0xA9, 0x34, 0x12]
+    );
+    // A computed immediate keeps its low 16 bits.
+    assert_eq!(
+        rom("rep #$20\nlda #lab-$9000\nlab:")[..5],
+        [0xC2, 0x20, 0xA9, 0x05, 0xF0]
+    );
+}

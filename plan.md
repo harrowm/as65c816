@@ -760,3 +760,26 @@ Made without asking, while the work was unattended. Each is easy to change.
     test `an_included_file_is_assembled_from_the_projects_entry` now runs on Windows too, building its
     URIs with `uri_of_path`. I could not run Windows here: if that test fails on the Windows CI job, the
     place to look is how `FsLoader` joins an included path onto a drive path.
+
+## Mutation testing: first partial sweep (Dec 2026)
+
+The first 20-shard run was cancelled about a third of the way through (556 missed, 1,362 caught,
+21 timeouts, 95 unviable; it covered `asm.rs`, `lower.rs`, `freespace.rs`, `expr.rs` and the start of
+the others, and ran on a commit before `tests/asar_sizing.rs`). Decisions:
+
+26. **No more mutation runs, local or remote, until the known misses are fixed** (the user's rule).
+    Tests were written from reading the code, checked with plain `cargo test`, and a few arms were
+    deleted by hand to see that a test fails; nothing was run in bulk.
+27. **`freespace.rs`**: a seeded sweep over every memory map, pinned to one hash (a characterisation
+    test: the port follows libsmw's arithmetic, so any change of an operator changes some answer),
+    plus a boundary test for RATS tags. The sweep keeps the last 8 bytes of every 64 KiB window free,
+    because an aligned search that finds them in use starts at the same place for ever (as libsmw
+    appears to; not checked against asar).
+28. **Equivalent mutants** are excluded by name, not line, in `.cargo/mutants.toml`, each with its
+    reason: uniqueness counters, arms that return what the catch-all returns, linkage words that
+    mean the same as `.global`, ROM-map words with no ROM to see them, and free-space planning with
+    no events.
+29. `promote` (asm.rs) lost its `JSR` arm: `sized` always filtered `JSL` out again, so the arm was
+    dead code.
+30. Windows: file names in the language server are kept with `/` (`Overlay::load`), so an included
+    file found by a joined path matches the open document that is keyed by its URI path.

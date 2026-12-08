@@ -379,3 +379,37 @@ fn a_linkage_directive_must_be_complete() {
     }
     assert!(object("a.s", ".export a: zp, b: far, c\na=1\nb=2\nc=3\n").is_ok());
 }
+
+#[test]
+fn each_kind_of_operand_leaves_its_own_kind_of_hole() {
+    use as65c816::object::RelocKind;
+    let kinds = |source: &str| -> Vec<(RelocKind, u8, u32)> {
+        let object = object("a.s", source).unwrap();
+        object.sections[0]
+            .relocs
+            .iter()
+            .map(|r| (r.kind, r.size, r.offset))
+            .collect()
+    };
+    // An absolute address, a direct-page one, a branch, and an immediate (a low and a wide one).
+    let source = ".import far_away: abs\n.importzp zp\n.segment \"CODE\"\nhere:\n lda far_away\n lda zp\n bne far_away\n lda #<far_away\n rep #$20\n lda #far_away\n";
+    let got = kinds(source);
+    assert_eq!(got.len(), 5, "{got:?}");
+    assert_eq!(got[0], (RelocKind::Address, 2, 1));
+    assert_eq!(got[1], (RelocKind::Value, 1, 4));
+    assert_eq!(got[2].0, RelocKind::Branch);
+    assert_eq!(got[3], (RelocKind::Value, 1, 8));
+    assert_eq!(got[4].0, RelocKind::Value);
+    assert_eq!(got[4].1, 2);
+}
+
+#[test]
+fn a_block_move_in_an_object_needs_constant_banks() {
+    let ok = object("a.s", ".segment \"CODE\"\n mvn $12,$34\n");
+    assert!(ok.is_ok());
+    let error = object(
+        "a.s",
+        ".import b: abs\n.segment \"CODE\"\nhere:\n mvn here,$34\n",
+    );
+    assert_eq!(error.unwrap_err(), ["E0003"]);
+}
