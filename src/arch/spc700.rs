@@ -427,6 +427,337 @@ pub fn encode(
     Ok(Option::None)
 }
 
+/// Whether `name` is an SPC700 instruction.
+pub fn has_mnemonic(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    let is = |n: &str| n == name;
+    IMPLIED.iter().any(|(n, _)| is(n))
+        || ROWS.iter().any(|r| is(r.mnemonic))
+        || ALU.iter().any(|(n, _)| is(n))
+        || ["tcall", "set1", "clr1", "bbs", "bbc", "or1", "and1", "eor1", "mov1", "not1"]
+            .iter()
+            .any(|n| is(n))
+        // `set3`, `bbc5`: the bit as part of the name.
+        || (name.len() > 3
+            && name.ends_with(|c: char| ('0'..='7').contains(&c))
+            && ["set", "clr", "bbs", "bbc"].iter().any(|n| name[..name.len() - 1] == **n))
+}
+
+/// Every SPC700 instruction name, sorted.
+pub fn mnemonics() -> Vec<String> {
+    let mut names: Vec<String> = IMPLIED.iter().map(|(n, _)| (*n).to_string()).collect();
+    names.extend(ROWS.iter().map(|r| r.mnemonic.to_string()));
+    names.extend(ALU.iter().map(|(n, _)| (*n).to_string()));
+    names.extend(
+        [
+            "tcall", "set1", "clr1", "bbs", "bbc", "or1", "and1", "eor1", "mov1", "not1",
+        ]
+        .map(String::from),
+    );
+    names.sort();
+    names.dedup();
+    names
+}
+
+/// How the forms of an instruction are written, with `~` standing for what the shape says it is.
+pub fn forms(name: &str) -> Vec<super::Form> {
+    let name = name.to_ascii_lowercase();
+    let fixed = |syntax: &str, opcode: &str, bytes: usize| super::Form {
+        syntax: syntax.to_string(),
+        opcode: opcode.to_string(),
+        bytes,
+    };
+    match name.as_str() {
+        "tcall" => return vec![fixed("tcall n", "n1 (n = 0 to 15)", 1)],
+        "set1" | "clr1" => {
+            let base = if name == "set1" { "02" } else { "12" };
+            return vec![fixed(
+                &format!("{name} dp.bit"),
+                &format!("{base} + bit*20"),
+                2,
+            )];
+        }
+        "bbs" | "bbc" => {
+            let base = if name == "bbs" { "03" } else { "13" };
+            return vec![fixed(
+                &format!("{name} dp.bit,label"),
+                &format!("{base} + bit*20"),
+                3,
+            )];
+        }
+        "or1" => {
+            return vec![
+                fixed("or1 c,addr.bit", "0A", 3),
+                fixed("or1 c,!addr.bit", "2A", 3),
+            ];
+        }
+        "and1" => {
+            return vec![
+                fixed("and1 c,addr.bit", "4A", 3),
+                fixed("and1 c,!addr.bit", "6A", 3),
+            ];
+        }
+        "eor1" => return vec![fixed("eor1 c,addr.bit", "8A", 3)],
+        "not1" => return vec![fixed("not1 addr.bit", "EA", 3)],
+        "mov1" => {
+            return vec![
+                fixed("mov1 c,addr.bit", "AA", 3),
+                fixed("mov1 addr.bit,c", "CA", 3),
+            ];
+        }
+        _ => {}
+    }
+    let table = decode_table();
+    let mut out = Vec::new();
+    for (opcode, entry) in table.iter().enumerate() {
+        let Some(entry) = entry else { continue };
+        if entry.mnemonic != name {
+            continue;
+        }
+        let word = |n: usize| match entry.shape {
+            Word(_) => "addr",
+            Rel(_) => "label",
+            ByteRel if n == 1 => "label",
+            _ => "dp",
+        };
+        let operands: Vec<String> = entry
+            .patterns
+            .iter()
+            .enumerate()
+            .map(|(i, p)| p.replace('~', word(i)))
+            .collect();
+        let bytes = match entry.shape {
+            None => 1,
+            Byte(_) | Rel(_) => 2,
+            _ => 3,
+        };
+        out.push(super::Form {
+            syntax: if operands.is_empty() {
+                name.clone()
+            } else {
+                format!("{name} {}", operands.join(","))
+            },
+            opcode: format!("{opcode:02X}"),
+            bytes,
+        });
+    }
+    out
+}
+
+/// A register, or register form, that is written in lower case.
+pub fn is_register_text(word: &str) -> bool {
+    matches!(
+        word.to_ascii_lowercase().as_str(),
+        "a" | "x" | "y" | "ya" | "sp" | "c" | "p" | "(x)" | "(y)" | "(x+)"
+    )
+}
+
+/// How one opcode reads, for the disassembler: built from the same tables as the encoder, so the
+/// two cannot drift apart.
+struct Decoded {
+    mnemonic: String,
+    /// The long form of an instruction that has a short one: written `.w`, so that an address
+    /// below $100 is not assembled short.
+    long: bool,
+    patterns: &'static [&'static str],
+    shape: Shape,
+}
+
+fn decode_table() -> &'static [Option<Decoded>; 256] {
+    use std::sync::OnceLock;
+    static TABLE: OnceLock<[Option<Decoded>; 256]> = OnceLock::new();
+    TABLE.get_or_init(|| {
+        let mut table: [Option<Decoded>; 256] = std::array::from_fn(|_| Option::None);
+        let mut put = |opcode: u8,
+                       mnemonic: &str,
+                       patterns: &'static [&'static str],
+                       shape: Shape,
+                       long: bool| {
+            let slot = &mut table[usize::from(opcode)];
+            if slot.is_none() {
+                *slot = Some(Decoded {
+                    mnemonic: mnemonic.to_string(),
+                    long,
+                    patterns,
+                    shape,
+                });
+            }
+        };
+        for &(name, opcode) in IMPLIED {
+            put(opcode, name, &[], None, false);
+        }
+        for row in ROWS {
+            put(row.opcode, row.mnemonic, row.patterns, row.shape, false);
+            if let Sized(n) = row.shape {
+                put(row.opcode, row.mnemonic, row.patterns, Byte(n), false);
+                put(row.alt, row.mnemonic, row.patterns, Word(n), true);
+            }
+        }
+        for &(name, base) in &ALU {
+            for row in alu_rows(base) {
+                put(row.opcode, name, row.patterns, row.shape, false);
+                if let Sized(n) = row.shape {
+                    put(row.opcode, name, row.patterns, Byte(n), false);
+                    put(row.alt, name, row.patterns, Word(n), true);
+                }
+            }
+        }
+        table
+    })
+}
+
+/// The bit instructions that are not in the table: `(text, length)` of the instruction at the
+/// start of `bytes`.
+fn bit_instruction(bytes: &[u8], address: u32) -> Option<(String, usize)> {
+    let op = bytes[0];
+    let bit = op >> 5;
+    let need = |n: usize| (bytes.len() >= n).then_some(());
+    let target = |len: usize, offset: u8| {
+        (address
+            .wrapping_add(len as u32)
+            .wrapping_add(i32::from(offset as i8) as u32))
+            & 0xFFFF
+    };
+    match op & 0x1F {
+        0x01 => Some((format!("tcall {}", op >> 4), 1)),
+        0x02 | 0x12 => {
+            need(2)?;
+            let name = if op & 0x10 == 0 { "set1" } else { "clr1" };
+            Some((format!("{name} ${:02X}.{bit}", bytes[1]), 2))
+        }
+        0x03 | 0x13 => {
+            need(3)?;
+            let name = if op & 0x10 == 0 { "bbs" } else { "bbc" };
+            Some((
+                format!(
+                    "{name} ${:02X}.{bit},${:04X}",
+                    bytes[1],
+                    target(3, bytes[2])
+                ),
+                3,
+            ))
+        }
+        _ => {
+            let name = match op {
+                0x0A => "or1 c,",
+                0x2A => "or1 c,!",
+                0x4A => "and1 c,",
+                0x6A => "and1 c,!",
+                0x8A => "eor1 c,",
+                0xAA => "mov1 c,",
+                0xCA => "mov1 ",
+                0xEA => "not1 ",
+                _ => return Option::None,
+            };
+            need(3)?;
+            let word = u16::from_le_bytes([bytes[1], bytes[2]]);
+            let tail = if op == 0xCA { ",c" } else { "" };
+            Some((
+                format!("{name}${:04X}.{}{tail}", word & 0x1FFF, word >> 13),
+                3,
+            ))
+        }
+    }
+}
+
+/// The instruction at the start of `bytes`, as source, and how many bytes it takes. `None` if the
+/// bytes end in the middle of it. An opcode that is not an instruction comes out as `.db`.
+pub fn disassemble(bytes: &[u8], address: u32) -> Option<(String, usize)> {
+    let op = *bytes.first()?;
+    if let Some(found) = bit_instruction(bytes, address) {
+        return Some(found);
+    }
+    if matches!(op & 0x1F, 0x01..=0x03 | 0x12 | 0x13)
+        || matches!(op, 0x0A | 0x2A | 0x4A | 0x6A | 0x8A | 0xAA | 0xCA | 0xEA)
+    {
+        return Option::None; // a bit instruction cut short
+    }
+    let Some(entry) = &decode_table()[usize::from(op)] else {
+        return Some((format!(".db ${op:02X}"), 1));
+    };
+    let (len, values): (usize, [Option<String>; 2]) = match entry.shape {
+        None => (1, [Option::None, Option::None]),
+        Byte(n) | Sized(n) => (2, value_at(n, bytes.get(1).map(|b| format!("${b:02X}")))),
+        Word(n) => {
+            let word = bytes
+                .get(1..3)
+                .map(|w| format!("${:04X}", u16::from_le_bytes([w[0], w[1]])));
+            (3, value_at(n, word))
+        }
+        Rel(n) => (
+            2,
+            value_at(
+                n,
+                bytes.get(1).map(|&b| {
+                    format!(
+                        "${:04X}",
+                        address
+                            .wrapping_add(2)
+                            .wrapping_add(i32::from(b as i8) as u32)
+                            & 0xFFFF
+                    )
+                }),
+            ),
+        ),
+        Swap => {
+            let (first, second) = (bytes.get(1)?, bytes.get(2)?);
+            (
+                3,
+                [
+                    Some(format!("${second:02X}")),
+                    Some(format!("${first:02X}")),
+                ],
+            )
+        }
+        ByteRel => {
+            let (byte, rel) = (bytes.get(1)?, bytes.get(2)?);
+            (
+                3,
+                [
+                    Some(format!("${byte:02X}")),
+                    Some(format!(
+                        "${:04X}",
+                        address
+                            .wrapping_add(3)
+                            .wrapping_add(i32::from(*rel as i8) as u32)
+                            & 0xFFFF
+                    )),
+                ],
+            )
+        }
+    };
+    if bytes.len() < len {
+        return Option::None;
+    }
+    let operands: Vec<String> = entry
+        .patterns
+        .iter()
+        .enumerate()
+        .map(|(i, pattern)| match &values[i] {
+            Some(v) => pattern.replace('~', v),
+            Option::None => (*pattern).to_string(),
+        })
+        .collect();
+    let name = if entry.long {
+        format!("{}.w", entry.mnemonic)
+    } else {
+        entry.mnemonic.clone()
+    };
+    let text = if operands.is_empty() {
+        name
+    } else {
+        format!("{name} {}", operands.join(","))
+    };
+    Some((text, len))
+}
+
+/// `value` as operand `n` of two.
+fn value_at(n: usize, value: Option<String>) -> [Option<String>; 2] {
+    let mut out = [Option::None, Option::None];
+    out[n] = value;
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

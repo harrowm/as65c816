@@ -561,8 +561,7 @@ and the 64 KB limit per segment (OMF allows more with no bank limit).
 
 ## To do (parked)
 
-- **Other CPUs, not done:** a disassembler, formatter and language-server knowledge of the SPC700 and
-  Super FX (they treat those lines as unknown); `spcblock ... custom macro`; the namespace asar puts
+- **Other CPUs, not done:** `spcblock ... custom macro`; the namespace asar puts
   labels in inside an `spcblock`; warnings (asar warns about a byte that was cut).
 - **Windows: the language server reads POSIX `file://` URIs only** (`path_of_uri`); `tests/lsp.rs`
   `an_included_file_is_assembled_from_the_projects_entry` is skipped there until drive paths are handled.
@@ -690,3 +689,24 @@ Made without asking, while the work was unattended. Each is easy to change.
     grows in a later round, as the 65816's operand sizes do.
 15. **asar mode cuts values silently** for fields of these CPUs (asar warns; warnings from the asar
     dialect are not reported yet). Native mode reports them as errors.
+
+### Tooling for the other CPUs (done)
+
+16. **Disassembler** (`disasm --arch spc700|superfx`, `DisasmOptions::arch`). The SPC700 decode table
+    is built from the encoder's own tables (`ROWS`, `ALU`, `IMPLIED`), so the two cannot drift
+    apart; the bit instructions, `tcall` and the branches that hold a bit number are decoded by
+    hand. The long form of an instruction that also has a short one is written with `.w`
+    (`mov.w a,$0012`), because the native assembler would pick the short form for a small value.
+    The Super FX has no state but the `ALT` prefix, which is joined to the opcode after it
+    (`3D 51` is `adc r1`); `to`, `with` and `from` stay separate lines (`move r1,r2` comes back as
+    `with r2` / `to r1`, which assembles to the same bytes). An opcode that is not an instruction
+    comes out as `.db`. The output starts with `.arch name` so that it assembles as it is, and
+    `tests/arch_disasm.rs` checks that every opcode (with several operand pairs, and after each
+    `ALT` prefix) assembles back to the bytes it came from.
+17. **Formatter** follows `.arch` as the parser does. For these CPUs the mnemonic is lower-cased if
+    it is one of that CPU's (a macro keeps its case), registers are lower-cased (`a`, `ya`, `sp`,
+    `(x+)`, `r12`, `(r3)`, and `+x`/`+y` as an index), operands are separated by a bare comma, and
+    symbols keep their case.
+18. **Language server:** completion offers the instructions of the CPU in force at the end of the
+    file, and hover shows the forms of an instruction of the CPU in force at the cursor (the last
+    `.arch name` or `arch name` line before it). Diagnostics already came from the assembler.

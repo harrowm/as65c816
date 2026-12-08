@@ -30,6 +30,8 @@ use lsp_types::{
 };
 use m65c816_isa::names;
 use m65c816_isa::opcodes::{Mnemonic, Mode, OPCODES, length};
+
+use crate::arch::Arch;
 use rowan::{NodeOrToken, TextSize};
 
 use crate::diag::{Diagnostics, Severity};
@@ -420,20 +422,28 @@ const DIRECTIVES: &[&str] = &[
 
 /// Instructions, directives and the labels of this document.
 pub fn completions(text: &str) -> Vec<CompletionItem> {
+    let arch = arch_at(text, text.len());
     let item = |label: &str, kind| CompletionItem {
         label: label.to_string(),
         kind: Some(kind),
         ..Default::default()
     };
-    let mut items: Vec<CompletionItem> = Mnemonic::ALL
-        .iter()
-        .map(|m| {
-            item(
-                &m.as_str().to_ascii_lowercase(),
-                CompletionItemKind::KEYWORD,
-            )
-        })
-        .collect();
+    let mut items: Vec<CompletionItem> = if arch == Arch::W65816 {
+        Mnemonic::ALL
+            .iter()
+            .map(|m| {
+                item(
+                    &m.as_str().to_ascii_lowercase(),
+                    CompletionItemKind::KEYWORD,
+                )
+            })
+            .collect()
+    } else {
+        arch.mnemonics()
+            .iter()
+            .map(|m| item(m, CompletionItemKind::KEYWORD))
+            .collect()
+    };
     items.extend(
         DIRECTIVES
             .iter()
@@ -686,7 +696,7 @@ pub fn hover(text: &str, position: Position) -> Option<Hover> {
         let doc = directive_doc(&token.text().to_ascii_lowercase())?;
         format!("`{}`: {doc}", token.text())
     } else {
-        instruction_doc(token.text())?
+        instruction_doc(token.text(), arch_at(text, offset))?
     };
     Some(Hover {
         contents: HoverContents::Markup(MarkupContent {
@@ -732,8 +742,42 @@ fn mode_syntax(mode: Mode) -> &'static str {
     }
 }
 
+/// The CPU in force at `offset`: the last `.arch name` (or asar's `arch name`) before it.
+fn arch_at(text: &str, offset: usize) -> Arch {
+    let mut arch = Arch::W65816;
+    for line in text[..offset.min(text.len())].lines() {
+        let code = line.split(';').next().unwrap_or("").trim();
+        let mut words = code.split_whitespace();
+        if let (Some(word), Some(name)) = (words.next(), words.next())
+            && (word.eq_ignore_ascii_case(".arch") || word.eq_ignore_ascii_case("arch"))
+            && let Some(found) = Arch::parse(name)
+        {
+            arch = found;
+        }
+    }
+    arch
+}
+
 /// The forms of an instruction: syntax, opcode and size.
-fn instruction_doc(name: &str) -> Option<String> {
+fn instruction_doc(name: &str, arch: Arch) -> Option<String> {
+    if arch != Arch::W65816 {
+        let forms = arch.forms(name);
+        if forms.is_empty() {
+            return None;
+        }
+        let mut out = format!(
+            "**{}** ({})\n\n| form | opcode | bytes |\n|---|---|---|\n",
+            name.to_ascii_lowercase(),
+            arch.name()
+        );
+        for f in forms {
+            out.push_str(&format!(
+                "| `{}` | `{}` | {} |\n",
+                f.syntax, f.opcode, f.bytes
+            ));
+        }
+        return Some(out);
+    }
     let mnemonic = names::lookup(name)?.mnemonic;
     let mut out = format!(
         "**{}**\n\n| form | opcode | bytes |\n|---|---|---|\n",

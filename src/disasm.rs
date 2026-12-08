@@ -9,6 +9,8 @@ use std::fmt::Write;
 
 use m65c816_isa::opcodes::{Mnemonic, OPCODES, length};
 
+use crate::arch::{Arch, spc700, superfx};
+
 /// How to read the bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DisasmOptions {
@@ -22,6 +24,9 @@ pub struct DisasmOptions {
     pub track: bool,
     /// Add `; address: bytes` comments.
     pub annotate: bool,
+    /// The CPU. The SPC700 and Super FX have no register widths to follow (`m8`, `x8` and `track`
+    /// do nothing), and the text starts with `.arch` so that it assembles as it is.
+    pub arch: Arch,
 }
 
 impl Default for DisasmOptions {
@@ -32,6 +37,7 @@ impl Default for DisasmOptions {
             x8: true,
             track: true,
             annotate: false,
+            arch: Arch::W65816,
         }
     }
 }
@@ -39,6 +45,9 @@ impl Default for DisasmOptions {
 /// The text of the disassembly: a `.org`, width directives where they differ from the
 /// assembler's default of 8 bits, and one instruction per line (lower case).
 pub fn disassemble_bytes(bytes: &[u8], options: &DisasmOptions) -> String {
+    if options.arch != Arch::W65816 {
+        return disassemble_other(bytes, options);
+    }
     let mut out = String::new();
     let _ = writeln!(out, ".org ${:06X}", options.origin);
     let (mut m8, mut x8) = (options.m8, options.x8);
@@ -90,6 +99,43 @@ pub fn disassemble_bytes(bytes: &[u8], options: &DisasmOptions) -> String {
                     x8 = set;
                 }
             }
+        }
+        at += len;
+    }
+    out
+}
+
+/// The SPC700 or Super FX: a sweep with no state but the address.
+fn disassemble_other(bytes: &[u8], options: &DisasmOptions) -> String {
+    let mut out = String::new();
+    let (name, width) = match options.arch {
+        Arch::Spc700 => ("spc700", 4),
+        _ => ("superfx", 6),
+    };
+    let _ = writeln!(out, ".arch {name}");
+    let _ = writeln!(out, ".org ${:0width$X}", options.origin);
+    let mut at = 0usize;
+    while at < bytes.len() {
+        let address = options.origin.wrapping_add(at as u32);
+        let rest = &bytes[at..];
+        let found = match options.arch {
+            Arch::Spc700 => spc700::disassemble(rest, address),
+            _ => superfx::disassemble(rest, address),
+        };
+        let Some((text, len)) = found else {
+            let rest: Vec<String> = rest.iter().map(|b| format!("${b:02X}")).collect();
+            let _ = writeln!(out, "    .db {}", rest.join(", "));
+            break;
+        };
+        if options.annotate {
+            let hex: Vec<String> = rest[..len].iter().map(|b| format!("{b:02X}")).collect();
+            let _ = writeln!(
+                out,
+                "    {text:<24} ; {address:0width$X}: {}",
+                hex.join(" ")
+            );
+        } else {
+            let _ = writeln!(out, "    {text}");
         }
         at += len;
     }

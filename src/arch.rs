@@ -41,6 +41,56 @@ impl Arch {
     }
 }
 
+impl Arch {
+    /// Whether `name` is an instruction of this CPU (in any letter case).
+    pub fn has_mnemonic(self, name: &str) -> bool {
+        match self {
+            Arch::W65816 => m65c816_isa::names::lookup(name).is_some(),
+            Arch::Spc700 => spc700::has_mnemonic(name),
+            Arch::SuperFx => superfx::has_mnemonic(name),
+        }
+    }
+
+    /// Whether `word`, as one whole operand (or the part after a comma), is a register or
+    /// register form that is written in lower case: `a`, `ya`, `(x+)`, `r12`, `(r3)`.
+    pub fn is_register_text(self, word: &str) -> bool {
+        match self {
+            Arch::W65816 => false,
+            Arch::Spc700 => spc700::is_register_text(word),
+            Arch::SuperFx => superfx::is_register_text(word),
+        }
+    }
+}
+
+/// One way an instruction is written, for documentation: the syntax, the opcode bytes in hex
+/// (`3D 51`) and the length in bytes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Form {
+    pub syntax: String,
+    pub opcode: String,
+    pub bytes: usize,
+}
+
+impl Arch {
+    /// Every instruction name of this CPU, in lower case, sorted.
+    pub fn mnemonics(self) -> Vec<String> {
+        match self {
+            Arch::W65816 => Vec::new(),
+            Arch::Spc700 => spc700::mnemonics(),
+            Arch::SuperFx => superfx::mnemonics(),
+        }
+    }
+
+    /// The forms of an instruction.
+    pub fn forms(self, name: &str) -> Vec<Form> {
+        match self {
+            Arch::W65816 => Vec::new(),
+            Arch::Spc700 => spc700::forms(name),
+            Arch::SuperFx => superfx::forms(name),
+        }
+    }
+}
+
 /// What a field of an instruction holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FieldKind {

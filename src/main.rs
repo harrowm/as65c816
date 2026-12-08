@@ -143,6 +143,9 @@ struct DisasmArgs {
     /// Add `; address: bytes` comments.
     #[arg(long)]
     annotate: bool,
+    /// The CPU the bytes are for (default 65816).
+    #[arg(long, value_enum)]
+    arch: Option<ArchName>,
     /// Write the source here (default: standard output).
     #[arg(short, long)]
     output: Option<PathBuf>,
@@ -704,6 +707,7 @@ fn disasm(args: &DisasmArgs) -> ExitCode {
         x8: !args.x16,
         track: !args.no_track,
         annotate: args.annotate,
+        arch: args.arch.map_or_else(Default::default, Into::into),
     };
     let text = disassemble_bytes(&data[skip..end], &options);
     match &args.output {

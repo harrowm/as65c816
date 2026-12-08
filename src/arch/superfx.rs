@@ -316,6 +316,218 @@ fn double(name: &str, first: &str, second: &str) -> Result<Option<Vec<Template>>
     Ok(None)
 }
 
+/// Whether `name` is a Super FX instruction.
+pub fn has_mnemonic(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    IMPLIED.iter().any(|r| r.0 == name)
+        || REGISTER
+            .iter()
+            .chain(NUMBER)
+            .chain(INDIRECT)
+            .any(|r| r.0 == name)
+        || BRANCHES.iter().any(|b| b.0 == name)
+        || [
+            "move", "moves", "moveb", "movew", "ibt", "iwt", "lm", "lms", "sm", "sms", "lea",
+        ]
+        .contains(&name.as_str())
+}
+
+/// Every Super FX instruction name, sorted.
+pub fn mnemonics() -> Vec<String> {
+    let mut names: Vec<String> = IMPLIED.iter().map(|r| r.0.to_string()).collect();
+    names.extend(
+        REGISTER
+            .iter()
+            .chain(NUMBER)
+            .chain(INDIRECT)
+            .map(|r| r.0.to_string()),
+    );
+    names.extend(BRANCHES.iter().map(|b| b.0.to_string()));
+    names.extend(
+        [
+            "move", "moves", "moveb", "movew", "ibt", "iwt", "lm", "lms", "sm", "sms", "lea",
+        ]
+        .map(String::from),
+    );
+    names.sort();
+    names.dedup();
+    names
+}
+
+/// The forms of an instruction.
+pub fn forms(name: &str) -> Vec<super::Form> {
+    let name = name.to_ascii_lowercase();
+    let hex = |prefix: u8, op: u8| {
+        if prefix == 0 {
+            format!("{op:02X}")
+        } else {
+            format!("{prefix:02X} {op:02X}")
+        }
+    };
+    let form = |syntax: String, opcode: String, bytes: usize| super::Form {
+        syntax,
+        opcode,
+        bytes,
+    };
+    let mut out = Vec::new();
+    for &(n, prefix, op) in IMPLIED {
+        if n == name {
+            out.push(form(
+                name.clone(),
+                hex(prefix, op),
+                1 + usize::from(prefix != 0),
+            ));
+        }
+    }
+    let ranged = |rows: &[RegisterRow], shape: &str, out: &mut Vec<super::Form>| {
+        for &(n, prefix, base, low, high) in rows {
+            if n == name {
+                out.push(form(
+                    format!("{name} {}", shape.replace('N', &format!("{low}..{high}"))),
+                    format!("{} + n", hex(prefix, base)),
+                    1 + usize::from(prefix != 0),
+                ));
+            }
+        }
+    };
+    ranged(REGISTER, "rN", &mut out);
+    ranged(NUMBER, "#N", &mut out);
+    ranged(INDIRECT, "(rN)", &mut out);
+    if let Some(&(_, op)) = BRANCHES.iter().find(|b| b.0 == name) {
+        out.push(form(format!("{name} label"), format!("{op:02X}"), 2));
+    }
+    let extra: &[(&str, &str, &str, usize)] = &[
+        ("move", "move rA,rB", "2B 1A (with, to)", 2),
+        ("move", "move rA,#n", "An + n or Fn + n", 2),
+        ("move", "move rA,(addr)", "3D An or 3D Fn", 3),
+        ("move", "move (addr),rA", "3E An or 3E Fn", 3),
+        ("moves", "moves rA,rB", "2A Bn", 2),
+        ("moveb", "moveb rA,(rB)", "1A 3D 4B", 3),
+        ("moveb", "moveb (rA),rB", "BA 3D 3B", 3),
+        ("movew", "movew rA,(rB)", "1A 4B", 2),
+        ("movew", "movew (rA),rB", "BA 3B", 2),
+        ("ibt", "ibt rN,#byte", "An", 2),
+        ("iwt", "iwt rN,#word", "Fn", 3),
+        ("lea", "lea rN,addr", "Fn", 3),
+        ("lm", "lm rN,(addr)", "3D Fn", 4),
+        ("lms", "lms rN,(addr)", "3D An", 3),
+        ("sm", "sm (addr),rN", "3E Fn", 4),
+        ("sms", "sms (addr),rN", "3E An", 3),
+    ];
+    for &(n, syntax, opcode, bytes) in extra {
+        if n == name {
+            out.push(form(syntax.to_string(), opcode.to_string(), bytes));
+        }
+    }
+    out
+}
+
+/// `rN` or `(rN)`: a register, written in lower case.
+pub fn is_register_text(word: &str) -> bool {
+    register(word).is_some() || indirect(word).is_some()
+}
+
+/// What reading one opcode (after an optional `ALT` prefix) gave.
+enum Read {
+    Done(String, usize),
+    /// An instruction that needs more bytes than there are.
+    Cut,
+    /// Not an instruction in this form.
+    No,
+}
+
+fn read(prefix: u8, bytes: &[u8], address: u32) -> Read {
+    // `bytes` starts at the opcode; `skip` is the prefix that came before it.
+    let skip = usize::from(prefix != 0);
+    let op = bytes[0];
+    let done = |text: String, extra: usize| Read::Done(text, skip + 1 + extra);
+    if let Some(&(name, ..)) = IMPLIED.iter().find(|r| r.1 == prefix && r.2 == op) {
+        return done(name.to_string(), 0);
+    }
+    let in_rows = |rows: &[RegisterRow]| {
+        rows.iter().find_map(|&(name, p, base, low, high)| {
+            let n = op.wrapping_sub(base);
+            (p == prefix && op >= base && (low..=high).contains(&n)).then_some((name, n))
+        })
+    };
+    if let Some((name, n)) = in_rows(REGISTER) {
+        return done(format!("{name} r{n}"), 0);
+    }
+    if let Some((name, n)) = in_rows(NUMBER) {
+        return done(format!("{name} #{n}"), 0);
+    }
+    if let Some((name, n)) = in_rows(INDIRECT) {
+        return done(format!("{name} (r{n})"), 0);
+    }
+    let operand = |n: usize| bytes.get(1..=n);
+    match (prefix, op) {
+        (0, 0x05..=0x0F) => {
+            let Some(&[offset]) = operand(1) else {
+                return Read::Cut;
+            };
+            let target = address
+                .wrapping_add(2)
+                .wrapping_add(i32::from(offset as i8) as u32)
+                & 0xFF_FFFF;
+            let name = BRANCHES.iter().find(|b| b.1 == op).map_or("", |b| b.0);
+            done(format!("{name} ${target:04X}"), 1)
+        }
+        (0, 0xA0..=0xAF) => match operand(1) {
+            Some(&[b]) => done(format!("ibt r{},#${b:02X}", op - 0xA0), 1),
+            _ => Read::Cut,
+        },
+        (0, 0xF0..=0xFF) => match operand(2) {
+            Some(&[lo, hi]) => done(
+                format!("iwt r{},#${:04X}", op - 0xF0, u16::from_le_bytes([lo, hi])),
+                2,
+            ),
+            _ => Read::Cut,
+        },
+        (0x3D, 0xA0..=0xAF) => match operand(1) {
+            Some(&[b]) => done(format!("lms r{},(${:04X})", op - 0xA0, u16::from(b) * 2), 1),
+            _ => Read::Cut,
+        },
+        (0x3D, 0xF0..=0xFF) => match operand(2) {
+            Some(&[lo, hi]) => done(
+                format!("lm r{},(${:04X})", op - 0xF0, u16::from_le_bytes([lo, hi])),
+                2,
+            ),
+            _ => Read::Cut,
+        },
+        (0x3E, 0xA0..=0xAF) => match operand(1) {
+            Some(&[b]) => done(format!("sms (${:04X}),r{}", u16::from(b) * 2, op - 0xA0), 1),
+            _ => Read::Cut,
+        },
+        (0x3E, 0xF0..=0xFF) => match operand(2) {
+            Some(&[lo, hi]) => done(
+                format!("sm (${:04X}),r{}", u16::from_le_bytes([lo, hi]), op - 0xF0),
+                2,
+            ),
+            _ => Read::Cut,
+        },
+        _ => Read::No,
+    }
+}
+
+/// The instruction at the start of `bytes`, as source, and how many bytes it takes. `None` if the
+/// bytes end in the middle of it. An `ALT` prefix is joined to the opcode after it (`alt1`,
+/// `add r1` is written `adc r1`); if they do not make an instruction it stands alone.
+pub fn disassemble(bytes: &[u8], address: u32) -> Option<(String, usize)> {
+    let first = *bytes.first()?;
+    if matches!(first, 0x3D..=0x3F) && bytes.len() >= 2 {
+        match read(first, &bytes[1..], address.wrapping_add(1)) {
+            Read::Done(text, len) => return Some((text, len)),
+            Read::Cut => return Option::None,
+            Read::No => {}
+        }
+    }
+    match read(0, bytes, address) {
+        Read::Done(text, len) => Some((text, len)),
+        Read::Cut => Option::None,
+        Read::No => Some((format!(".db ${first:02X}"), 1)),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
