@@ -143,7 +143,6 @@ impl Expr {
         }
     }
 
-    /// Does any symbol this refers to satisfy `f`?
     /// Every name in the expression.
     pub fn names<'e>(&'e self, out: &mut Vec<&'e str>) {
         match self {
@@ -158,6 +157,7 @@ impl Expr {
         }
     }
 
+    /// Does any symbol this refers to satisfy `f`?
     pub fn any_name(&self, f: &impl Fn(&str) -> bool) -> bool {
         match self {
             Expr::Name(name) => f(name),
@@ -578,5 +578,164 @@ mod tests {
         assert_eq!(unescape(r"a\nb\t\r\0\\\'\x"), "a\nb\t\r\0\\'x");
         assert_eq!(unescape("plain"), "plain");
         assert_eq!(unescape("trailing\\"), "trailing\\");
+    }
+
+    fn call(name: &str, args: &[i64]) -> Option<i64> {
+        pure_function(name, args).map(|r| r.unwrap())
+    }
+
+    #[test]
+    fn the_pure_functions() {
+        assert_eq!(call("min", &[3, 7]), Some(3));
+        assert_eq!(call("min", &[7, 3]), Some(3));
+        assert_eq!(call("max", &[3, 7]), Some(7));
+        assert_eq!(call("max", &[7, 3]), Some(7));
+        assert_eq!(call("clamp", &[5, 1, 9]), Some(5));
+        assert_eq!(call("clamp", &[0, 1, 9]), Some(1));
+        assert_eq!(call("clamp", &[12, 1, 9]), Some(9));
+        // The bounds may come in either order.
+        assert_eq!(call("clamp", &[12, 9, 1]), Some(9));
+        assert_eq!(call("clamp", &[0, 9, 1]), Some(1));
+        assert_eq!(call("abs", &[-4]), Some(4));
+        assert_eq!(call("abs", &[4]), Some(4));
+        assert_eq!(call("not", &[0]), Some(1));
+        assert_eq!(call("not", &[5]), Some(0));
+        assert_eq!(call("select", &[1, 10, 20]), Some(10));
+        assert_eq!(call("select", &[0, 10, 20]), Some(20));
+        assert_eq!(call("safediv", &[7, 2, 99]), Some(3));
+        assert_eq!(call("safediv", &[7, 0, 99]), Some(99));
+        for (name, a, b, want) in [
+            ("equal", 2, 2, 1),
+            ("equal", 2, 3, 0),
+            ("notequal", 2, 2, 0),
+            ("notequal", 2, 3, 1),
+            ("less", 2, 3, 1),
+            ("less", 3, 3, 0),
+            ("less", 4, 3, 0),
+            ("lessequal", 2, 3, 1),
+            ("lessequal", 3, 3, 1),
+            ("lessequal", 4, 3, 0),
+            ("greater", 4, 3, 1),
+            ("greater", 3, 3, 0),
+            ("greater", 2, 3, 0),
+            ("greaterequal", 4, 3, 1),
+            ("greaterequal", 3, 3, 1),
+            ("greaterequal", 2, 3, 0),
+            ("and", 1, 1, 1),
+            ("and", 1, 0, 0),
+            ("and", 0, 1, 0),
+            ("and", 0, 0, 0),
+            ("or", 1, 1, 1),
+            ("or", 1, 0, 1),
+            ("or", 0, 1, 1),
+            ("or", 0, 0, 0),
+            ("nand", 1, 1, 0),
+            ("nand", 1, 0, 1),
+            ("nand", 0, 1, 1),
+            ("nand", 0, 0, 1),
+            ("nor", 1, 1, 0),
+            ("nor", 1, 0, 0),
+            ("nor", 0, 1, 0),
+            ("nor", 0, 0, 1),
+            ("xor", 1, 1, 0),
+            ("xor", 1, 0, 1),
+            ("xor", 0, 1, 1),
+            ("xor", 0, 0, 0),
+            // Any non-zero value counts as true, not just 1.
+            ("and", 5, 7, 1),
+            ("or", 5, 0, 1),
+            ("xor", 5, 7, 0),
+        ] {
+            assert_eq!(call(name, &[a, b]), Some(want), "{name}({a}, {b})");
+        }
+        assert_eq!(call("sqrt", &[16]), Some(4));
+        assert_eq!(call("sqrt", &[17]), Some(4));
+        assert_eq!(call("floor", &[-3]), Some(-3));
+        assert_eq!(call("ceil", &[5]), Some(5));
+        assert_eq!(call("round", &[7]), Some(7));
+        // Rounding to a number of places works on the integer (so only negative places change it).
+        assert_eq!(call("round", &[1234, -2]), Some(1200));
+        assert_eq!(call("round", &[1250, -2]), Some(1300));
+        assert_eq!(call("round", &[1234, 0]), Some(1234));
+        assert_eq!(call("round", &[1234, 2]), Some(1234));
+        // The wrong number of arguments, or an unknown name, is not one of these.
+        assert!(pure_function("min", &[1]).is_none());
+        assert!(pure_function("abs", &[1, 2]).is_none());
+        assert!(pure_function("nothing", &[1]).is_none());
+    }
+
+    #[test]
+    fn a_function_call_evaluates_its_arguments() {
+        let call = Expr::Func("max".into(), vec![*num(4), Expr::Name("five".into())]);
+        assert_eq!(eval(&call), Ok(5));
+        let mut names = Vec::new();
+        call.names(&mut names);
+        assert_eq!(names, ["five"]);
+        let sum = Expr::Binary(
+            BinOp::Add,
+            Box::new(Expr::Name("a".into())),
+            Box::new(Expr::Unary(UnOp::Neg, Box::new(Expr::Name("b".into())))),
+        );
+        let mut names = Vec::new();
+        sum.names(&mut names);
+        assert_eq!(names, ["a", "b"]);
+    }
+
+    #[test]
+    fn division_by_zero_is_reported() {
+        use BinOp::*;
+        let b = |op, l: Box<Expr>, r: Box<Expr>| Expr::Binary(op, l, r);
+        assert_eq!(eval(&b(Div, num(7), num(0))), Err(EvalError::DivideByZero));
+        assert_eq!(eval(&b(Mod, num(7), num(0))), Err(EvalError::DivideByZero));
+        assert_eq!(eval(&b(Mod, num(7), num(4))), Ok(3));
+        assert_eq!(
+            eval(&b(Div, num(i64::MIN), num(-1))),
+            Err(EvalError::Overflow)
+        );
+    }
+
+    #[test]
+    fn fractional_numbers_keep_their_sign_and_are_never_zero() {
+        assert_eq!(parse_number("1.5"), Some((2, None)));
+        assert_eq!(parse_number("2.0"), Some((2, None)));
+        assert_eq!(parse_number("2.25"), Some((3, None)));
+        assert_eq!(parse_number("0.5"), Some((1, None)));
+        assert_eq!(parse_number("-1.5"), Some((-2, None)));
+        assert_eq!(parse_number("-0.5"), Some((-1, None)));
+        assert_eq!(parse_number("-3.0"), Some((-3, None)));
+    }
+
+    #[test]
+    fn sums_of_decimals() {
+        let f = |t: &str| eval_float(t);
+        assert_eq!(f("0.5+0.25"), Some(0.75));
+        assert_eq!(f("1.5-0.25"), Some(1.25));
+        assert_eq!(f("1 - 2 - 3"), Some(-4.0));
+        assert_eq!(f("2*3*4"), Some(24.0));
+        assert_eq!(f("12/3/2"), Some(2.0));
+        assert_eq!(f("2*3+4"), Some(10.0));
+        assert_eq!(f("2+3*4"), Some(14.0));
+        assert_eq!(f("-2.5"), Some(-2.5));
+        assert_eq!(f("--2.5"), Some(2.5));
+        assert_eq!(f("2*-3"), Some(-6.0));
+        assert_eq!(f("(1+2)*3"), Some(9.0));
+        assert_eq!(f("(1+2"), None);
+        assert_eq!(f("$10+1"), Some(17.0));
+        assert_eq!(f(" 1 + 1 "), Some(2.0));
+        assert_eq!(f("round(2.5)"), Some(3.0));
+        assert_eq!(f("round(-2.5)"), Some(-3.0));
+        assert_eq!(f("round(1.2345,2)"), Some(1.23));
+        assert_eq!(f("floor(-1.5)"), Some(-2.0));
+        assert_eq!(f("floor(1.5)"), Some(1.0));
+        assert_eq!(f("ceil(1.2)"), Some(2.0));
+        assert_eq!(f("ceil(-1.2)"), Some(-1.0));
+        assert_eq!(f("ceil(1.2"), None);
+        assert_eq!(f("ceil(1.2;3)"), None);
+        assert_eq!(f("nothing(1.2)"), None);
+        assert_eq!(f("floor(1.5, 2)"), None);
+        // `**` is not a product, so a sum of decimals leaves it alone.
+        assert_eq!(f("2**3"), None);
+        assert_eq!(f("1/4"), Some(0.25));
+        assert_eq!(f(""), None);
     }
 }
