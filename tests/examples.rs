@@ -206,3 +206,15 @@ fn the_wireframe_cube_stays_on_screen_and_is_drawn_in_one_colour() {
     let frames = colours_per_frame(&from_ca65, 60).split_off(1);
     assert!(frames.iter().all(|colours| colours == &[1]), "{frames:?}");
 }
+
+#[test]
+fn the_native_versions_build_to_the_same_bytes_as_the_ca65_ones() {
+    for (dir, name) in [("3dcube", "3dcube"), ("3dsolid", "3dsolid")] {
+        let ca65 = format!("{name}-ca65.s");
+        let native = format!("{name}-as65c816.s");
+        let (expected, _) = build(&ca65, &read(dir, &ca65), &ca65_options());
+        let (actual, warnings) = build(&native, &read(dir, &native), &ca65_options());
+        assert!(warnings.is_empty(), "{native}: {warnings:?}");
+        assert_eq!(actual, expected, "{native}");
+    }
+}
