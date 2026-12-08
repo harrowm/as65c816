@@ -14,18 +14,46 @@ use m65c816_isa::opcodes::{Mnemonic, Mode, opcode_for};
 
 use crate::diag::{Diagnostic, DiagnosticSink, Diagnostics, Severity};
 use crate::encode::encode;
-use crate::expr::{Env, EvalError, Expr};
+use crate::expr::{BinOp, Env, EvalError, Expr};
 use crate::layout::Layout;
 use crate::lower::{
-    DataItem, Index, IndirectKind, Instr, Item, Loc, Operand, ParseCache, SourceFile, Stmt,
-    WidthChange, lower,
+    DataItem, Index, IndirectKind, Instr, Item, LinkKind, Loc, Operand, ParseCache, SourceFile,
+    Stmt, WidthChange, lower,
 };
+use crate::object::{AddrSize, Ex, Export, Import, Object, Reloc, RelocKind, Section};
 use crate::opcodes_ext::Force;
 use crate::output::Image;
+use crate::rom::Mapper;
 use crate::source::SourceLoader;
 
 /// The passes after which we give up on a layout that will not settle.
 const MAX_PASSES: usize = 32;
+
+/// What `pushpc` saves: the address, the `base` shift, and the free space block being filled.
+type SavedPc = (i64, i64, Option<(usize, i64)>);
+
+/// What one pass learns about the free space for the next.
+#[derive(Clone, Default, PartialEq)]
+struct FreeState {
+    pos: Vec<i64>,
+    len: Vec<usize>,
+    rom: Option<Vec<u8>>,
+    /// The block each label is in (a label moves with its block, so this does not change).
+    label_block: HashMap<String, usize>,
+}
+
+/// The settings a pass needs besides the program.
+#[derive(Clone)]
+struct Config {
+    rom: Option<std::rc::Rc<[u8]>>,
+    /// asar free space: where the blocks go, how long they were, and the ROM with them claimed.
+    free: FreeState,
+    cpu: CpuLevel,
+    width_hints: bool,
+    bank_relative: bool,
+    object: bool,
+    asar: bool,
+}
 
 /// What to assemble for.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -35,6 +63,8 @@ pub struct Options {
     pub cpu: CpuLevel,
     /// Constants defined before the first line is read (`-D NAME=VALUE`).
     pub defines: Vec<(String, i64)>,
+    /// asar's `!name` text defines given before the first line (`-D name=text`).
+    pub text_defines: Vec<(String, String)>,
     /// Where named segments (`.segment "CODE"`) go. Without one, `.segment` is an error.
     pub layout: Option<Layout>,
     /// Treat the number of digits in a literal as a size: `lda $0012` is absolute and `$000012`
@@ -46,6 +76,14 @@ pub struct Options {
     /// 16-bit even if the label is above $FFFF, instead of becoming `jsl` and a long address.
     /// `f:label`, `lda.l`, `jsl` and `jml` still take all 24 bits. Default off.
     pub bank_relative_labels: bool,
+    /// Make a relocatable object ([`Assembly::object`]) instead of an image: each segment is a
+    /// section from address 0, and anything that depends on an address not yet known is left for
+    /// the linker. Cannot be combined with a layout. Default off.
+    pub object: bool,
+    /// Read asar's dialect (see `parser::parse_with`). Default off.
+    pub asar: bool,
+    /// asar's dialect patches a ROM: this is the file as it was, for `read1()` and the like.
+    pub rom: Option<Vec<u8>>,
 }
 
 impl Default for Options {
@@ -53,9 +91,13 @@ impl Default for Options {
         Options {
             cpu: CpuLevel::W65C816,
             defines: Vec::new(),
+            text_defines: Vec::new(),
             layout: None,
             width_hints: true,
             bank_relative_labels: false,
+            object: false,
+            asar: false,
+            rom: None,
         }
     }
 }
@@ -82,6 +124,10 @@ pub struct Assembly {
     pub files: Vec<SourceFile>,
     /// How many errors were reported. If not 0, `image` is incomplete.
     pub errors: usize,
+    /// With [`Options::object`]: what the linker needs (and `image` is empty).
+    pub object: Option<Object>,
+    /// With [`Options::asar`]: the ROM file, patched (`image` is empty).
+    pub rom: Option<Vec<u8>>,
 }
 
 impl Assembly {
@@ -105,7 +151,9 @@ pub fn assemble(
     options: &Options,
 ) -> Assembly {
     let mut probes: HashMap<usize, i64> = HashMap::new();
-    let mut cache = ParseCache::default();
+    let mut cache = ParseCache::new(options.asar);
+    cache.rom = options.rom.as_deref().map(Into::into);
+    cache.text_defines = options.text_defines.clone();
     for round in 0..MAX_ROUNDS {
         let mut diagnostics = Diagnostics::new();
         let (mut result, found) = assemble_once(
@@ -153,11 +201,31 @@ fn assemble_once(
         listing: Vec::new(),
         files: lowered.files,
         errors: lowered.errors,
+        object: None,
+        rom: None,
     };
     if lowered.errors > 0 {
         return (result, None); // do not pile layout errors on top of syntax errors
     }
 
+    if options.object && options.layout.is_some() {
+        sink.report(Diagnostic::error(
+            "E0003",
+            "an object file is made without a memory layout: give the layout to the linker",
+        ));
+        result.errors += 1;
+        return (result, None);
+    }
+    let config = Config {
+        cpu: options.cpu,
+        width_hints: options.width_hints,
+        bank_relative: options.bank_relative_labels,
+        object: options.object,
+        asar: options.asar,
+        rom: options.rom.as_deref().map(Into::into),
+        free: FreeState::default(),
+    };
+    let mut config = config;
     let stmts = lowered.stmts;
     let mut floors = vec![0u8; stmts.len()];
     let mut symbols: HashMap<String, i64> = HashMap::new();
@@ -166,21 +234,30 @@ fn assemble_once(
     let mut settled = false;
     for _ in 0..MAX_PASSES {
         let bases = options.layout.as_ref().map(|l| l.bases(&sizes));
-        let pass = Pass::run(
-            &stmts,
-            &symbols,
-            &mut floors,
-            (
-                options.cpu,
-                options.width_hints,
-                options.bank_relative_labels,
-            ),
-            false,
-            bases,
-        );
-        settled = pass.symbols == symbols && !pass.grew && pass.sizes == sizes;
+        let pass = Pass::run(&stmts, &symbols, &mut floors, config.clone(), false, bases);
+        let mut free = FreeState {
+            pos: Vec::new(),
+            len: pass.free_len.clone(),
+            rom: None,
+            label_block: pass.label_block.clone(),
+        };
+        free.len.resize(pass.free_count, 0);
+        if pass.asar && pass.free_count + pass.free_events.len() > 0 {
+            let original = options.rom.as_deref().unwrap_or(&[]);
+            let plan = crate::freespace::plan(original, &pass.free_events, &free.len);
+            free.pos = plan.pos;
+            free.rom = Some(plan.rom);
+        }
+        let free_settled = free == config.free;
+        let moved = free.pos != config.free.pos;
+        config.free = free;
+        settled = free_settled && pass.symbols == symbols && !pass.grew && pass.sizes == sizes;
         symbols = pass.symbols;
         sizes = pass.sizes;
+        if moved {
+            // Code that moved may be nearer or farther than it was: sizes start again.
+            floors.iter_mut().for_each(|f| *f = 0);
+        }
         if settled {
             break;
         }
@@ -195,18 +272,7 @@ fn assemble_once(
     }
 
     let bases = options.layout.as_ref().map(|l| l.bases(&sizes));
-    let last = Pass::run(
-        &stmts,
-        &symbols,
-        &mut floors,
-        (
-            options.cpu,
-            options.width_hints,
-            options.bank_relative_labels,
-        ),
-        true,
-        bases,
-    );
+    let mut last = Pass::run(&stmts, &symbols, &mut floors, config, true, bases);
     for problem in layout.check(&last.sizes) {
         sink.report(Diagnostic::error("E0022", problem));
         result.errors += 1;
@@ -225,6 +291,18 @@ fn assemble_once(
         result.errors += 1;
     }
     result.image = last.image;
+    if let Some(mut object) = last.object_out {
+        object.name = entry.to_string();
+        for (section, index, loc) in last.reloc_sites {
+            let file = &result.files[loc.file.0 as usize];
+            let (line, _) = file.line_col(loc.range.start().into());
+            object.sections[section].relocs[index].at = format!("{}:{line}", file.name);
+        }
+        result.object = Some(object);
+    }
+    if options.asar {
+        result.rom = Some(std::mem::take(&mut last.rom));
+    }
     result.symbols = last.symbols.into_iter().collect();
     result.labels = last.labels;
     result.listing = last.listing;
@@ -286,6 +364,59 @@ struct Pass<'a> {
     probes: HashMap<usize, i64>,
     /// Branches and jumps to a label, with the widths known where they were made.
     transfers: Vec<Transfer>,
+    /// Making an object: the sections (in order of first use), the one in use, and what is known
+    /// about names before the code is laid out.
+    object: bool,
+    /// asar's dialect: an immediate is as wide as it was written, not as wide as M/X says.
+    asar: bool,
+    /// asar's `base`: how far the addresses the program sees are from where the bytes go. And
+    /// the positions `pushpc` saved.
+    shift: i64,
+    pc_stack: Vec<SavedPc>,
+    /// asar free space: the block being filled (its number and where its data starts), the
+    /// events to carry out on the ROM, and the length of each block.
+    free_in: FreeState,
+    in_block: Option<(usize, i64)>,
+    /// Where the last `prot` ended, so that another one carries on from it.
+    prot_end: Option<i64>,
+    base_stack: Vec<i64>,
+    /// asar: `check bankcross`, and where the code since the last `org` began.
+    bank_check: Option<bool>,
+    /// asar's optimizer settings: dp (0 none, 1 ram, 2 always), address (0 default, 1 ram, 2
+    /// mirrors), the dp base, the bank assumed for code (-1: the one it is in), and whether the
+    /// free space block being filled is for code.
+    opt_dp: u8,
+    opt_addr: u8,
+    dp_base: i64,
+    opt_bank: i64,
+    block_code: bool,
+    /// Whether the block must fit in a bank, and how many bytes went into one that need not.
+    block_banks: bool,
+    block_bytes: usize,
+    label_block: HashMap<String, usize>,
+    region_start: i64,
+    free_events: Vec<(Mapper, crate::freespace::Event)>,
+    free_len: Vec<usize>,
+    free_count: usize,
+    /// asar's `freespacebyte`.
+    free_byte: u8,
+    /// asar: the memory map, and the ROM being patched.
+    mapper: Mapper,
+    /// The ROM file as patched so far (only in the last pass), and as it was.
+    rom: Vec<u8>,
+    original: std::rc::Rc<[u8]>,
+    secs: Vec<Section>,
+    cur: usize,
+    /// Which section each label is in.
+    sec_of_label: HashMap<String, usize>,
+    imports: HashMap<String, AddrSize>,
+    /// `.export`ed names (and `.global`s this file defines) and the size they were written with.
+    export_requests: Vec<(String, AddrSize, Loc)>,
+    /// Constants that depend on an address: what they are made of.
+    symex: HashMap<String, Ex>,
+    object_out: Option<Object>,
+    /// Where each relocation came from: (section, index in it, statement).
+    reloc_sites: Vec<(usize, usize, Loc)>,
 }
 
 struct Transfer {
@@ -351,10 +482,19 @@ impl<'a> Pass<'a> {
         stmts: &[Stmt],
         symbols_in: &HashMap<String, i64>,
         floors: &'a mut Vec<u8>,
-        (cpu, width_hints, bank_relative): (CpuLevel, bool, bool),
+        config: Config,
         last: bool,
         bases: Option<HashMap<String, i64>>,
     ) -> Pass<'a> {
+        let Config {
+            cpu,
+            width_hints,
+            bank_relative,
+            object,
+            asar,
+            rom,
+            free,
+        } = config;
         let mut pass = Pass {
             cpu,
             width_hints,
@@ -368,7 +508,7 @@ impl<'a> Pass<'a> {
             grew: false,
             diags: Vec::new(),
             image: Image::new(),
-            pc: 0,
+            pc: if asar { 0x8000 } else { 0 },
             m8: true,
             x8: true,
             m_known: true,
@@ -384,16 +524,259 @@ impl<'a> Pass<'a> {
             absolute: None,
             probes: HashMap::new(),
             transfers: Vec::new(),
+            object,
+            asar,
+            shift: 0,
+            pc_stack: Vec::new(),
+            free_in: free.clone(),
+            in_block: None,
+            prot_end: None,
+            base_stack: Vec::new(),
+            bank_check: Some(false),
+            opt_dp: 0,
+            opt_addr: 0,
+            dp_base: 0,
+            opt_bank: -1,
+            block_code: false,
+            block_banks: true,
+            block_bytes: 0,
+            label_block: HashMap::new(),
+            region_start: if asar { 0x8000 } else { 0 },
+            free_events: Vec::new(),
+            free_len: Vec::new(),
+            free_count: 0,
+            free_byte: 0,
+            mapper: Mapper::default(),
+            rom: free
+                .rom
+                .clone()
+                .or_else(|| rom.as_ref().map(|r| r.to_vec()))
+                .unwrap_or_default(),
+            original: rom.unwrap_or_else(|| std::rc::Rc::from(Vec::new())),
+            secs: Vec::new(),
+            cur: 0,
+            sec_of_label: HashMap::new(),
+            imports: HashMap::new(),
+            export_requests: Vec::new(),
+            symex: HashMap::new(),
+            object_out: None,
+            reloc_sites: Vec::new(),
         };
+        if object {
+            pass.prescan(stmts);
+        }
         for (index, stmt) in stmts.iter().enumerate() {
             pass.statement(index, stmt);
         }
+        pass.end_block();
         pass.leave_segment();
         pass.leave_absolute();
         if last {
             pass.check_widths();
+            if object {
+                pass.finish_object();
+            }
         }
         pass
+    }
+
+    // --- making an object ---
+
+    /// Before the first statement: which section every label is in, and what is imported and
+    /// exported, so that code can refer to them ahead of their definition.
+    fn prescan(&mut self, stmts: &[Stmt]) {
+        let mut names = vec!["CODE".to_string()];
+        let mut current = 0;
+        let mut defined: HashSet<&str> = HashSet::new();
+        for stmt in stmts {
+            match &stmt.item {
+                Item::Segment(name) => {
+                    current = names.iter().position(|n| n == name).unwrap_or_else(|| {
+                        names.push(name.clone());
+                        names.len() - 1
+                    });
+                }
+                Item::Label(name) => {
+                    self.sec_of_label.insert(name.clone(), current);
+                    defined.insert(name);
+                }
+                Item::Assign(name, _) => {
+                    defined.insert(name);
+                }
+                _ => {}
+            }
+        }
+        for stmt in stmts {
+            let Item::Link { kind, names } = &stmt.item else {
+                continue;
+            };
+            for (name, size) in names {
+                let export = match kind {
+                    LinkKind::Export => true,
+                    LinkKind::Import => false,
+                    LinkKind::Global => defined.contains(name.as_str()),
+                };
+                if export {
+                    self.export_requests.push((name.clone(), *size, stmt.loc));
+                } else {
+                    self.imports.insert(name.clone(), *size);
+                    // Its value is not known, but it is not undefined.
+                    self.symbols.entry(name.clone()).or_insert(0);
+                }
+            }
+        }
+        self.secs = names
+            .into_iter()
+            .map(|name| Section {
+                name,
+                align: 1,
+                bytes: Vec::new(),
+                relocs: Vec::new(),
+            })
+            .collect();
+    }
+
+    /// Does this expression depend on an address the linker decides?
+    fn mentions_address(&self, expr: &Expr) -> bool {
+        expr.uses_pc()
+            || expr.any_name(&|n| {
+                self.sec_of_label.contains_key(n)
+                    || self.imports.contains_key(n)
+                    || self.symex.contains_key(n)
+            })
+    }
+
+    /// The address size an expression was written for, if it depends on an address: the
+    /// widest of the names in it (a label is `abs`, or direct page in `ZEROPAGE`).
+    fn address_class(&self, expr: &Expr) -> Option<u8> {
+        if !self.object || !self.mentions_address(expr) {
+            return None;
+        }
+        let class = std::cell::Cell::new(0u8);
+        expr.any_name(&|n: &str| {
+            let c = if let Some(size) = self.imports.get(n) {
+                *size as u8
+            } else if let Some(&s) = self.sec_of_label.get(n) {
+                u8::from(self.secs[s].name != "ZEROPAGE")
+            } else {
+                u8::from(self.symex.contains_key(n))
+            };
+            class.set(class.get().max(c));
+            false
+        });
+        let class = class.get();
+        Some(if expr.uses_pc() { class.max(1) } else { class })
+    }
+
+    /// An expression as the linker will see it.
+    fn to_ex(&self, expr: &Expr) -> Ex {
+        match expr {
+            Expr::Num { value, .. } => Ex::Num(*value),
+            Expr::Pc => Ex::Section(self.cur as u32, self.pc),
+            Expr::Name(name) => {
+                if let Some(ex) = self.symex.get(name) {
+                    ex.clone()
+                } else if let Some(&section) = self.sec_of_label.get(name) {
+                    Ex::Section(section as u32, self.symbols.get(name).copied().unwrap_or(0))
+                } else if self.imports.contains_key(name) {
+                    Ex::Sym(name.clone())
+                } else {
+                    Ex::Num(self.symbols.get(name).copied().unwrap_or(0))
+                }
+            }
+            Expr::Unary(op, e) => Ex::Unary(*op, Box::new(self.to_ex(e))),
+            Expr::Binary(op, a, b) => {
+                Ex::Binary(*op, Box::new(self.to_ex(a)), Box::new(self.to_ex(b)))
+            }
+            // Not something a linker could work out later.
+            Expr::Func(..) => Ex::Num(self.eval_quiet(expr)),
+        }
+    }
+
+    /// asar's functions that look at the ROM or the memory map.
+    fn rom_function(&self, name: &str, args: &[i64]) -> Option<Result<i64, EvalError>> {
+        if name == "realbase" && args.is_empty() {
+            return Some(Ok(self.pc - self.shift));
+        }
+        if let ("datasize", [label]) = (name, args) {
+            // The distance to the next label above this one (there is none after the last).
+            let label = label & 0xFF_FFFF;
+            let next = self
+                .symbols
+                .values()
+                .map(|v| v & 0xFF_FFFF)
+                .filter(|v| *v > label)
+                .min()
+                .unwrap_or(0xFF_FFFF);
+            return Some(Ok(next - label));
+        }
+        crate::rom::function(self.mapper, &self.original, name, args)
+    }
+
+    /// The value of an expression, 0 if it cannot be worked out.
+    fn eval_quiet(&self, expr: &Expr) -> i64 {
+        let env = Env {
+            symbols: &self.symbols,
+            pc: self.pc,
+            lenient: true,
+            funcs: None,
+        };
+        expr.eval(&env, &mut false).unwrap_or(0)
+    }
+
+    /// Leave a relocation for `value` at `offset` bytes from the current address.
+    fn relocate(&mut self, offset: i64, size: u8, kind: RelocKind, value: Ex, loc: Loc) {
+        if !self.last {
+            return;
+        }
+        let at = u32::try_from(self.pc + offset).unwrap_or(u32::MAX);
+        let relocs = &mut self.secs[self.cur].relocs;
+        self.reloc_sites.push((self.cur, relocs.len(), loc));
+        relocs.push(Reloc {
+            offset: at,
+            size,
+            kind,
+            value,
+            at: String::new(),
+        });
+    }
+
+    /// The object, once the last pass has seen everything.
+    fn finish_object(&mut self) {
+        let mut exports = Vec::new();
+        for (name, size, loc) in std::mem::take(&mut self.export_requests) {
+            let value = if let Some(ex) = self.symex.get(&name) {
+                ex.clone()
+            } else if let Some(&section) = self.sec_of_label.get(&name) {
+                let offset = self.symbols.get(&name).copied().unwrap_or(0);
+                Ex::Section(section as u32, offset)
+            } else if self.defined.contains(&name) {
+                Ex::Num(self.symbols.get(&name).copied().unwrap_or(0))
+            } else {
+                self.error(
+                    "E0011",
+                    format!("`{name}` is exported but not defined in this file"),
+                    loc,
+                );
+                continue;
+            };
+            exports.push(Export { name, value, size });
+        }
+        let mut imports: Vec<Import> = self
+            .imports
+            .iter()
+            .map(|(name, size)| Import {
+                name: name.clone(),
+                size: *size,
+            })
+            .collect();
+        imports.sort_by(|a, b| a.name.cmp(&b.name));
+        self.object_out = Some(Object {
+            name: String::new(),
+            sections: std::mem::take(&mut self.secs),
+            exports,
+            imports,
+        });
     }
 
     /// Remember how much of the current segment is used, before leaving it.
@@ -412,6 +795,14 @@ impl<'a> Pass<'a> {
     }
 
     fn enter_segment(&mut self, name: &str, loc: Loc) {
+        if self.object {
+            // A section carries on from where it left off, counting from its own 0.
+            if let Some(index) = self.secs.iter().position(|s| s.name == name) {
+                self.cur = index;
+                self.pc = self.secs[index].bytes.len() as i64;
+            }
+            return;
+        }
         if !self.has_layout {
             // No layout: the segment's addresses come from its own `.org`s.
             self.leave_segment();
@@ -478,10 +869,12 @@ impl<'a> Pass<'a> {
     /// Evaluate; `None` if it failed (and was reported). The flag says "uses an undefined symbol".
     fn eval(&mut self, expr: &Expr, loc: Loc) -> Option<(i64, bool)> {
         let mut unresolved = false;
+        let funcs = |name: &str, args: &[i64]| self.rom_function(name, args);
         let env = Env {
             symbols: &self.symbols,
             pc: self.pc,
             lenient: !self.last,
+            funcs: Some(&funcs),
         };
         match expr.eval(&env, &mut unresolved) {
             Ok(value) => Some((value, unresolved)),
@@ -497,17 +890,100 @@ impl<'a> Pass<'a> {
     }
 
     fn define(&mut self, name: &str, value: i64, loc: Loc) {
+        if self.imports.contains_key(name) {
+            self.error(
+                "E0010",
+                format!("`{name}` is imported, and so cannot be defined here"),
+                loc,
+            );
+        }
         if !self.defined.insert(name.to_string()) {
             self.error("E0010", format!("`{name}` is already defined"), loc);
         }
         self.symbols.insert(name.to_string(), value);
     }
 
+    /// The free space block being filled ends here: that is how long it is.
+    fn end_block(&mut self) {
+        if let Some((id, start)) = self.in_block.take() {
+            if self.free_len.len() <= id {
+                self.free_len.resize(id + 1, 0);
+            }
+            self.free_len[id] = if self.block_banks {
+                usize::try_from(self.pc - start).unwrap_or(0)
+            } else {
+                self.block_bytes
+            };
+            self.block_banks = true;
+        }
+    }
+
     /// Place bytes at the current address and move on.
     fn emit(&mut self, bytes: &[u8], loc: Loc) {
-        if self.last {
+        let mut advance = bytes.len() as i64;
+        self.block_bytes += bytes.len();
+        if self.object {
+            self.secs[self.cur].bytes.extend_from_slice(bytes);
+        } else if self.asar {
+            // asar patches a ROM file: each byte goes where the memory map says. (Where a bank of
+            // a LoROM-like map ends, the next one starts at its $8000.)
+            let mut hop = 0;
+            for (i, byte) in bytes.iter().enumerate() {
+                if self.mapper.hops_banks()
+                    && i > 0
+                    && (self.pc - self.shift + i as i64 + hop) & 0xFFFF == 0
+                {
+                    hop += 0x8000;
+                }
+                let address = self.pc - self.shift + i as i64 + hop;
+                if !self.last {
+                    continue;
+                }
+                match self.mapper.to_pc(address) {
+                    Some(at) => {
+                        if self.rom.len() <= at {
+                            self.rom.resize(at + 1, 0);
+                        }
+                        self.rom[at] = *byte;
+                    }
+                    None => {
+                        self.error(
+                            "E0018",
+                            format!("${address:06X} is not in the ROM under this memory map"),
+                            loc,
+                        );
+                        break;
+                    }
+                }
+            }
+            if let Some(half) = self.bank_check
+                && (self.block_banks || self.in_block.is_none())
+                && self.last
+                && !bytes.is_empty()
+            {
+                // Code that runs over the end of a bank (or of half of one).
+                let mask = 0x7FFF_0000 | if half { 0x8000 } else { 0 };
+                let end = self.pc + bytes.len() as i64;
+                if (end ^ self.region_start) & mask != 0
+                    && ((end - 1) ^ self.region_start) & mask != 0
+                {
+                    self.error(
+                        "E0018",
+                        format!("the code crosses a bank border at ${end:06X}"),
+                        loc,
+                    );
+                }
+            }
+            advance += hop;
+            if self.mapper.hops_banks()
+                && !bytes.is_empty()
+                && (self.pc - self.shift + advance) & 0xFFFF == 0
+            {
+                advance += 0x8000;
+            }
+        } else if self.last {
             // An address past u32 cannot be placed: `place` refuses it as out of range.
-            let address = u32::try_from(self.pc).unwrap_or(u32::MAX);
+            let address = u32::try_from(self.pc - self.shift).unwrap_or(u32::MAX);
             if let Err(e) = self.image.place(address, bytes) {
                 self.error("E0018", e.to_string(), loc);
             }
@@ -520,16 +996,22 @@ impl<'a> Pass<'a> {
                 bytes: bytes.to_vec(),
             });
         }
-        self.pc += bytes.len() as i64;
+        self.pc += advance;
+        if self.asar && self.bank_check.is_none() {
+            self.region_start = self.pc; // nothing to cross while the check is off
+        }
     }
 
     fn statement(&mut self, index: usize, stmt: &Stmt) {
         let loc = stmt.loc;
         match &stmt.item {
             Item::Label(name) => {
+                if let Some((id, _)) = self.in_block {
+                    self.label_block.insert(name.clone(), id);
+                }
                 self.define(name, self.pc, loc);
                 self.labels.insert(name.clone());
-                if self.segment.is_some() {
+                if self.segment.is_some() || self.object {
                     self.relocatable.insert(name.clone());
                 }
                 if self.last {
@@ -553,22 +1035,166 @@ impl<'a> Pass<'a> {
             Item::Assign(name, expr) => {
                 if let Some((value, _)) = self.eval(expr, loc) {
                     self.define(name, value, loc);
+                    // A constant made from an address stays an expression for the linker.
+                    if self.object && self.mentions_address(expr) {
+                        let ex = self.to_ex(expr);
+                        self.symex.insert(name.clone(), ex);
+                    }
                 }
             }
             Item::Segment(name) => self.enter_segment(name, loc),
+            Item::Link { .. } => {} // read ahead of time, for an object (see `prescan`)
             Item::Cpu(level) => self.cpu = *level,
             Item::Probe(id) => {
                 self.probes.insert(*id, self.pc);
             }
+            Item::Org(_) if self.object => self.error(
+                "E0021",
+                "`.org` cannot be used in an object file: the linker's layout says where a section goes",
+                loc,
+            ),
             Item::Org(_) if self.segment.is_some() => self.error(
                 "E0021",
                 "`.org` cannot be used inside a segment: the layout says where it goes",
                 loc,
             ),
+            Item::Mapper(mapper) => self.mapper = *mapper,
+            Item::BankCheck(check) => self.bank_check = *check,
+            Item::OptimizeDp(v) => self.opt_dp = *v,
+            Item::OptimizeAddress(v) => self.opt_addr = *v,
+            Item::DpBase(v) => self.dp_base = *v,
+            Item::OptimizeBank(v) => self.opt_bank = *v,
+            Item::Base(expr) => {
+                if let Some((value, _)) = self.eval(expr, loc) {
+                    self.shift += value - self.pc;
+                    self.pc = value;
+                    self.region_start = value;
+                }
+            }
+            Item::BaseOff => {
+                self.pc -= self.shift;
+                self.shift = 0;
+                self.region_start = self.pc;
+            }
+            Item::FreeSpace { code, align, banks } => {
+                self.end_block();
+                let id = self.free_count;
+                self.free_count += 1;
+                self.free_events.push((
+                    self.mapper,
+                    crate::freespace::Event::Alloc {
+                        code: *code,
+                        align: *align,
+                        banks: *banks,
+                        fill: self.free_byte,
+                    },
+                ));
+                let pos = self.free_in.pos.get(id).copied().unwrap_or(0x8000);
+                if pos < 0 {
+                    if self.last {
+                        self.error("E0018", "there is no free space for this block", loc);
+                    }
+                    self.pc = 0x8000;
+                } else {
+                    self.pc = pos;
+                }
+                self.shift = 0;
+                self.region_start = self.pc;
+                self.in_block = Some((id, self.pc));
+                self.block_code = *code;
+                self.block_banks = *banks;
+                self.block_bytes = 0;
+            }
+            Item::FreeSpaceByte(byte) => self.free_byte = *byte,
+            Item::Prot(labels) => {
+                if self.prot_end == Some(self.pc) {
+                    self.pc -= 5; // over the last one's STOP
+                }
+                self.emit(b"PROT", loc);
+                self.emit(&[(labels.len() * 3) as u8], loc);
+                for label in labels {
+                    let value = self.eval(label, loc).map_or(0, |(v, _)| v);
+                    self.emit(&(value as u32).to_le_bytes()[..3], loc);
+                }
+                self.emit(b"STOP\0", loc);
+                self.prot_end = Some(self.pc);
+            }
+            Item::AutoClean(op, target) => {
+                let Some((value, _)) = self.eval(target, loc) else {
+                    return;
+                };
+                self.free_events.push((
+                    self.mapper,
+                    crate::freespace::Event::Clean {
+                        at: self.pc - self.shift,
+                        op: *op,
+                        fill: self.free_byte,
+                    },
+                ));
+                if let Some(op) = op {
+                    self.emit(&[*op], loc);
+                }
+                self.emit(&(value as u32).to_le_bytes()[..3], loc);
+            }
+            Item::FreeAt(address) => {
+                if let Some((value, _)) = self.eval(address, loc) {
+                    self.free_events
+                        .push((self.mapper, crate::freespace::Event::Remove(value, self.free_byte)));
+                }
+            }
+            Item::PushBase => self.base_stack.push(self.pc),
+            Item::PullBase => match self.base_stack.pop() {
+                Some(value) => {
+                    self.shift += value - self.pc;
+                    self.pc = value;
+                    self.region_start = value;
+                }
+                None => self.error("E0003", "`pullbase` without a `pushbase`", loc),
+            },
+            Item::PushPc => {
+                self.pc_stack.push((self.pc, self.shift, self.in_block));
+                self.in_block = None;
+            }
+            Item::PullPc => match self.pc_stack.pop() {
+                Some((pc, shift, block)) => {
+                    self.end_block();
+                    (self.pc, self.shift, self.in_block) = (pc, shift, block);
+                    self.region_start = pc;
+                }
+                None => self.error("E0003", "`pullpc` without a `pushpc`", loc),
+            },
+            Item::Pad(target, pattern) => {
+                if let Some((value, unresolved)) = self.eval(target, loc)
+                    && !unresolved
+                {
+                    // A byte at a time, since writing may hop over the end of a bank.
+                    let mut i = 0;
+                    while self.pc < value && i < 0x100_0000 {
+                        self.emit(&[pattern[i % pattern.len()]], loc);
+                        i += 1;
+                    }
+                }
+            }
+            Item::Assert(cond, message) => {
+                if let Some((value, unresolved)) = self.eval(cond, loc)
+                    && !unresolved
+                    && value == 0
+                {
+                    let message = if message.is_empty() {
+                        "assertion failed"
+                    } else {
+                        message
+                    };
+                    self.error("E0030", message.to_string(), loc);
+                }
+            }
             Item::Org(expr) => {
+                self.end_block();
                 if let Some((value, _)) = self.eval(expr, loc) {
                     if (0..=0xFF_FFFF).contains(&value) {
                         self.pc = value;
+                        self.shift = 0;
+                        self.region_start = value;
                     } else {
                         self.error(
                             "E0012",
@@ -611,6 +1237,13 @@ impl<'a> Pass<'a> {
                     let Some((value, unresolved)) = self.eval(expr, loc) else {
                         continue;
                     };
+                    if self.object && self.mentions_address(expr) {
+                        // An address: the linker fills it in.
+                        let ex = self.to_ex(expr);
+                        self.relocate(bytes.len() as i64, width, RelocKind::Value, ex, loc);
+                        bytes.extend(std::iter::repeat_n(0u8, usize::from(width)));
+                        continue;
+                    }
                     if !unresolved && !(min..=max).contains(&value) {
                         self.error(
                             "E0012",
@@ -640,6 +1273,16 @@ impl<'a> Pass<'a> {
                 loc,
             );
             return;
+        }
+        if self.object {
+            // The linker must put the section at a multiple of this.
+            let section = &mut self.secs[self.cur];
+            let wanted = u32::try_from(boundary).unwrap_or(1);
+            let (mut a, mut b) = (section.align, wanted);
+            while b != 0 {
+                (a, b) = (b, a % b);
+            }
+            section.align = section.align / a * wanted;
         }
         let pad = (-self.pc).rem_euclid(boundary);
         let count = Expr::Num {
@@ -678,12 +1321,102 @@ impl<'a> Pass<'a> {
         self.emit(&vec![fill; count as usize], loc);
     }
 
+    /// asar: the free space block an address is in, if any.
+    fn block_of(&self, name: &str) -> Option<usize> {
+        name.split('\u{2}')
+            .find(|n| self.symbols.contains_key(*n))
+            .and_then(|n| self.free_in.label_block.get(n).copied())
+    }
+
+    /// asar: how many bytes an address takes as an operand, from where it is and what the
+    /// optimizer settings are (`getlenforlabel`). `None` is a label not seen yet.
+    fn label_len(&self, label: Option<i64>, there: Option<usize>) -> u8 {
+        let Some(label) = label else {
+            return 2;
+        };
+        let (bank, word) = ((label >> 16) & 0xFF, label & 0xFFFF);
+        let here = self.in_block.map(|(id, _)| id);
+        let relaxed = if self.opt_bank >= 0 {
+            self.opt_bank
+        } else if here.is_none() {
+            (self.pc >> 16) & 0xFF
+        } else if self.block_code {
+            0
+        } else {
+            0x40
+        };
+        let dp = (0..0x100).contains(&(word - self.dp_base));
+        let dp_ok = (self.opt_dp == 1 && bank == 0x7E)
+            || (self.opt_dp == 2 && (bank == 0x7E || bank & 0x40 == 0));
+        let absolute = relaxed & 0x40 == 0
+            && ((self.opt_addr >= 1 && bank == 0x7E && word < 0x2000)
+                || (self.opt_addr == 2 && bank & 0x40 == 0 && word < 0x8000));
+        if dp_ok && dp {
+            1
+        } else if absolute {
+            2
+        } else if self.opt_bank >= 0 {
+            if there.is_some() || bank != self.opt_bank {
+                3
+            } else {
+                2
+            }
+        } else if here.is_some() || there.is_some() {
+            if here == there { 2 } else { 3 }
+        } else if (label ^ self.pc) & 0xFF_0000 != 0 {
+            3
+        } else {
+            2
+        }
+    }
+
+    /// asar: the size class a name in an operand gives it.
+    fn label_class(&self, expr: &Expr) -> Option<u8> {
+        if !self.asar || expr.literal_digits().is_some() {
+            return None;
+        }
+        let mut names = Vec::new();
+        expr.names(&mut names);
+        if names.is_empty() {
+            return None;
+        }
+        let len = names
+            .iter()
+            .map(|n| self.label_len(crate::expr::lookup(&self.symbols, n), self.block_of(n)))
+            .max()?;
+        Some(len - 1)
+    }
+
     /// What, besides its value, says how big an operand is.
     fn hints(&self, expr: &Expr) -> Hints {
+        let label_class = self.label_class(expr);
         Hints {
             digits: expr.literal_digits().filter(|_| self.width_hints),
             bank_relative: self.bank_relative && expr.any_name(&|n| self.relocatable.contains(n)),
+            fixed_class: self.address_class(expr).or(label_class),
+            prefer_abs: self.asar && expr.literal_digits().is_none() && label_class.is_none(),
+            code_bank: self.asar.then_some(self.pc >> 16),
         }
+    }
+
+    /// The register widths an instruction is encoded with. In asar's dialect an immediate that is
+    /// written with more than two digits, or is over 255, is 16 bits whatever M and X say.
+    fn immediate_widths(&self, instr: &Instr, chosen: &Chosen) -> (bool, bool) {
+        let (mut m8, mut x8) = (self.m8, self.x8);
+        if self.asar
+            && let Operand::Immediate(expr) = &instr.operand
+        {
+            // A number is as wide as it was written; anything with a name in it is 16 bits.
+            let wide = expr.literal_digits().is_some_and(|d| d > 2)
+                || !(-128..=255).contains(&chosen.operand)
+                || expr.any_name(&|_| true);
+            match chosen.mode {
+                Mode::ImmediateM => m8 = !wide,
+                Mode::ImmediateX => x8 = !wide,
+                _ => {}
+            }
+        }
+        (m8, x8)
     }
 
     fn instruction(&mut self, index: usize, instr: &Instr, loc: Loc) {
@@ -723,12 +1456,48 @@ impl<'a> Pass<'a> {
             );
             return;
         }
+        if self.object
+            && let Operand::BlockMove(a, b) = &instr.operand
+            && (self.mentions_address(a) || self.mentions_address(b))
+        {
+            self.error(
+                "E0003",
+                "the banks of a block move must be constants in an object file",
+                loc,
+            );
+            return;
+        }
+        if self.asar
+            && chosen.mode == Mode::Immediate8
+            && let Operand::Immediate(expr) = &instr.operand
+            && expr.literal_digits().is_some_and(|d| d > 2)
+        {
+            self.error(
+                "E0012",
+                "this operand is one byte: it cannot be written with more than two digits",
+                loc,
+            );
+            return;
+        }
+        let reloc = self.reloc_expr(instr, chosen.mode);
+        let (m8, x8) = self.immediate_widths(instr, &chosen);
         let encoded = match encode(
             chosen.mnemonic,
             chosen.mode,
-            chosen.operand,
-            self.m8,
-            self.x8,
+            if reloc.is_some() {
+                0
+            } else if self.asar
+                && matches!(chosen.mode, Mode::ImmediateM | Mode::ImmediateX)
+                && let Operand::Immediate(expr) = &instr.operand
+                && expr.any_name(&|_| true)
+            {
+                // asar keeps the low 16 bits of a computed immediate.
+                chosen.operand & 0xFFFF
+            } else {
+                chosen.operand
+            },
+            m8,
+            x8,
         ) {
             Ok(encoded) => encoded,
             Err(e) => {
@@ -737,7 +1506,7 @@ impl<'a> Pass<'a> {
                     self.error("E0012", e.to_string(), loc);
                 }
                 // Keep the layout stable: this instruction is as long as its opcode says.
-                let len = m65c816_isa::opcodes::length(opcode, self.m8, self.x8);
+                let len = m65c816_isa::opcodes::length(opcode, m8, x8);
                 self.pc += i64::from(len);
                 return;
             }
@@ -754,7 +1523,57 @@ impl<'a> Pass<'a> {
             }
         }
         self.note_transfer(instr, chosen.mnemonic, loc);
+        if let Some(expr) = reloc {
+            // The operand is an address the linker decides: leave a hole, and say what goes in it.
+            let size = (encoded.len() - 1) as u8;
+            let mut ex = self.to_ex(&expr);
+            let kind = match chosen.mode {
+                Mode::Relative | Mode::RelativeLong => {
+                    let next = Ex::Section(self.cur as u32, self.pc + encoded.len() as i64);
+                    ex = Ex::Binary(BinOp::Sub, Box::new(ex), Box::new(next));
+                    RelocKind::Branch
+                }
+                Mode::ImmediateM | Mode::ImmediateX | Mode::Immediate8 | Mode::Immediate16 => {
+                    RelocKind::Value
+                }
+                _ if size == 2 => RelocKind::Address,
+                _ => RelocKind::Value,
+            };
+            self.relocate(1, size, kind, ex, loc);
+        }
         self.emit(encoded.as_slice(), loc);
+    }
+
+    /// The operand of `instr` if it depends on an address the linker decides.
+    fn reloc_expr(&self, instr: &Instr, mode: Mode) -> Option<Expr> {
+        if !self.object {
+            return None;
+        }
+        let expr = match &instr.operand {
+            Operand::Immediate(e)
+            | Operand::Plain { expr: e, .. }
+            | Operand::Indirect { expr: e, .. }
+            | Operand::IndirectLong { expr: e, .. } => e,
+            _ => return None,
+        };
+        if !self.mentions_address(expr) {
+            return None;
+        }
+        // A branch inside the section is a distance this assembler knows.
+        if matches!(mode, Mode::Relative | Mode::RelativeLong) && !self.external(expr) {
+            return None;
+        }
+        Some(expr.clone())
+    }
+
+    /// Does `expr` name something outside the section being assembled (another section, another
+    /// file)?
+    fn external(&self, expr: &Expr) -> bool {
+        expr.any_name(&|n| {
+            self.imports.contains_key(n)
+                || self.symex.contains_key(n)
+                || self.sec_of_label.get(n).is_some_and(|s| *s != self.cur)
+        })
     }
 
     /// Remember a branch or jump to a label (for the width check), and notice code that ends.
@@ -837,6 +1656,21 @@ impl<'a> Pass<'a> {
                     }
                     if has(mn, Mode::Relative) || has(mn, Mode::RelativeLong) {
                         let (target, unresolved) = value_of(self, expr)?;
+                        if self.asar && mn == Mnemonic::PER && expr.literal_digits().is_some() {
+                            // asar takes a number here as the operand itself, not a place to go.
+                            return chosen(Mode::RelativeLong, target & 0xFFFF, floor, true);
+                        }
+                        if self.object && self.mentions_address(expr) && self.external(expr) {
+                            // The distance is the linker's to work out: 8 bits, unless the long
+                            // form is the only one (`brl`) or was asked for.
+                            let long = !has(mn, Mode::Relative) || floor > 0;
+                            let mode = if long {
+                                Mode::RelativeLong
+                            } else {
+                                Mode::Relative
+                            };
+                            return chosen(mode, 0, u8::from(long), true);
+                        }
                         return self.branch(mn, target, unresolved, floor);
                     }
                     if has(mn, Mode::Immediate16) {
@@ -974,6 +1808,13 @@ struct Hints {
     digits: Option<u8>,
     /// It is an address within the current bank: only the low 16 bits are the operand.
     bank_relative: bool,
+    /// In an object, an operand that depends on an address is as wide as that address was
+    /// declared (0 direct page, 1 absolute, 2 long), whatever its value turns out to be.
+    fixed_class: Option<u8>,
+    /// asar gives a name (not a number written out) the absolute form, whatever its value.
+    prefer_abs: bool,
+    /// asar: the bank the code is in; an address there needs only two bytes.
+    code_bank: Option<i64>,
 }
 
 /// Pick the smallest form in `list` that holds `value` (never below `floor`), promoting
@@ -996,16 +1837,22 @@ fn sized(
             format!("${value:X} is outside the 24-bit address space"),
         );
     }
-    let need = if !known || value <= 0xFF {
+    let need = if let Some(class) = hints.fixed_class {
+        // A forced size wins; the linker checks that the value fits.
+        if force.is_some() { 0 } else { class }
+    } else if !known || value <= 0xFF {
         0
-    } else if value <= 0xFFFF || (hints.bank_relative && force != Some(Force::Long)) {
+    } else if value <= 0xFFFF
+        || (hints.bank_relative && force != Some(Force::Long))
+        || (hints.prefer_abs && hints.code_bank == Some(value >> 16))
+    {
         1
     } else {
         2
     };
     // `$0012` was written with four digits: the programmer asked for an absolute address.
     let hinted = match hints.digits {
-        Some(0..=2) | None => 0,
+        Some(0..=2) | None => u8::from(hints.prefer_abs),
         Some(3..=4) => 1,
         Some(_) => 2,
     };
@@ -1049,8 +1896,13 @@ fn sized(
             mnemonic,
             mode,
             // A bank-relative address in a 16-bit operand: the bank byte is dropped.
-            operand: if hints.bank_relative && class < 2 {
-                value & 0xFFFF
+            operand: if (hints.bank_relative || hints.code_bank.is_some()) && class < 2 {
+                value
+                    & if class == 0 && hints.code_bank.is_some() {
+                        0xFF
+                    } else {
+                        0xFFFF
+                    }
             } else {
                 value
             },

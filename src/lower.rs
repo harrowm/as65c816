@@ -11,26 +11,44 @@ use crate::diag::{Diagnostic, DiagnosticSink, FileId, Span};
 use crate::expr::{BinOp, Env, Expr, UnOp, parse_number, unescape};
 use crate::lexer::lex;
 use crate::opcodes_ext::Force;
-use crate::parser::{Parse, ParseError, parse};
+use crate::parser::{Parse, ParseError};
+
 use crate::source::SourceLoader;
 use crate::syntax::{SyntaxKind, SyntaxNode, SyntaxToken};
 use m65c816_isa::level::CpuLevel;
 use m65c816_isa::names;
+
+use crate::object::AddrSize;
 use m65c816_isa::opcodes::{Mnemonic, Mode};
+
+mod asar;
 
 /// Text that has been parsed, so that reading it again (the next round, or the same macro text
 /// again) does not repeat the work.
 #[derive(Default)]
 pub(crate) struct ParseCache {
     parsed: HashMap<String, Parse>,
+    /// Read asar's dialect.
+    pub asar: bool,
+    /// asar: the ROM being patched, for `read1()` and the like while reading.
+    pub rom: Option<std::rc::Rc<[u8]>>,
+    /// asar: text defines made before the program.
+    pub text_defines: Vec<(String, String)>,
 }
 
 impl ParseCache {
+    pub(crate) fn new(asar: bool) -> Self {
+        ParseCache {
+            asar,
+            ..ParseCache::default()
+        }
+    }
+
     fn parse(&mut self, text: &str) -> Parse {
         if let Some(found) = self.parsed.get(text) {
             return found.clone();
         }
-        let parsed = parse(text);
+        let parsed = crate::parser::parse_with(text, self.asar);
         self.parsed.insert(text.to_string(), parsed.clone());
         parsed
     }
@@ -59,6 +77,14 @@ impl SourceFile {
             text,
             line_starts,
         }
+    }
+
+    /// The byte offset where the 0-based `line` starts (the end of the text if there is none).
+    pub fn line_start(&self, line: usize) -> usize {
+        self.line_starts
+            .get(line)
+            .copied()
+            .unwrap_or(self.text.len())
     }
 
     /// The 1-based line and column (in characters) of a byte offset.
@@ -149,11 +175,65 @@ pub(crate) enum WidthChange {
     I16,
 }
 
+/// What a `.export`, `.import` or `.global` says about its names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LinkKind {
+    Export,
+    Import,
+    /// An export if this file defines it, else an import.
+    Global,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Item {
+    /// `.export a, b: far`, `.importzp c`, ...: each name with its address size. Only an
+    /// object file makes use of them.
+    Link {
+        kind: LinkKind,
+        names: Vec<(String, AddrSize)>,
+    },
     Label(String),
     Assign(String, Expr),
     Org(Expr),
+    /// asar's `base`: addresses count from here, but the bytes stay where they are.
+    Base(Expr),
+    /// asar's `pushpc` / `pullpc`: remember the position, and go back to it.
+    BaseOff,
+    /// asar's `freespace`/`freecode`/`freedata`: the code that follows goes where the ROM has room.
+    FreeSpace {
+        code: bool,
+        align: bool,
+        /// The block must fit in a bank (`incbin file -> label` need not).
+        banks: bool,
+    },
+    /// `autoclean JML label` (opcode 0x5C), `JSL` (0x22) or `dl` (none): free the block the old
+    /// ROM pointed to, and point at the new one.
+    AutoClean(Option<u8>, Expr),
+    /// asar's `freespacebyte`: the byte that counts as empty, and that freed blocks are filled with.
+    FreeSpaceByte(u8),
+    /// `prot a, b`: the blocks that go with this one.
+    Prot(Vec<Expr>),
+    /// `autoclean address`: free the block at that address.
+    FreeAt(Expr),
+    PushPc,
+    PullPc,
+    /// asar's `pushbase` / `pullbase`: remember the address the program sees, and go back to it.
+    PushBase,
+    PullBase,
+    /// asar's `lorom`, `hirom`, ...: how addresses map to the ROM file.
+    Mapper(crate::rom::Mapper),
+    /// asar's `check bankcross`: `None` (off), the full banks, or the half banks.
+    BankCheck(Option<bool>),
+    /// asar's `optimize dp` (0 none, 1 ram, 2 always) and `optimize address` (0 default, 1 ram,
+    /// 2 mirrors), `dpbase`, and `bank` (-1 auto, 0x100 noassume).
+    OptimizeDp(u8),
+    OptimizeAddress(u8),
+    DpBase(i64),
+    OptimizeBank(i64),
+    /// asar's `pad`: fill (with a repeating pattern) until the address is reached.
+    Pad(Expr, Vec<u8>),
+    /// asar's `assert`: an error if the condition is false.
+    Assert(Expr, String),
     Segment(String),
     Data {
         width: u8,
@@ -211,6 +291,7 @@ pub(crate) fn lower(
         macros: HashMap::new(),
         conds: Vec::new(),
         scope: String::new(),
+        anonymous: HashMap::new(),
         probes,
         cache,
         probe_count: 0,
@@ -219,7 +300,38 @@ pub(crate) fn lower(
         eq_aliases: HashSet::new(),
         expansions: 0,
         expansion_depth: 0,
+        defines: HashMap::new(),
+        asar_macros: HashMap::new(),
+        functions: HashMap::new(),
+        fill_pattern: vec![0],
+        pad_pattern: vec![0],
+        once: HashSet::new(),
+        ns_list: Vec::new(),
+        ns_nested: false,
+        ns_saved: Vec::new(),
+        mapper: crate::rom::Mapper::default(),
+        sublabels: Vec::new(),
+        asar_structs: HashMap::new(),
+        char_table: HashMap::new(),
+        macro_rest: Vec::new(),
+        warn_depth: 0,
+        xkas: false,
+        macro_calls: 0,
+        repeat_next: None,
+        struct_pos: 0x8000,
+        table_stack: Vec::new(),
+        cur_struct: None,
     };
+    if lowerer.cache.asar {
+        // What asar defines for every program.
+        lowerer.defines.insert("assembler".into(), "asar".into());
+        lowerer
+            .defines
+            .insert("assembler_ver".into(), "10901".into());
+        for (name, value) in lowerer.cache.text_defines.clone() {
+            lowerer.defines.insert(name, value);
+        }
+    }
     for (name, value) in defines {
         lowerer.consts.insert(name.clone(), *value);
         lowerer.known.insert(name.clone());
@@ -238,6 +350,9 @@ pub(crate) fn lower(
         lowerer.stmts.push(Stmt { loc, item });
     }
     lowerer.file(entry, None, None);
+    if lowerer.warn_depth > 0 {
+        lowerer.error("E0003", "`warnings push` without a `warnings pull`", None);
+    }
     Lowered {
         files: lowerer.files,
         stmts: lowerer.stmts,
@@ -363,6 +478,8 @@ struct Lowerer<'a> {
     conds: Vec<Cond>,
     /// The scope of `@local` names: the last global label, plus a suffix inside macro expansions.
     scope: String,
+    /// asar's anonymous labels: how many of each (`+`, `--`, ...) have been defined so far.
+    anonymous: HashMap<String, usize>,
     /// Addresses found by the last round of assembling, for `.if` and friends that ask for `*`.
     probes: &'a HashMap<usize, i64>,
     cache: &'a mut ParseCache,
@@ -375,17 +492,78 @@ struct Lowerer<'a> {
     eq_aliases: HashSet<String>,
     expansions: usize,
     expansion_depth: usize,
+    /// asar's `!defines` (text), `macro`s and `function`s.
+    defines: HashMap<String, String>,
+    asar_macros: HashMap<String, asar::AsarMacro>,
+    functions: HashMap<String, (Vec<String>, String)>,
+    /// asar's `fillbyte`/`fillword`/... and `padbyte`/...: the bytes `fill` and `pad` repeat.
+    fill_pattern: Vec<u8>,
+    pad_pattern: Vec<u8>,
+    /// Files that said `includeonce`.
+    once: HashSet<String>,
+    /// asar's namespaces (`namespace a`, nested or not), those `pushns` saved, and the last label
+    /// at each depth of `.sub` labels.
+    ns_list: Vec<String>,
+    ns_nested: bool,
+    ns_saved: Vec<(Vec<String>, bool)>,
+    /// asar: the memory map as far as reading has got.
+    mapper: crate::rom::Mapper,
+    sublabels: Vec<String>,
+    /// asar's structs: name -> (where the next one extends from, size, size with the extensions).
+    asar_structs: HashMap<String, (i64, i64, i64)>,
+    cur_struct: Option<asar::AsarStruct>,
+    /// asar's character table (`'a' = $01`), and the ones `pushtable` saved.
+    char_table: HashMap<char, i64>,
+    table_stack: Vec<HashMap<char, i64>>,
+    /// The extra arguments (`...`) of the macros being run.
+    macro_rest: Vec<Vec<String>>,
+    /// `warnings push` without `pull` yet.
+    warn_depth: usize,
+    /// asar's `;@xkas` mode, and a `rep N` waiting for the statement it repeats.
+    xkas: bool,
+    /// How many macros asar has run (each one's `?labels` are its own).
+    macro_calls: usize,
+    repeat_next: Option<i64>,
+    /// asar: where the last `org` or `base` put the program counter (a struct without an
+    /// address starts there).
+    struct_pos: i64,
 }
 
 fn is_expr(kind: SyntaxKind) -> bool {
     use SyntaxKind::*;
     matches!(
         kind,
-        Literal | NameRef | PcRef | StringLit | Unary | Binary | Paren | ErrorNode
+        Literal | NameRef | Call | PcRef | StringLit | Unary | Binary | Paren | ErrorNode
     )
 }
 
 /// The first token child that is not whitespace, a comment or a newline.
+/// A path without `.` and `x/..` parts, so that one file has one name.
+fn normalize_path(path: &str) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    for part in path.split('/') {
+        match part {
+            "." => {}
+            ".." if parts.last().is_some_and(|p| *p != ".." && !p.is_empty()) => {
+                parts.pop();
+            }
+            other => parts.push(other),
+        }
+    }
+    parts.join("/")
+}
+
+/// A directive's name as this assembler knows it: lower case, with the dot (asar writes `org`,
+/// `incsrc`).
+fn canonical_directive(text: &str) -> String {
+    let lower = text.to_ascii_lowercase();
+    let name = lower.strip_prefix('.').unwrap_or(&lower);
+    match name {
+        "incsrc" => ".include".to_string(),
+        _ => format!(".{name}"),
+    }
+}
+
 fn first_significant(node: &SyntaxNode) -> Option<SyntaxToken> {
     node.children_with_tokens()
         .filter_map(NodeOrToken::into_token)
@@ -428,6 +606,10 @@ impl Lowerer<'_> {
                 return;
             }
         };
+        let key = normalize_path(&loaded.name);
+        if self.once.contains(&key) {
+            return;
+        }
         if self.stack.contains(&loaded.name) {
             self.error("E0005", format!("`{}` includes itself", loaded.name), at);
             return;
@@ -440,14 +622,52 @@ impl Lowerer<'_> {
         self.files.push(SourceFile::new(loaded.name.clone(), text));
         self.stack.push(loaded.name.clone());
 
-        let text = self.files[id.0 as usize].text.clone();
-        let parsed = self.cache.parse(&text);
-        self.run(id, parsed.syntax(), parsed.errors, &loaded.name);
+        if self.cache.asar {
+            self.asar_file(id, &loaded.name);
+        } else {
+            let text = self.files[id.0 as usize].text.clone();
+            let parsed = self.cache.parse(&text);
+            self.run(id, parsed.syntax(), parsed.errors, &loaded.name);
+        }
         self.stack.pop();
     }
 
     fn statement(&mut self, node: &SyntaxNode, loc: Loc, current: &str) -> Option<Item> {
         match node.kind() {
+            SyntaxKind::Label
+                if matches!(
+                    first_significant(node)?.kind(),
+                    SyntaxKind::Plus | SyntaxKind::Minus
+                ) =>
+            {
+                let text: String = node
+                    .children_with_tokens()
+                    .filter_map(|e| e.into_token())
+                    .map(|t| t.text().to_string())
+                    .filter(|t| t != ":")
+                    .collect();
+                let count = self.anonymous.entry(text.clone()).or_insert(0);
+                *count += 1;
+                let name = format!("\u{1}{text}{count}");
+                self.known.insert(name.clone());
+                Some(Item::Label(name))
+            }
+            SyntaxKind::Label if self.cache.asar => {
+                let words: Vec<String> = node
+                    .children_with_tokens()
+                    .filter_map(|e| e.into_token())
+                    .filter(|t| matches!(t.kind(), SyntaxKind::Ident | SyntaxKind::DotIdent))
+                    .map(|t| t.text().to_string())
+                    .collect();
+                let global = words.len() > 1 && words[0].eq_ignore_ascii_case("global");
+                let plain = node
+                    .children_with_tokens()
+                    .filter_map(|e| e.into_token())
+                    .any(|t| t.kind() == SyntaxKind::Hash);
+                let name = self.asar_define_label(words.last()?, global, plain);
+                self.known.insert(name.clone());
+                Some(Item::Label(name))
+            }
             SyntaxKind::Label => {
                 let name = first_significant(node)?.text().to_string();
                 if !name.starts_with('@') {
@@ -462,7 +682,12 @@ impl Lowerer<'_> {
                     .children_with_tokens()
                     .filter_map(|e| e.into_token())
                     .filter(|t| t.kind() != SyntaxKind::Whitespace);
-                let name = self.scoped(words.next()?.text());
+                let first = words.next()?;
+                let name = if self.cache.asar {
+                    self.asar_define_label(first.text(), false, false)
+                } else {
+                    self.scoped(first.text())
+                };
                 let op = words.next()?;
                 let mutable =
                     op.kind() == SyntaxKind::ColonEq || op.text().eq_ignore_ascii_case(".set");
@@ -513,6 +738,7 @@ impl Lowerer<'_> {
             symbols: &self.consts,
             pc: 0,
             lenient: false,
+            funcs: None,
         };
         // (`here = *` is an address: not something `.if` may see.)
         if !value.uses_pc()
@@ -596,7 +822,7 @@ impl Lowerer<'_> {
                 .as_ref()
                 .filter(|n| n.kind() == SyntaxKind::Directive)
                 .and_then(first_significant)
-                .map(|t| t.text().to_ascii_lowercase());
+                .map(|t| canonical_directive(t.text()));
             let directive = directive.as_deref();
 
             // Collecting the body of a macro or a `.rept`: keep the text, until its end.
@@ -886,10 +1112,14 @@ impl Lowerer<'_> {
 
     fn known_value(&mut self, expr: &Expr, loc: Loc) -> Option<i64> {
         let pc = self.read_time_pc(expr, loc);
+        let rom = self.cache.rom.clone().unwrap_or_else(|| Vec::new().into());
+        let mapper = self.mapper;
+        let funcs = move |name: &str, args: &[i64]| crate::rom::function(mapper, &rom, name, args);
         let env = Env {
             symbols: &self.consts,
             pc,
             lenient: false,
+            funcs: Some(&funcs),
         };
         match expr.eval(&env, &mut false) {
             Ok(v) => Some(v),
@@ -911,6 +1141,7 @@ impl Lowerer<'_> {
             ".ds" | ".space" | ".byte" | ".db" => 1,
             ".word" | ".dw" => 2,
             ".long" | ".dl" | ".faraddr" => 3,
+            ".dd" => 4,
             _ => {
                 self.error(
                     "E0003",
@@ -1015,6 +1246,7 @@ impl Lowerer<'_> {
             symbols: &self.consts,
             pc,
             lenient: false,
+            funcs: None,
         };
         match expr.eval(&env, &mut false) {
             Ok(value) => Some(value),
@@ -1231,8 +1463,55 @@ impl Lowerer<'_> {
             {
                 Operand::Immediate(expr)
             }
+            // asar gives them the signature byte 0 when none is written.
+            Operand::None
+                if self.cache.asar
+                    && matches!(
+                        resolved.mnemonic,
+                        Mnemonic::BRK | Mnemonic::COP | Mnemonic::WDM
+                    ) =>
+            {
+                Operand::Immediate(Expr::Num {
+                    value: 0,
+                    digits: None,
+                })
+            }
             other => other,
         };
+        // asar's pseudo-opcodes: `inx #3` is three `inx`.
+        if self.cache.asar
+            && let Operand::Immediate(count) = &operand
+            && matches!(
+                resolved.mnemonic,
+                Mnemonic::INX
+                    | Mnemonic::INY
+                    | Mnemonic::DEX
+                    | Mnemonic::DEY
+                    | Mnemonic::ASL
+                    | Mnemonic::LSR
+                    | Mnemonic::ROL
+                    | Mnemonic::ROR
+                    | Mnemonic::NOP
+                    | Mnemonic::INC
+                    | Mnemonic::DEC
+            )
+        {
+            let count = count.clone();
+            let n = self.known_value(&count, loc)?;
+            let one = Item::Instr(Instr {
+                mnemonic: resolved.mnemonic,
+                mode: resolved.mode,
+                suffix,
+                operand: Operand::None,
+            });
+            for _ in 1..n {
+                self.stmts.push(Stmt {
+                    loc,
+                    item: one.clone(),
+                });
+            }
+            return (n > 0).then_some(one);
+        }
         Some(Item::Instr(Instr {
             mnemonic: resolved.mnemonic,
             mode: resolved.mode,
@@ -1382,9 +1661,76 @@ impl Lowerer<'_> {
 
     // --- directives ---
 
+    /// `.export a, b: far`: names, each with an optional `: zp`, `: abs` or `: far`.
+    fn link_directive(&mut self, node: &SyntaxNode, name: &str, loc: Loc) -> Option<Item> {
+        let (kind, default) = match name {
+            ".export" => (LinkKind::Export, AddrSize::Absolute),
+            ".exportzp" => (LinkKind::Export, AddrSize::Zero),
+            ".import" => (LinkKind::Import, AddrSize::Absolute),
+            ".importzp" => (LinkKind::Import, AddrSize::Zero),
+            ".global" => (LinkKind::Global, AddrSize::Absolute),
+            _ => (LinkKind::Global, AddrSize::Zero),
+        };
+        let mut names: Vec<(String, AddrSize)> = Vec::new();
+        let mut state = 0; // 0 expect a name, 1 after a name, 2 expect a size, 3 after a size
+        let tokens = node
+            .children_with_tokens()
+            .filter_map(NodeOrToken::into_token)
+            .filter(|t| t.kind() != SyntaxKind::Whitespace)
+            .skip(1); // the directive itself
+        for token in tokens {
+            match (state, token.kind()) {
+                (0, SyntaxKind::Ident) => {
+                    names.push((token.text().to_string(), default));
+                    state = 1;
+                }
+                (1, SyntaxKind::Colon) => state = 2,
+                (2, SyntaxKind::Ident) => {
+                    let size = match token.text().to_ascii_lowercase().as_str() {
+                        "zp" | "zeropage" | "direct" => AddrSize::Zero,
+                        "abs" | "absolute" | "near" => AddrSize::Absolute,
+                        "far" | "long" => AddrSize::Far,
+                        other => {
+                            self.error(
+                                "E0003",
+                                format!("`{other}` is not an address size (use zp, abs or far)"),
+                                Some(loc),
+                            );
+                            return None;
+                        }
+                    };
+                    if let Some(last) = names.last_mut() {
+                        last.1 = size;
+                    }
+                    state = 3;
+                }
+                (1 | 3, SyntaxKind::Comma) => state = 0,
+                _ => {
+                    self.error(
+                        "E0003",
+                        format!(
+                            "`{name}` takes names, each with an optional `: zp`, `: abs` or `: far`"
+                        ),
+                        Some(loc),
+                    );
+                    return None;
+                }
+            }
+        }
+        if names.is_empty() || state == 0 || state == 2 {
+            self.error(
+                "E0003",
+                format!("`{name}` takes names, each with an optional `: zp`, `: abs` or `: far`"),
+                Some(loc),
+            );
+            return None;
+        }
+        Some(Item::Link { kind, names })
+    }
+
     fn directive(&mut self, node: &SyntaxNode, loc: Loc, current: &str) -> Option<Item> {
         let name = first_significant(node)?;
-        let name = name.text().to_ascii_lowercase();
+        let name = canonical_directive(name.text());
         let args: Vec<SyntaxNode> = node.children().collect();
         if name == ".define" {
             self.define(node, loc);
@@ -1396,16 +1742,34 @@ impl Lowerer<'_> {
             name.as_str(),
             ".export" | ".exportzp" | ".import" | ".importzp" | ".global" | ".globalzp"
         ) {
-            return None;
+            return self.link_directive(node, &name, loc);
         }
         // How many arguments each directive takes.
         let (min, max) = match name.as_str() {
-            ".org" | ".include" | ".segment" | ".error" => (1, 1),
+            ".org" | ".include" | ".segment" | ".error" | ".base" | ".pad" | ".fill" => (1, 1),
+            ".namespace" | ".pushns" | ".pullns" | ".freespace" | ".freecode" | ".freedata" => {
+                (0, usize::MAX)
+            }
+            ".prot" => (1, usize::MAX),
+            ".freespacebyte" => (1, 1),
+            ".autoclean" | ".autoclean_jml" | ".autoclean_jsl" | ".autoclean_dl" => (1, 1),
+            ".fillbyte" | ".fillword" | ".filllong" | ".filldword" | ".padbyte" | ".padword"
+            | ".padlong" | ".paddword" => (1, 1),
+            ".assert" => (1, usize::MAX),
+            ".pushpc" | ".pullpc" | ".warnings" | ".check" | ".asar" | ".optimize" | ".warn"
+            | ".print" | ".pushbase" | ".pullbase" => (0, usize::MAX),
             ".a8" | ".a16" | ".i8" | ".i16" | ".p02" | ".pc02" | ".p816" | ".zeropage"
             | ".code" | ".data" | ".bss" => (0, 0),
             ".ds" | ".space" | ".res" | ".align" => (1, 2),
             ".incbin" => (1, 3),
-            ".db" | ".byte" | ".dw" | ".word" | ".dl" | ".long" | ".faraddr" => (1, usize::MAX),
+            ".db" | ".byte" | ".dw" | ".word" | ".dl" | ".long" | ".dd" | ".faraddr" => {
+                (1, usize::MAX)
+            }
+            // asar's memory map directives: they say how addresses map to the ROM file, which is
+            // the business of whoever reads the image.
+            ".lorom" | ".hirom" | ".exlorom" | ".exhirom" | ".sfxrom" | ".norom" | ".fastrom"
+            | ".fullsa1rom" => (0, 0),
+            ".sa1rom" => (0, 4),
             _ if self.macros.contains_key(&name[1..]) => {
                 let args = args
                     .iter()
@@ -1436,6 +1800,132 @@ impl Lowerer<'_> {
         }
         match name.as_str() {
             ".org" => Some(Item::Org(self.expr(&args[0], loc)?)),
+            ".base"
+                if args[0]
+                    .text()
+                    .to_string()
+                    .trim()
+                    .eq_ignore_ascii_case("off") =>
+            {
+                Some(Item::BaseOff)
+            }
+            ".base" => Some(Item::Base(self.expr(&args[0], loc)?)),
+            ".freespace" | ".freecode" | ".freedata" => {
+                let words: Vec<String> = node
+                    .children_with_tokens()
+                    .filter_map(|e| e.into_token())
+                    .filter(|t| {
+                        !t.kind().is_trivia()
+                            && t.kind() != SyntaxKind::Newline
+                            && t.kind() != SyntaxKind::Comma
+                    })
+                    .skip(1)
+                    .map(|t| t.text().to_ascii_lowercase())
+                    .collect();
+                let has = |w: &str| words.iter().any(|x| x == w);
+                Some(Item::FreeSpace {
+                    code: name == ".freecode" || has("ram"),
+                    align: has("align"),
+                    banks: true,
+                })
+            }
+            ".freespacebyte" => {
+                let value = self.expr(&args[0], loc)?;
+                let value = self.known_value(&value, loc)?;
+                Some(Item::FreeSpaceByte(value as u8))
+            }
+            ".prot" => {
+                let labels: Option<Vec<Expr>> = args.iter().map(|a| self.expr(a, loc)).collect();
+                Some(Item::Prot(labels?))
+            }
+            ".autoclean_jml" => Some(Item::AutoClean(Some(0x5C), self.expr(&args[0], loc)?)),
+            ".autoclean_jsl" => Some(Item::AutoClean(Some(0x22), self.expr(&args[0], loc)?)),
+            ".autoclean_dl" => Some(Item::AutoClean(None, self.expr(&args[0], loc)?)),
+            ".autoclean" => Some(Item::FreeAt(self.expr(&args[0], loc)?)),
+            ".pushpc" => Some(Item::PushPc),
+            ".pullpc" => Some(Item::PullPc),
+            ".pushbase" => Some(Item::PushBase),
+            ".pullbase" => Some(Item::PullBase),
+            ".warnings" | ".check" | ".asar" | ".optimize" | ".warn" | ".print" => None,
+            ".pushns" => {
+                let saved = (std::mem::take(&mut self.ns_list), self.ns_nested);
+                self.ns_saved.push(saved);
+                self.ns_nested = false;
+                None
+            }
+            ".pullns" => {
+                match self.ns_saved.pop() {
+                    Some((list, nested)) => (self.ns_list, self.ns_nested) = (list, nested),
+                    None => self.error("E0003", "`pullns` without a `pushns`", Some(loc)),
+                }
+                None
+            }
+            ".namespace" => {
+                let words: Vec<String> = node
+                    .children_with_tokens()
+                    .filter_map(|e| e.into_token())
+                    .filter(|t| !t.kind().is_trivia() && t.kind() != SyntaxKind::Newline)
+                    .skip(1)
+                    .map(|t| t.text().trim_matches('"').to_string())
+                    .collect();
+                match words.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+                    [] | ["off"] => {
+                        if self.ns_nested {
+                            self.ns_list.pop();
+                        } else {
+                            self.ns_list.clear();
+                        }
+                    }
+                    ["nested", flag] => self.ns_nested = flag.eq_ignore_ascii_case("on"),
+                    [name] => {
+                        if !self.ns_nested {
+                            self.ns_list.clear();
+                        }
+                        self.ns_list.push((*name).to_string());
+                    }
+                    _ => self.error("E0003", "a `namespace` is `namespace name`, `namespace off` or `namespace nested on|off`", Some(loc)),
+                }
+                None
+            }
+            ".fillbyte" | ".fillword" | ".filllong" | ".filldword" | ".padbyte" | ".padword"
+            | ".padlong" | ".paddword" => {
+                let value = self.expr(&args[0], loc)?;
+                let value = self.known_value(&value, loc)?;
+                let width = match name.trim_start_matches(".fill").trim_start_matches(".pad") {
+                    "byte" => 1,
+                    "word" => 2,
+                    "long" => 3,
+                    _ => 4,
+                };
+                let bytes: Vec<u8> = (0..width).map(|i| (value >> (8 * i)) as u8).collect();
+                if name.starts_with(".fill") {
+                    self.fill_pattern = bytes;
+                } else {
+                    self.pad_pattern = bytes;
+                }
+                None
+            }
+            ".fill" => {
+                let count = self.expr(&args[0], loc)?;
+                let count = self.known_value(&count, loc)?;
+                let pattern = self.fill_pattern.clone();
+                let bytes = (0..count.max(0) as usize)
+                    .map(|i| pattern[i % pattern.len()])
+                    .collect();
+                Some(Item::Bytes(bytes))
+            }
+            ".pad" => {
+                let target = self.expr(&args[0], loc)?;
+                Some(Item::Pad(target, self.pad_pattern.clone()))
+            }
+            ".assert" => {
+                let cond = self.expr(&args[0], loc)?;
+                let message = match args.get(1) {
+                    Some(n) if n.kind() == SyntaxKind::StringLit => self.string(n)?,
+                    _ => String::new(),
+                };
+                Some(Item::Assert(cond, message))
+            }
             ".a8" => Some(Item::Width(WidthChange::A8)),
             ".a16" => Some(Item::Width(WidthChange::A16)),
             ".i8" => Some(Item::Width(WidthChange::I8)),
@@ -1467,15 +1957,51 @@ impl Lowerer<'_> {
                 };
                 Some(Item::Space { count, fill })
             }
-            ".db" | ".byte" | ".dw" | ".word" | ".dl" | ".long" | ".faraddr" => {
+            ".fastrom" => None,
+            ".sa1rom" if !args.is_empty() => {
+                let mut banks = [0u8, 1, 2, 3];
+                for (slot, arg) in banks.iter_mut().zip(&args) {
+                    let e = self.expr(arg, loc)?;
+                    *slot = u8::try_from(self.known_value(&e, loc)?).unwrap_or(0);
+                }
+                self.mapper = crate::rom::Mapper::Sa1Rom(banks);
+                Some(Item::Mapper(self.mapper))
+            }
+            ".lorom" | ".hirom" | ".exlorom" | ".exhirom" | ".sa1rom" | ".sfxrom" | ".norom" => {
+                crate::rom::Mapper::from_directive(&name[1..])
+                    .inspect(|m| self.mapper = *m)
+                    .map(Item::Mapper)
+            }
+            ".fullsa1rom" => {
+                self.mapper = crate::rom::Mapper::BigSa1Rom;
+                Some(Item::Mapper(self.mapper))
+            }
+            ".db" | ".byte" | ".dw" | ".word" | ".dl" | ".long" | ".dd" | ".faraddr" => {
                 let width = match name.as_str() {
                     ".db" | ".byte" => 1,
                     ".dw" | ".word" => 2,
+                    ".dd" => 4,
                     _ => 3,
                 };
                 let mut items = Vec::new();
                 for arg in &args {
-                    if arg.kind() == SyntaxKind::StringLit {
+                    if arg.kind() == SyntaxKind::StringLit
+                        && self.cache.asar
+                        && (width != 1 || !self.char_table.is_empty())
+                    {
+                        // Each character is a value (through the table), as wide as the data.
+                        for c in self.string(arg)?.chars() {
+                            let value = self
+                                .char_table
+                                .get(&c)
+                                .copied()
+                                .unwrap_or_else(|| i64::from(u32::from(c)));
+                            items.push(DataItem::Value(Expr::Num {
+                                value: value & ((1i64 << (8 * width)) - 1),
+                                digits: None,
+                            }));
+                        }
+                    } else if arg.kind() == SyntaxKind::StringLit {
                         if width != 1 {
                             self.error(
                                 "E0003",
@@ -1546,6 +2072,133 @@ impl Lowerer<'_> {
         }
     }
 
+    /// asar's `name(args)`: the functions that work at read time, or one the program defined.
+    fn call(&mut self, node: &SyntaxNode, loc: Loc) -> Option<Expr> {
+        let name = first_significant(node)?.text().to_ascii_lowercase();
+        let args: Vec<SyntaxNode> = node.children().collect();
+        let number = |value: i64| {
+            Some(Expr::Num {
+                value,
+                digits: None,
+            })
+        };
+        let text_of = |this: &mut Self, n: &SyntaxNode| match n.kind() {
+            SyntaxKind::StringLit => this.string(n),
+            _ => Some(n.text().to_string()),
+        };
+        match (name.as_str(), args.len()) {
+            ("defined", 1) => {
+                let wanted = text_of(self, &args[0])?;
+                let truth = self.known.contains(&self.scoped(&wanted))
+                    || (self.cache.asar
+                        && self
+                            .defines
+                            .contains_key(wanted.trim().trim_start_matches('!')));
+                number(i64::from(truth))
+            }
+            ("stringsequal" | "stringsequalnocase", 2) => {
+                let (a, b) = (text_of(self, &args[0])?, text_of(self, &args[1])?);
+                let equal = if name == "stringsequal" {
+                    a == b
+                } else {
+                    a.eq_ignore_ascii_case(&b)
+                };
+                number(i64::from(equal))
+            }
+            (
+                "readfile1" | "readfile2" | "readfile3" | "readfile4" | "canreadfile1"
+                | "canreadfile2" | "canreadfile3" | "canreadfile4" | "canreadfile" | "filesize"
+                | "getfilestatus",
+                1..=3,
+            ) if self.cache.asar => {
+                let file = text_of(self, &args[0])?;
+                let mut numbers = Vec::new();
+                for a in &args[1..] {
+                    let e = self.expr(a, loc)?;
+                    numbers.push(self.known_value(&e, loc)?);
+                }
+                let current = self.files[loc.file.0 as usize].name.clone();
+                let bytes = self
+                    .loader
+                    .load(&file, Some(&current))
+                    .ok()
+                    .map(|l| l.bytes);
+                let read = |width: usize, at: i64| -> Option<i64> {
+                    let at = usize::try_from(at).ok()?;
+                    let b = bytes.as_ref()?.get(at..at.checked_add(width)?)?;
+                    Some(b.iter().rev().fold(0i64, |sum, b| sum << 8 | i64::from(*b)))
+                };
+                let width = name
+                    .as_bytes()
+                    .last()
+                    .filter(|b| b.is_ascii_digit())
+                    .map(|b| usize::from(b - b'0'));
+                let value = match (name.as_str(), numbers.as_slice()) {
+                    ("filesize", []) => bytes.as_ref().map_or(0, |b| b.len() as i64),
+                    ("getfilestatus", []) => i64::from(bytes.is_none()),
+                    ("canreadfile", [at, len]) => i64::from(bytes.as_ref().is_some_and(|b| {
+                        usize::try_from(*at)
+                            .ok()
+                            .zip(usize::try_from(*len).ok())
+                            .is_some_and(|(a, l)| a.saturating_add(l) <= b.len())
+                    })),
+                    (n, [at]) if n.starts_with("canreadfile") => {
+                        i64::from(read(width?, *at).is_some())
+                    }
+                    (n, [at]) if n.starts_with("readfile") => match read(width?, *at) {
+                        Some(v) => v,
+                        None => {
+                            self.error(
+                                "E0004",
+                                format!("cannot read from `{file}` at {at}"),
+                                Some(loc),
+                            );
+                            return None;
+                        }
+                    },
+                    (n, [at, default]) if n.starts_with("readfile") => {
+                        read(width?, *at).unwrap_or(*default)
+                    }
+                    _ => {
+                        self.error("E0003", format!("`{name}` is used wrongly"), Some(loc));
+                        return None;
+                    }
+                };
+                number(value)
+            }
+            ("bank", 1) => Some(Expr::Unary(UnOp::Bank, Box::new(self.expr(&args[0], loc)?))),
+            ("pc", 0) => Some(Expr::Pc),
+            ("sizeof" | "objectsize", 1) => {
+                let key = text_of(self, &args[0])?;
+                let key = key.trim();
+                let Some(&(_, size, object)) = self.asar_structs.get(key) else {
+                    self.error("E0003", format!("there is no struct `{key}`"), Some(loc));
+                    return None;
+                };
+                number(if name == "sizeof" { size } else { object })
+            }
+            _ => {
+                let texts: Vec<String> = args.iter().map(|a| a.text().to_string()).collect();
+                let Some(body) = self.asar_function_text(&name, &texts) else {
+                    // Something the evaluator knows, or a mistake it will report.
+                    let args = args
+                        .iter()
+                        .map(|a| self.expr(a, loc))
+                        .collect::<Option<Vec<_>>>()?;
+                    return Some(Expr::Func(name, args));
+                };
+                let parsed = self.cache.parse(&format!("db {body}"));
+                let syntax = parsed.syntax();
+                let expr = syntax
+                    .descendants()
+                    .find(|n| n.kind() == SyntaxKind::Directive)?
+                    .children()
+                    .next()?;
+                self.expr(&expr, loc)
+            }
+        }
+    }
+
     fn string(&mut self, node: &SyntaxNode) -> Option<String> {
         let token = first_significant(node)?;
         Some(unescape(strip_quotes(token.text())))
@@ -1564,13 +2217,40 @@ impl Lowerer<'_> {
 
     fn expr(&mut self, node: &SyntaxNode, loc: Loc) -> Option<Expr> {
         use SyntaxKind::*;
+        // asar does its math in floating point: a sum of decimals is worked out as one.
+        if self.cache.asar && matches!(node.kind(), Binary | Call | Paren | Unary) {
+            let text = node.text().to_string();
+            let fractional = text
+                .as_bytes()
+                .windows(3)
+                .any(|w| w[0].is_ascii_digit() && w[1] == b'.' && w[2].is_ascii_digit());
+            if fractional && let Some(f) = crate::expr::eval_float(&text) {
+                // A whole number (give or take rounding) is that; anything else is at least one
+                // away from zero, so that it still counts as "not zero".
+                let near = f.round();
+                let value = if (f - near).abs() < 1e-9 {
+                    near as i64
+                } else {
+                    f.trunc() as i64 + f.signum() as i64
+                };
+                return Some(Expr::Num {
+                    value,
+                    digits: None,
+                });
+            }
+        }
         match node.kind() {
             Literal => {
                 let token = first_significant(node)?;
                 if token.kind() == Char {
                     let body = unescape(strip_quotes(token.text()));
+                    let c = body.chars().next()?;
                     return Some(Expr::Num {
-                        value: i64::from(u32::from(body.chars().next()?)),
+                        value: self
+                            .char_table
+                            .get(&c)
+                            .copied()
+                            .unwrap_or_else(|| i64::from(u32::from(c))),
                         digits: None,
                     });
                 }
@@ -1586,14 +2266,51 @@ impl Lowerer<'_> {
                     }
                 }
             }
+            NameRef
+                if matches!(
+                    first_significant(node)?.kind(),
+                    SyntaxKind::Plus | SyntaxKind::Minus
+                ) =>
+            {
+                // The nearest `-` before, or the next `+` after.
+                let text: String = node
+                    .children_with_tokens()
+                    .filter_map(|e| e.into_token())
+                    .map(|t| t.text().to_string())
+                    .collect();
+                let defined = self.anonymous.get(&text).copied().unwrap_or(0);
+                let n = if text.starts_with('+') {
+                    defined + 1
+                } else {
+                    defined
+                };
+                Some(Expr::Name(format!("\u{1}{text}{n}")))
+            }
+            NameRef if self.cache.asar => {
+                let text: String = node
+                    .children_with_tokens()
+                    .filter_map(|e| e.into_token())
+                    .filter(|t| !t.kind().is_trivia())
+                    .map(|t| t.text().to_string())
+                    .collect();
+                Some(Expr::Name(self.asar_ref(&text)))
+            }
             NameRef => {
-                let name = self.scoped(first_significant(node)?.text());
+                let whole: String = node
+                    .children_with_tokens()
+                    .filter_map(|e| e.into_token())
+                    .filter(|t| !t.kind().is_trivia())
+                    .map(|t| t.text().to_string())
+                    .collect();
+                let name = self.scoped(&whole);
                 Some(Expr::Name(self.alias.get(&name).cloned().unwrap_or(name)))
             }
+            Call => self.call(node, loc),
             PcRef => Some(Expr::Pc),
             Paren => self.expr(&node.children().next()?, loc),
             Unary => {
                 let op = match first_significant(node)?.kind() {
+                    Colon => UnOp::Bank,
                     Minus => UnOp::Neg,
                     Plus => UnOp::Plus,
                     Tilde => UnOp::Not,
@@ -1611,6 +2328,8 @@ impl Lowerer<'_> {
                     Plus => BinOp::Add,
                     Minus => BinOp::Sub,
                     Star => BinOp::Mul,
+                    StarStar => BinOp::Pow,
+                    Percent => BinOp::Mod,
                     Slash => BinOp::Div,
                     Amp => BinOp::And,
                     Pipe => BinOp::Or,

@@ -21,6 +21,8 @@ pub enum BinOp {
     Sub,
     Mul,
     Div,
+    Mod,
+    Pow,
     And,
     Or,
     Xor,
@@ -50,10 +52,16 @@ pub enum Expr {
     Pc,
     Unary(UnOp, Box<Expr>),
     Binary(BinOp, Box<Expr>, Box<Expr>),
+    /// `name(args)`: a function of numbers (asar's `min`, `snestopc`, `read1`, ...).
+    Func(String, Vec<Expr>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum EvalError {
+    #[error("{0}")]
+    Custom(String),
+    #[error("unknown function `{0}` (or wrong number of arguments)")]
+    UnknownFunction(String),
     #[error("undefined symbol `{0}`")]
     Undefined(String),
     #[error("division by zero")]
@@ -64,6 +72,9 @@ pub enum EvalError {
     BadShift(i64),
 }
 
+/// A function the caller provides: the value, or `None` if it has no function of that name.
+pub type HostFunctions<'a> = dyn Fn(&str, &[i64]) -> Option<Result<i64, EvalError>> + 'a;
+
 /// What an expression can see.
 pub struct Env<'a> {
     pub symbols: &'a HashMap<String, i64>,
@@ -71,6 +82,53 @@ pub struct Env<'a> {
     /// While the layout is still settling, an undefined symbol is not an error: it is 0, and the
     /// result is flagged unresolved.
     pub lenient: bool,
+    /// Functions the caller provides (those that read the ROM): the value, or `None` if it has no
+    /// such function.
+    pub funcs: Option<&'a HostFunctions<'a>>,
+}
+
+/// A name's value. A name may be several candidates joined by `\u{2}`, most specific first (asar's
+/// namespaces): the first that is defined wins.
+pub fn lookup(symbols: &HashMap<String, i64>, name: &str) -> Option<i64> {
+    if name.contains('\u{2}') {
+        name.split('\u{2}').find_map(|n| symbols.get(n).copied())
+    } else {
+        symbols.get(name).copied()
+    }
+}
+
+/// Functions of numbers alone.
+fn pure_function(name: &str, a: &[i64]) -> Option<Result<i64, EvalError>> {
+    let float = |f: fn(f64) -> f64| Some(Ok(f(a[0] as f64) as i64));
+    match (name, a.len()) {
+        ("min", 2) => Some(Ok(a[0].min(a[1]))),
+        ("max", 2) => Some(Ok(a[0].max(a[1]))),
+        ("clamp", 3) => Some(Ok(a[0].clamp(a[1].min(a[2]), a[1].max(a[2])))),
+        ("abs", 1) => Some(Ok(a[0].abs())),
+        ("not", 1) => Some(Ok(i64::from(a[0] == 0))),
+        ("select", 3) => Some(Ok(if a[0] != 0 { a[1] } else { a[2] })),
+        ("safediv", 3) => Some(Ok(if a[1] == 0 { a[2] } else { a[0] / a[1] })),
+        ("equal", 2) => Some(Ok(i64::from(a[0] == a[1]))),
+        ("notequal", 2) => Some(Ok(i64::from(a[0] != a[1]))),
+        ("less", 2) => Some(Ok(i64::from(a[0] < a[1]))),
+        ("lessequal", 2) => Some(Ok(i64::from(a[0] <= a[1]))),
+        ("greater", 2) => Some(Ok(i64::from(a[0] > a[1]))),
+        ("greaterequal", 2) => Some(Ok(i64::from(a[0] >= a[1]))),
+        ("and", 2) => Some(Ok(i64::from(a[0] != 0 && a[1] != 0))),
+        ("or", 2) => Some(Ok(i64::from(a[0] != 0 || a[1] != 0))),
+        ("nand", 2) => Some(Ok(i64::from(!(a[0] != 0 && a[1] != 0)))),
+        ("nor", 2) => Some(Ok(i64::from(!(a[0] != 0 || a[1] != 0)))),
+        ("xor", 2) => Some(Ok(i64::from((a[0] != 0) != (a[1] != 0)))),
+        ("sqrt", 1) => float(f64::sqrt),
+        ("floor", 1) => float(f64::floor),
+        ("ceil", 1) => float(f64::ceil),
+        ("round", 1) => float(f64::round),
+        ("round", 2) => {
+            let scale = 10f64.powi(a[1] as i32);
+            Some(Ok(((a[0] as f64 * scale).round() / scale) as i64))
+        }
+        _ => None,
+    }
 }
 
 impl Expr {
@@ -81,16 +139,32 @@ impl Expr {
             Expr::Num { .. } | Expr::Name(_) => false,
             Expr::Unary(_, e) => e.uses_pc(),
             Expr::Binary(_, a, b) => a.uses_pc() || b.uses_pc(),
+            Expr::Func(_, args) => args.iter().any(Expr::uses_pc),
         }
     }
 
     /// Does any symbol this refers to satisfy `f`?
+    /// Every name in the expression.
+    pub fn names<'e>(&'e self, out: &mut Vec<&'e str>) {
+        match self {
+            Expr::Name(name) => out.push(name),
+            Expr::Num { .. } | Expr::Pc => {}
+            Expr::Unary(_, e) => e.names(out),
+            Expr::Binary(_, a, b) => {
+                a.names(out);
+                b.names(out);
+            }
+            Expr::Func(_, args) => args.iter().for_each(|a| a.names(out)),
+        }
+    }
+
     pub fn any_name(&self, f: &impl Fn(&str) -> bool) -> bool {
         match self {
             Expr::Name(name) => f(name),
             Expr::Num { .. } | Expr::Pc => false,
             Expr::Unary(_, e) => e.any_name(f),
             Expr::Binary(_, a, b) => a.any_name(f) || b.any_name(f),
+            Expr::Func(_, args) => args.iter().any(|a| a.any_name(f)),
         }
     }
 
@@ -99,14 +173,27 @@ impl Expr {
         match self {
             Expr::Num { value, .. } => Ok(*value),
             Expr::Pc => Ok(env.pc),
-            Expr::Name(name) => match env.symbols.get(name) {
-                Some(&value) => Ok(value),
+            Expr::Name(name) => match lookup(env.symbols, name) {
+                Some(value) => Ok(value),
                 None if env.lenient => {
                     *unresolved = true;
                     Ok(0)
                 }
                 None => Err(EvalError::Undefined(name.clone())),
             },
+            Expr::Func(name, args) => {
+                let values = args
+                    .iter()
+                    .map(|a| a.eval(env, unresolved))
+                    .collect::<Result<Vec<_>, _>>()?;
+                if let Some(result) = pure_function(name, &values) {
+                    return result;
+                }
+                match env.funcs.and_then(|f| f(name, &values)) {
+                    Some(result) => result,
+                    None => Err(EvalError::UnknownFunction(name.clone())),
+                }
+            }
             Expr::Unary(op, operand) => {
                 let v = operand.eval(env, unresolved)?;
                 match op {
@@ -126,6 +213,12 @@ impl Expr {
                     BinOp::Mul => a.checked_mul(b).ok_or(EvalError::Overflow),
                     BinOp::Div if b == 0 => Err(EvalError::DivideByZero),
                     BinOp::Div => a.checked_div(b).ok_or(EvalError::Overflow),
+                    BinOp::Mod if b == 0 => Err(EvalError::DivideByZero),
+                    BinOp::Mod => Ok(a.rem_euclid(b)),
+                    BinOp::Pow => u32::try_from(b)
+                        .ok()
+                        .and_then(|b| a.checked_pow(b))
+                        .ok_or(EvalError::Overflow),
                     BinOp::And => Ok(a & b),
                     BinOp::Or => Ok(a | b),
                     BinOp::Xor => Ok(a ^ b),
@@ -173,7 +266,145 @@ pub fn parse_number(text: &str) -> Option<(i64, Option<u8>)> {
     if let Some(digits) = binary {
         return Some((i64::from_str_radix(digits, 2).ok()?, None));
     }
+    if clean.contains('.') {
+        // A fractional number (asar does its math in floating point): as an integer, one that is
+        // not whole is at least 1 away from zero, so that it still counts as "not zero".
+        let f: f64 = clean.parse().ok()?;
+        return Some((
+            f.trunc() as i64
+                + if f.fract() == 0.0 {
+                    0
+                } else {
+                    f.signum() as i64
+                },
+            None,
+        ));
+    }
     Some((clean.parse().ok()?, None))
+}
+
+/// A number from a sum of decimals (`0.01+0.01`), as asar's floating point math has it; `None` if
+/// it is not that simple.
+pub fn eval_float(text: &str) -> Option<f64> {
+    struct P<'a> {
+        s: &'a [u8],
+        i: usize,
+    }
+    impl P<'_> {
+        fn ws(&mut self) {
+            while self.s.get(self.i).is_some_and(u8::is_ascii_whitespace) {
+                self.i += 1;
+            }
+        }
+        fn sum(&mut self) -> Option<f64> {
+            let mut v = self.product()?;
+            loop {
+                self.ws();
+                match self.s.get(self.i) {
+                    Some(b'+') => {
+                        self.i += 1;
+                        v += self.product()?;
+                    }
+                    Some(b'-') => {
+                        self.i += 1;
+                        v -= self.product()?;
+                    }
+                    _ => return Some(v),
+                }
+            }
+        }
+        fn product(&mut self) -> Option<f64> {
+            let mut v = self.unary()?;
+            loop {
+                self.ws();
+                match self.s.get(self.i) {
+                    Some(b'*') if self.s.get(self.i + 1) != Some(&b'*') => {
+                        self.i += 1;
+                        v *= self.unary()?;
+                    }
+                    Some(b'/') => {
+                        self.i += 1;
+                        v /= self.unary()?;
+                    }
+                    _ => return Some(v),
+                }
+            }
+        }
+        fn unary(&mut self) -> Option<f64> {
+            self.ws();
+            match self.s.get(self.i)? {
+                b'-' => {
+                    self.i += 1;
+                    Some(-self.unary()?)
+                }
+                b'(' => {
+                    self.i += 1;
+                    let v = self.sum()?;
+                    self.ws();
+                    (self.s.get(self.i) == Some(&b')')).then(|| {
+                        self.i += 1;
+                        v
+                    })
+                }
+                _ => {
+                    let start = self.i;
+                    // A function of decimals: `round(x, places)`, `floor(x)`, `ceil(x)`.
+                    let name_end = self.s[start..]
+                        .iter()
+                        .position(|c| !c.is_ascii_alphabetic())
+                        .unwrap_or(0);
+                    if name_end > 0 && self.s.get(start + name_end) == Some(&b'(') {
+                        let name = std::str::from_utf8(&self.s[start..start + name_end]).ok()?;
+                        self.i = start + name_end + 1;
+                        let mut args = vec![self.sum()?];
+                        loop {
+                            self.ws();
+                            match self.s.get(self.i) {
+                                Some(b',') => {
+                                    self.i += 1;
+                                    args.push(self.sum()?);
+                                }
+                                Some(b')') => {
+                                    self.i += 1;
+                                    break;
+                                }
+                                _ => return None,
+                            }
+                        }
+                        return match (name, args.as_slice()) {
+                            ("round", [x]) => Some(x.round()),
+                            ("round", [x, n]) => {
+                                let scale = 10f64.powi(*n as i32);
+                                Some((x * scale).round() / scale)
+                            }
+                            ("floor", [x]) => Some(x.floor()),
+                            ("ceil", [x]) => Some(x.ceil()),
+                            _ => None,
+                        };
+                    }
+                    while self
+                        .s
+                        .get(self.i)
+                        .is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'.' || *c == b'$')
+                    {
+                        self.i += 1;
+                    }
+                    let word = std::str::from_utf8(&self.s[start..self.i]).ok()?;
+                    match word.strip_prefix('$') {
+                        Some(hex) => i64::from_str_radix(hex, 16).ok().map(|v| v as f64),
+                        None => word.parse().ok(),
+                    }
+                }
+            }
+        }
+    }
+    let mut p = P {
+        s: text.as_bytes(),
+        i: 0,
+    };
+    let v = p.sum()?;
+    p.ws();
+    (p.i == text.len()).then_some(v)
 }
 
 /// Resolve the escapes of a string or character body (`\n \t \r \0 \\ \' \"`).
@@ -215,6 +446,7 @@ mod tests {
                 symbols: &symbols,
                 pc: 0x8000,
                 lenient: false,
+                funcs: None,
             },
             &mut false,
         )
@@ -292,6 +524,7 @@ mod tests {
             symbols: &symbols,
             pc: 0,
             lenient: true,
+            funcs: None,
         };
         let mut unresolved = false;
         let sum = Expr::Binary(BinOp::Add, Box::new(Expr::Name("later".into())), num(2));

@@ -105,6 +105,92 @@ area = "ROM"
 ```
 
 `as65c816 build game.s --config layout.toml`. Code before any `.segment` stays at its `.org`.
+A segment can also have `start = 0xFFC0` (a fixed address) and `align = 0x100`, and an area `fill = true`
+(padded to its full size in a ROM image).
+
+## The project file
+
+`as65c816.toml`, in the source's directory or any above it, holds what belongs to the program rather than to
+one run, so the command line and the editor assemble it the same way:
+
+```toml
+entry = "src/main.s"      # the file that includes the others
+cpu = "65c816"            # 6502, 65c02 or 65c816
+include = ["inc", "lib"]  # for .include and .incbin, relative to this file
+ca65_sizing = false       # size operands as ca65 does (by value; labels are bank-relative)
+
+[defines]                 # like -D
+DEBUG = 1
+
+[[area]]                  # the layout, as for --config
+name = "ROM"
+start = 0x8000
+size = 0x8000
+[[segment]]
+name = "CODE"
+area = "ROM"
+```
+
+Flags override it (`--cpu`, `-D`), add to it (`-I`), or switch it off (`--no-project`). In the editor, a file
+that the `entry` includes is assembled from the entry, so its symbols resolve and its errors are real.
+
+## The language server
+
+`as65c816 lsp`: diagnostics as you type, formatting, outline, go to definition, **find references**,
+**rename** (labels, `@locals`, constants, macros; refuses instructions and names already taken), **hover**
+(a symbol's definition; an instruction's forms with opcodes and sizes; what a directive does) and completion.
+Names are resolved within the open file (not across files).
+
+## Separate compilation
+
+Large programs can be built a file at a time and joined later:
+
+```sh
+as65c816 build main.s --object     # main.o
+as65c816 build lib.s  --object     # lib.o
+as65c816 link main.o lib.o --config layout.toml -o game.bin
+```
+
+Names are shared with `.export name` / `.import name` (also `.global`, and `.exportzp` /
+`.importzp` for direct-page names). An import is sized by how it was declared: `.import name` is
+an absolute address, `.importzp` is direct page, `.import name: far` is a 24-bit address. Write
+`.export name: far` to say the same of an export. Each `.segment` becomes a section counted from
+0 (`ZEROPAGE` is direct page); the linker places them with the same layout file that `build
+--config` uses, joins sections of the same name in the order the objects are given, and works out
+branches, `<label`/`>label` and sums such as `end - start`. Anything that does not fit (a branch
+too far, a value too wide for its field) is an error that names the source line. A linked image
+is the same bytes as the whole program assembled at once. Not available in an object: `.org`
+(the layout decides), and block-move banks that are addresses. With `fill = true` areas in the
+layout, `link` writes a full ROM like ld65 does. `jsr` to a `far` import is refused (E0014), as
+`jsr` to a far label is.
+
+## Apple IIgs load files (OMF)
+
+```sh
+as65c816 build prog.s --omf                          # prog.s16, one step
+as65c816 link main.o lib.o --omf --omf-entry start -o prog.s16
+```
+
+A GS/OS loader decides where each segment goes, so addresses are written as relocations, not
+fixed values, and no memory layout is needed. Each `.segment` name (and `CODE` for code before
+any) becomes one OMF segment, in the order the names first appear, up to 64 KB each. `jsr`/`jsl`
+to a label, `lda label`, `.word`/`.dl label`, `<label`, `>label`, `^label` and `label + 3` are
+relocated; the difference of two labels in one segment is just a number. A sum of two addresses,
+an address times two, or a branch to another segment cannot be relocated and is an error naming
+the line. The writer's output is checked by reading it back with a separate loader and comparing
+the bytes with what `link` puts at the same addresses.
+
+Options: `--omf-segment NAME=kind,attributes,...` (kinds `code`, `data`, `jump-table`, `pathname`,
+`init`, `dp-stack`; attributes `dynamic`, `private`, `position-independent`, `reloadable`,
+`absolute-bank`, `no-special-memory`, `bank-relative`, `skip`; also `align=none|page|bank`,
+`org=ADDR`, `load-name=NAME`); `--omf-stack SIZE` (adds a direct page and stack segment);
+`--omf-entry NAME` (where the program starts); `--omf-load-name`; `--omf-version 2.0|2.1`
+(2.1 adds `TEMPORG` and the bank-relative and skip attributes); and `--omf-compress
+none|compact|super` for `RELOC`/`INTERSEG` (every loader), `cRELOC`/`cINTERSEG`, or `SUPER`
+records (GS/OS 5 and later; the smallest). Sections named `DATA`, `BSS` and `RODATA` are data
+segments, the rest code. The file is plain OMF: the ProDOS file type (`$B3` for an S16
+application) is for you to set when you copy it to a disk image. Not written: symbol records,
+library files, or a symbol file from `link` (`--symbols` is ignored with `--omf`).
 
 ## Output
 
@@ -115,6 +201,24 @@ address, bytes and source.
 
 `--cpu 6502|65c02|65c816` refuses instructions the CPU does not have. `-D NAME[=value]` defines a
 constant, `-I dir` adds an include directory, `--error-format short` prints one line per error.
+
+## asar dialect
+
+`--asar` reads asar's language and patches a ROM the way asar does (`Options::rom` is the ROM to
+patch; `Assembly::rom` is the result, and `build` writes it). Supported: directives without a dot,
+`!defines` (text, `#=` math, `?=`, `+=`), `if`/`elseif`/`else`, `while`, `for`, `macro` (including
+`...` arguments, `?labels` and `<...[n]>`), `function`s, `namespace`, `.sub` labels, `global`, `+`/`-`
+labels, `struct`/`extends`/`sizeof`, character tables (`'a' = $01`), the memory maps (`lorom`,
+`hirom`, `exlorom`, `exhirom`, `sfxrom`, `sa1rom`, `norom`) with `base`, `pushpc`, `pad`/`fill`, bank
+crossing checks, the optimizer settings (`optimize dp`/`address`, `dpbase`, `bank`), `read1()` and
+the other ROM functions, and free space (`freecode`, `freedata`, `autoclean`, `prot`, RATS tags,
+`incbin file -> label`). Not supported: the SPC700 and Super FX architectures, `spcblock`, `table`
+files, and the text of `print`/`warn` output.
+
+asar's own test suite is the check (`tests/asar_corpus.rs`, run with `ASAR_TESTS_DIR` pointing at a
+checkout of asar): every test that is not for another CPU passes (86 of 94; the other eight are
+SPC700 and Super FX). Twenty-two of the 86 are tests that expect an error and get one, and the run
+says so. It compares the whole ROM, bytes and errors, but not warnings or printed text.
 
 ## Differences from other assemblers
 

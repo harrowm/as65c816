@@ -645,3 +645,327 @@ fn a_project_file_gives_the_defaults() {
         stderr_of(&assert)
     );
 }
+
+const LAYOUT: &str = "\
+[[area]]
+name = 'ROM'
+start = 0x8000
+size = 0x100
+[[segment]]
+name = 'CODE'
+area = 'ROM'
+[[segment]]
+name = 'DATA'
+area = 'ROM'
+";
+
+#[test]
+fn separate_files_build_to_objects_and_link_to_the_same_image() {
+    let dir = Scratch::new("link");
+    dir.file("layout.toml", LAYOUT);
+    let main = dir.file(
+        "main.s",
+        ".import util, table\n.export start\n.segment \"CODE\"\nstart: jsr util\n lda table\n bra start\n",
+    );
+    let lib = dir.file(
+        "lib.s",
+        ".export util, table\n.segment \"CODE\"\nutil: rts\n.segment \"DATA\"\ntable: .db 7\n",
+    );
+    let whole = dir.file(
+        "whole.s",
+        ".segment \"CODE\"\nstart: jsr util\n lda table\n bra start\nutil: rts\n.segment \"DATA\"\ntable: .db 7\n",
+    );
+    for source in [&main, &lib] {
+        as65c816()
+            .arg("build")
+            .arg(source)
+            .arg("--object")
+            .assert()
+            .success();
+    }
+    assert_eq!(&fs::read(dir.0.join("main.o")).unwrap()[..4], b"A65O");
+    let linked = dir.0.join("linked.bin");
+    as65c816()
+        .arg("link")
+        .arg(dir.0.join("main.o"))
+        .arg(dir.0.join("lib.o"))
+        .args(["--config"])
+        .arg(dir.0.join("layout.toml"))
+        .arg("-o")
+        .arg(&linked)
+        .arg("--symbols")
+        .arg(dir.0.join("syms.txt"))
+        .args(["--symbol-format", "plain"])
+        .assert()
+        .success();
+    as65c816()
+        .arg("build")
+        .arg(&whole)
+        .arg("--config")
+        .arg(dir.0.join("layout.toml"))
+        .assert()
+        .success();
+    assert_eq!(
+        fs::read(&linked).unwrap(),
+        fs::read(dir.0.join("whole.bin")).unwrap()
+    );
+    let symbols = fs::read_to_string(dir.0.join("syms.txt")).unwrap();
+    assert!(
+        symbols.contains("start") && symbols.contains("table"),
+        "{symbols}"
+    );
+
+    // A project file's layout does for `link`, and `build --object` ignores it.
+    dir.file("as65c816.toml", LAYOUT);
+    as65c816()
+        .arg("build")
+        .arg(&main)
+        .arg("--object")
+        .assert()
+        .success();
+    as65c816()
+        .arg("link")
+        .arg(dir.0.join("main.o"))
+        .arg(dir.0.join("lib.o"))
+        .arg("-o")
+        .arg(dir.0.join("again.bin"))
+        .assert()
+        .success();
+    assert_eq!(
+        fs::read(dir.0.join("again.bin")).unwrap(),
+        fs::read(&linked).unwrap()
+    );
+}
+
+#[test]
+fn linking_says_what_is_wrong() {
+    let dir = Scratch::new("link-bad");
+    let main = dir.file("main.s", ".import ghost\n.segment \"CODE\"\n jsr ghost\n");
+    as65c816()
+        .arg("build")
+        .arg(&main)
+        .arg("--object")
+        .assert()
+        .success();
+    let object = dir.0.join("main.o");
+    // No layout anywhere: a usage error. With one, the missing name is a link error.
+    let assert = as65c816().arg("link").arg(&object).assert().code(2);
+    assert!(
+        stderr_of(&assert).contains("memory layout"),
+        "{}",
+        stderr_of(&assert)
+    );
+    let layout = dir.file("layout.toml", LAYOUT);
+    let assert = as65c816()
+        .arg("link")
+        .arg(&object)
+        .arg("--config")
+        .arg(&layout)
+        .assert()
+        .code(1);
+    assert!(
+        stderr_of(&assert).contains("`ghost` is imported"),
+        "{}",
+        stderr_of(&assert)
+    );
+    // Something that is not an object file; a file that is not there.
+    let junk = dir.file("junk.o", "this is not an object");
+    let assert = as65c816()
+        .arg("link")
+        .arg(&junk)
+        .arg("--config")
+        .arg(&layout)
+        .assert()
+        .code(2);
+    assert!(
+        stderr_of(&assert).contains("junk.o"),
+        "{}",
+        stderr_of(&assert)
+    );
+    as65c816()
+        .arg("link")
+        .arg(dir.0.join("nope.o"))
+        .arg("--config")
+        .arg(&layout)
+        .assert()
+        .code(2);
+    // An object cannot be made with a layout given.
+    as65c816()
+        .arg("build")
+        .arg(&main)
+        .args(["--object", "--config"])
+        .arg(&layout)
+        .assert()
+        .failure();
+}
+
+#[test]
+fn a_layout_with_filled_areas_links_to_a_full_rom_bank() {
+    let dir = Scratch::new("link-fill");
+    let layout = dir.file(
+        "layout.toml",
+        &LAYOUT.replace("size = 0x100\n", "size = 0x100\nfill = true\n"),
+    );
+    let main = dir.file("main.s", ".segment \"CODE\"\n nop\n");
+    as65c816()
+        .arg("build")
+        .arg(&main)
+        .arg("--object")
+        .assert()
+        .success();
+    as65c816()
+        .arg("link")
+        .arg(dir.0.join("main.o"))
+        .arg("--config")
+        .arg(&layout)
+        .args(["--fill", "255"])
+        .assert()
+        .success();
+    let rom = fs::read(dir.0.join("main.bin")).unwrap();
+    assert_eq!((rom.len(), rom[0], rom[1]), (0x100, 0xEA, 0xFF));
+}
+
+#[test]
+fn builds_and_links_an_omf_load_file() {
+    let dir = Scratch::new("omf");
+    let main = dir.file(
+        "main.s",
+        ".segment CODE\n.import msg\n.export start\nstart: lda msg\n jsl start\n rts\n",
+    );
+    let lib = dir.file("lib.s", ".segment DATA\n.export msg\nmsg: .db 5,6\n");
+    // One step, one file.
+    let single = dir.file("one.s", ".segment CODE\nstart: jsr start\n");
+    as65c816()
+        .arg("build")
+        .arg(&single)
+        .args(["--omf", "--omf-load-name", "ONE"])
+        .assert()
+        .success();
+    let file = std::fs::read(dir.0.join("one.s16")).unwrap();
+    assert_eq!(&file[0x2C..0x2C + 10], b"ONE       ");
+    assert_eq!(&file[0x37..0x3B], b"CODE");
+    // Two objects, linked, with options.
+    for source in [&main, &lib] {
+        as65c816()
+            .arg("build")
+            .arg(source)
+            .arg("--object")
+            .assert()
+            .success();
+    }
+    as65c816()
+        .arg("link")
+        .arg(dir.0.join("main.o"))
+        .arg(dir.0.join("lib.o"))
+        .args(["--omf", "--omf-compress", "super", "--omf-version", "2.1"])
+        .args(["--omf-segment", "DATA=data,private", "--omf-entry", "start"])
+        .args(["--omf-stack", "$800", "-o"])
+        .arg(dir.0.join("prog.s16"))
+        .assert()
+        .success();
+    let file = std::fs::read(dir.0.join("prog.s16")).unwrap();
+    // Three segments: CODE, DATA, and the stack.
+    let mut at = 0;
+    let mut kinds = Vec::new();
+    while at < file.len() {
+        let count = u32::from_le_bytes(file[at..at + 4].try_into().unwrap()) as usize;
+        kinds.push(u16::from_le_bytes(
+            file[at + 0x14..at + 0x16].try_into().unwrap(),
+        ));
+        at += count;
+    }
+    assert_eq!(kinds, [0x0000, 0x4001, 0x0012]);
+    // The OMF options need --omf, and a layout does not go with it.
+    as65c816()
+        .arg("link")
+        .arg(dir.0.join("lib.o"))
+        .args(["--omf-compress", "super"])
+        .assert()
+        .failure();
+    // A link error is reported and nothing is written.
+    let missing = dir.0.join("missing.s16");
+    let assert = as65c816()
+        .arg("link")
+        .arg(dir.0.join("main.o"))
+        .arg("--omf")
+        .arg("-o")
+        .arg(&missing)
+        .assert()
+        .code(1);
+    assert!(stderr_of(&assert).contains("imported"));
+    assert!(!missing.exists());
+}
+
+#[test]
+fn link_and_build_report_unreadable_inputs_and_write_the_asar_rom() {
+    let dir = Scratch::new("link-errors");
+    // An object that is not one, and one that is not there.
+    let junk = dir.file("junk.o", "not an object");
+    as65c816()
+        .arg("link")
+        .arg(&junk)
+        .arg("--omf")
+        .assert()
+        .code(2);
+    as65c816()
+        .arg("link")
+        .arg(dir.0.join("absent.o"))
+        .arg("--omf")
+        .assert()
+        .code(2);
+    // No layout: a usage error. A broken one: the same.
+    let source = dir.file("a.s", ".segment CODE\nnop\n");
+    as65c816()
+        .arg("build")
+        .arg(&source)
+        .arg("--object")
+        .assert()
+        .success();
+    as65c816()
+        .arg("link")
+        .arg(dir.0.join("a.o"))
+        .arg("--no-project")
+        .assert()
+        .code(2);
+    let broken = dir.file("broken.toml", "[[area");
+    as65c816()
+        .arg("link")
+        .arg(dir.0.join("a.o"))
+        .arg("--config")
+        .arg(&broken)
+        .assert()
+        .code(2);
+    // ca65-style sizing is a flag; asar's dialect writes its ROM next to the source.
+    as65c816()
+        .arg("build")
+        .arg(&source)
+        .arg("--ca65-sizing")
+        .assert()
+        .success();
+    let asar_source = dir.file("p.asm", "lorom\norg $008000\ndb 1,2,3\n");
+    as65c816()
+        .arg("build")
+        .arg(&asar_source)
+        .arg("--asar")
+        .assert()
+        .success();
+    let rom = std::fs::read(dir.0.join("p.bin")).unwrap();
+    assert_eq!(&rom[..3], [1, 2, 3]);
+    // An unwritable output of any of them is a failure, not a panic.
+    as65c816()
+        .arg("build")
+        .arg(&asar_source)
+        .arg("--asar")
+        .arg("-o")
+        .arg(dir.0.join("no/such/dir/p.bin"))
+        .assert()
+        .failure();
+    as65c816()
+        .arg("link")
+        .arg(dir.0.join("a.o"))
+        .arg("--omf")
+        .arg("-o")
+        .arg(dir.0.join("no/such/dir/a.s16"))
+        .assert()
+        .failure();
+}

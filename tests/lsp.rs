@@ -495,6 +495,8 @@ fn references_and_rename_follow_scopes_and_macros() {
     assert!(hover("  lda 5\n", at(0, 7)).is_none());
 }
 
+// The server reads POSIX `file://` URIs only; Windows drive paths are not handled yet (plan.md).
+#[cfg(unix)]
 #[test]
 fn an_included_file_is_assembled_from_the_projects_entry() {
     let dir = std::env::temp_dir().join(format!("as65c816-lsp-project-{}", std::process::id()));

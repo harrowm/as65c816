@@ -15,13 +15,13 @@ enum Tok {
     Comment,
     #[regex(r"[A-Za-z_@][A-Za-z0-9_]*(::[A-Za-z_][A-Za-z0-9_]*)*")]
     Ident,
-    #[regex(r"\.[A-Za-z_][A-Za-z0-9_]*")]
+    #[regex(r"\.+[A-Za-z_][A-Za-z0-9_]*")]
     DotIdent,
-    #[regex(r"\$[0-9A-Fa-f_]+|0[xX][0-9A-Fa-f_]+|%[01_]+|0[bB][01_]+|[0-9][0-9_]*")]
+    #[regex(r"\$[0-9A-Fa-f_]+|0[xX][0-9A-Fa-f_]+|%[01_]+|0[bB][01_]+|[0-9]+\.[0-9]+|[0-9][0-9_]*")]
     Number,
     #[regex(r#""([^"\\\r\n]|\\.)*""#)]
     Str,
-    #[regex(r"'([^'\\\r\n]|\\.)'")]
+    #[regex(r"'([^\\\r\n]|\\.)'")]
     Char,
     #[token("#")]
     Hash,
@@ -41,6 +41,10 @@ enum Tok {
     Plus,
     #[token("-")]
     Minus,
+    #[token("**")]
+    StarStar,
+    #[token("%")]
+    Percent,
     #[token("*")]
     Star,
     #[token("/")]
@@ -103,6 +107,8 @@ impl From<Tok> for SyntaxKind {
             Tok::Plus => SyntaxKind::Plus,
             Tok::Minus => SyntaxKind::Minus,
             Tok::Star => SyntaxKind::Star,
+            Tok::StarStar => SyntaxKind::StarStar,
+            Tok::Percent => SyntaxKind::Percent,
             Tok::Slash => SyntaxKind::Slash,
             Tok::Amp => SyntaxKind::Amp,
             Tok::Pipe => SyntaxKind::Pipe,

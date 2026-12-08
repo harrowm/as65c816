@@ -490,6 +490,48 @@ for the reference. The layout is the project's `lorom.cfg` written as a `Layout`
 The test runs in CI on Linux with the repository cloned (`SNES_TESTS_DIR`), and skips elsewhere. `SNES_DUMP=dir`
 writes both ROMs and both symbol tables for comparing.
 
+### Language server: references, rename, hover, project file
+
+- **References / rename / hover** are plain functions over text in `src/lsp.rs` (`references`, `rename`,
+  `prepare_rename`, `hover`), the same shape as `definition`. They find every use of a name this file defines:
+  `@locals` belong to the last global label above them, macros match in any case and as `.name`, a register after a
+  comma is not a use of a label called `x`, and a macro's parameters shadow symbols inside it. Rename refuses
+  struct/enum members, instructions, names already defined, and a local turned global (or the reverse).
+  Not done: names defined in other files (the index is per file).
+- **`as65c816.toml`** (`src/project.rs`): `entry`, `cpu`, `include`, `ca65_sizing`, `[defines]` and the layout
+  (`[[area]]`/`[[segment]]`), found by walking up from the source. The CLI applies it before the flags (`-D`
+  replaces a project define; `-I` adds; `--cpu` overrides; `--no-project` ignores it). The server assembles the
+  `entry` for any file the entry includes (falling back to the file alone), with the project's options; segment
+  errors (E0020/E0022) are only hidden when there is no layout.
+
+### M4b: separate compilation (object files and a linker)
+
+Whole-program assembly stays the default and the safest path. M4b adds the other: assemble each file to an
+object (`build --object`), link them with a layout (`link`). Decisions:
+
+- **Sections are segments.** In object mode each segment is a section with its own counter from 0 (code before any
+  `.segment` is in `CODE`, as in ca65), so a label is `(section, offset)`. `.org` is refused (E0021): the link
+  layout says where a section goes. `.align n` records the section's alignment; the linker keeps it.
+- **Operand size comes from the symbol's declared address size, not its value** (the value is not known): a label in
+  a section, or an import, is `abs` (16 bit) by default; `.importzp`/`.exportzp` or a `: zp` suffix makes it direct
+  page, `: far` 24-bit. A section named `ZEROPAGE` is direct page. `jsr far_label` is therefore refused (E0014), as
+  in-assembly: use `jsl`. `a:`, `f:`, `z:` and `.l` still force.
+- **A relocation is an offset, a size, a kind and an expression** (`Ex`: number, imported name, `(section, offset)`,
+  and the usual unary/binary operators). Kinds: *value* (must fit the size, as written), *address* (a 16-bit
+  operand: wraps, as ca65's linker drops the bank byte) and *branch* (signed, `target - next pc`, so a branch to
+  another section or an import works). Everything that mentions no section label or import is resolved while
+  assembling and leaves no relocation. A constant defined from a label keeps its expression.
+- **The file** is a small versioned binary (magic `A65O`, version 1; varints; no external dependency). The reader
+  never panics on bad input and names what is wrong.
+- **The linker** lays the pieces out with the existing `Layout` (same `start`/`align`/`fill` rules, so
+  `lorom.cfg`-style layouts work), concatenating same-named sections in command-line order, honouring each
+  piece's alignment. It resolves exports, patches relocations with range checks that name the file and line, and
+  produces an `Image` for the existing output formats. When the layout has `fill` areas the output is those areas
+  one after another (ld65 style).
+- **Testing:** a program split into files and linked must be byte-identical to the same program assembled whole
+  (labels placed above $100 so both size the same way); plus the object reader against truncation at every length.
+- **Not in this step:** object-level debug info, `.import`ed constants (an import is an address), libraries (`.a`).
+
 ### Speed
 
 The Dormann functional test (6108 lines, thousands of macro calls) took 250 ms; it now takes about
@@ -505,4 +547,23 @@ The Dormann functional test (6108 lines, thousands of macro calls) took 250 ms; 
   second round parses nothing.
 
 What is left is flat: parsing and building the tree, hashing, allocation. No further single cause.
-\n
+
+### Apple IIgs OMF output (done)
+
+`src/omf.rs`: `link_omf(objects, options)` joins objects into an OMF 2.0/2.1 load file, one segment per
+section name. A relocation's expression is evaluated to a segment, an offset, a shift and a width (a sum of an
+address and a number, a difference of two addresses in one segment, `<`, `>`, `^`, `&$FFFF`, shifts by constants);
+anything else is an error naming the line. Written as `RELOC`/`INTERSEG`, `cRELOC`/`cINTERSEG` or `SUPER` records.
+Tested by a separate loader in `tests/omf.rs` that reads the file back, places the segments where the normal linker
+puts them and compares every byte, in all compression modes and both versions. Not done: object-file OMF
+(`.o` for the Apple linker), library segments, `GLOBAL`/symbol records, multi-file `INTERSEG` (other load files),
+and the 64 KB limit per segment (OMF allows more with no bank limit).
+
+## To do (parked)
+
+- **asar: SPC700 and Super FX.** `--asar` does not read `arch spc700`, `arch superfx`, `spcblock`,
+  or SPC700 inline code. Eight tests in asar's own suite need them (`arch-spc700`, `arch-superfx`,
+  `spcblock`, `spc-inline`, `spcsynonyms`, `db-spc`, `archswitch`, `opcodesize`); they are left out
+  on purpose for now. SPC700 (the SNES audio CPU) is the more useful of the two.
+- **Windows: the language server reads POSIX `file://` URIs only** (`path_of_uri`); `tests/lsp.rs`
+  `an_included_file_is_assembled_from_the_projects_entry` is skipped there until drive paths are handled.

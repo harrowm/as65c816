@@ -49,6 +49,11 @@ jobs:
       - name: Fetch gilyon's snes-tests (a 256 KiB 65816 ROM; assembled by tests/snes_corpus.rs)
         if: matrix.os == 'ubuntu-latest'
         run: git clone --depth 1 https://github.com/gilyon/snes-tests.git "$RUNNER_TEMP/snes-tests"
+      - name: Fetch asar's test suite (tests/asar_corpus.rs; pinned, as tests/asar_pass.txt is per version)
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          git clone https://github.com/RPGHacker/asar.git "$RUNNER_TEMP/asar"
+          git -C "$RUNNER_TEMP/asar" checkout 5fd539c
       - run: cargo test --all-features --no-fail-fast
         env:
           # On Linux the differential and corpus tests must run, not skip.
@@ -56,6 +61,7 @@ jobs:
           REQUIRE_CORPUS: ${{ matrix.os == 'ubuntu-latest' && '1' || '' }}
           DORMANN_DIR: ${{ runner.temp }}/dormann/ca65
           SNES_TESTS_DIR: ${{ runner.temp }}/snes-tests
+          ASAR_TESTS_DIR: ${{ runner.temp }}/asar
 
   msrv:
     name: Minimum supported Rust (1.96)
@@ -81,7 +87,19 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-llvm-cov
+      # The same outside tests as the test job, so that what they exercise counts as covered.
+      - name: Install cc65 and fetch the corpora
+        run: |
+          sudo apt-get update && sudo apt-get install -y cc65
+          git clone --depth 1 https://github.com/amb5l/6502_65C02_functional_tests.git "$RUNNER_TEMP/dormann"
+          git clone --depth 1 https://github.com/gilyon/snes-tests.git "$RUNNER_TEMP/snes-tests"
+          git clone https://github.com/RPGHacker/asar.git "$RUNNER_TEMP/asar"
+          git -C "$RUNNER_TEMP/asar" checkout 5fd539c
       - run: cargo llvm-cov --all-features --no-report --no-fail-fast
+        env:
+          DORMANN_DIR: ${{ runner.temp }}/dormann/ca65
+          SNES_TESTS_DIR: ${{ runner.temp }}/snes-tests
+          ASAR_TESTS_DIR: ${{ runner.temp }}/asar
       - name: Check each module against its floor
         run: ./scripts/check_coverage.sh | tee coverage.txt
       - name: Summarise

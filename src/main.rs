@@ -78,6 +78,8 @@ enum ErrorFormat {
 enum Command {
     /// Assemble a source file.
     Build(BuildArgs),
+    /// Join object files into an image, as a memory layout says.
+    Link(LinkArgs),
     /// Disassemble a binary into source that assembles back to the same bytes.
     Disasm(DisasmArgs),
     /// Format source files in the one house style.
@@ -159,15 +161,133 @@ struct BuildArgs {
     /// within its bank (`jsr label` stays a `jsr` even above $FFFF).
     #[arg(long)]
     ca65_sizing: bool,
-    /// The byte that fills gaps between `.org` regions.
-    #[arg(long, default_value = "0", value_parser = parse_byte)]
-    fill: u8,
+    /// Read asar's dialect: instructions may start in column 0 (a label needs its colon) and
+    /// directives have no leading dot. Partial: see the README.
+    #[arg(long)]
+    asar: bool,
+    /// Make a relocatable object file for `link`, instead of an image.
+    #[arg(long, conflicts_with_all = ["config", "omf"])]
+    object: bool,
+    #[command(flatten)]
+    out: OutputArgs,
+    #[command(flatten)]
+    omf: OmfArgs,
     /// Define a constant before assembling: `-D NAME` (as 1) or `-D NAME=VALUE` (repeatable).
     #[arg(short = 'D', long = "define", value_parser = parse_define)]
     define: Vec<(String, i64)>,
     /// How to show errors: `human` (the source line, underlined) or `short` (one line each).
     #[arg(long, value_enum, default_value = "human")]
     error_format: ErrorFormat,
+    /// A TOML memory layout: where `.segment`s go (see the README).
+    #[arg(long)]
+    config: Option<PathBuf>,
+    /// Write a symbol file of the labels.
+    #[arg(long)]
+    symbols: Option<PathBuf>,
+    /// The symbol file format.
+    #[arg(long, value_enum, default_value = "bsnes")]
+    symbol_format: SymbolKind,
+    /// Write a listing (address, bytes, source line).
+    #[arg(long)]
+    listing: Option<PathBuf>,
+}
+
+/// Apple IIgs OMF load files (for `build` and `link`).
+#[derive(Args)]
+struct OmfArgs {
+    /// Write an Apple IIgs OMF load file: the loader places each segment, so addresses are
+    /// relocations and no memory layout is needed.
+    #[arg(long, conflicts_with = "config")]
+    omf: bool,
+    /// OMF: how relocations are written.
+    #[arg(long, value_enum, default_value = "none", requires = "omf")]
+    omf_compress: OmfCompress,
+    /// OMF: segment header version.
+    #[arg(long, value_enum, default_value = "2.0", requires = "omf")]
+    omf_version: OmfVersion,
+    /// OMF: describe a segment, `NAME=kind,attribute,...` (repeatable). Kinds: code, data,
+    /// jump-table, pathname, init, dp-stack. Attributes: bank-relative, skip, reloadable,
+    /// absolute-bank, no-special-memory, position-independent, private, dynamic;
+    /// `align=none|page|bank`, `org=ADDRESS`, `load-name=NAME`.
+    #[arg(long = "omf-segment", requires = "omf", value_parser = as65c816::omf::SegmentSpec::parse)]
+    omf_segments: Vec<(String, as65c816::omf::SegmentSpec)>,
+    /// OMF: add a direct page and stack segment of this many bytes.
+    #[arg(long, requires = "omf", value_parser = parse_address)]
+    omf_stack: Option<u32>,
+    /// OMF: the name where the program starts (default: the start of the first segment).
+    #[arg(long, requires = "omf")]
+    omf_entry: Option<String>,
+    /// OMF: the load name of the segments (up to 10 characters).
+    #[arg(long, requires = "omf", default_value = "")]
+    omf_load_name: String,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum OmfCompress {
+    /// RELOC and INTERSEG records: every loader reads them.
+    None,
+    /// cRELOC and cINTERSEG.
+    Compact,
+    /// SUPER records (GS/OS 5 and later).
+    Super,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum OmfVersion {
+    #[value(name = "2.0")]
+    V20,
+    #[value(name = "2.1")]
+    V21,
+}
+
+impl OmfArgs {
+    fn options(&self) -> as65c816::omf::OmfOptions {
+        use as65c816::omf::{Compress, OmfOptions, Version};
+        OmfOptions {
+            version: match self.omf_version {
+                OmfVersion::V20 => Version::V20,
+                OmfVersion::V21 => Version::V21,
+            },
+            compress: match self.omf_compress {
+                OmfCompress::None => Compress::None,
+                OmfCompress::Compact => Compress::Compact,
+                OmfCompress::Super => Compress::Super,
+            },
+            segments: self.omf_segments.iter().cloned().collect(),
+            stack: self.omf_stack,
+            entry: self.omf_entry.clone(),
+            load_name: self.omf_load_name.clone(),
+        }
+    }
+}
+
+/// Join `objects` into an OMF load file at `output`.
+fn write_omf(objects: &[as65c816::object::Object], args: &OmfArgs, output: &Path) -> ExitCode {
+    match as65c816::omf::link_omf(objects, &args.options()) {
+        Ok(bytes) => match write_file(output, &bytes) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(code) => code,
+        },
+        Err(errors) => {
+            for e in &errors {
+                eprintln!("error: {e}");
+            }
+            eprintln!(
+                "error: could not make a load file ({} error{})",
+                errors.len(),
+                if errors.len() == 1 { "" } else { "s" }
+            );
+            ExitCode::from(1)
+        }
+    }
+}
+
+/// How the finished image is written (for `build` and `link`).
+#[derive(Args)]
+struct OutputArgs {
+    /// The byte that fills gaps (between `.org` regions, or after a ROM's code).
+    #[arg(long, default_value = "0", value_parser = parse_byte)]
+    fill: u8,
     /// The output file format.
     #[arg(long, value_enum, default_value = "bin")]
     format: Format,
@@ -186,18 +306,32 @@ struct BuildArgs {
     /// SNES: the ROM version in the header.
     #[arg(long = "rom-version", default_value = "0")]
     rom_version: u8,
-    /// A TOML memory layout: where `.segment`s go (see the README).
+}
+
+#[derive(Args)]
+struct LinkArgs {
+    /// The object files (from `build --object`), in the order their sections are joined.
+    #[arg(required = true)]
+    inputs: Vec<PathBuf>,
+    /// Where to write the result (default: the first input with the format's extension).
+    #[arg(short, long)]
+    output: Option<PathBuf>,
+    /// A TOML memory layout (default: the `[[area]]`/`[[segment]]` of `as65c816.toml`).
     #[arg(long)]
     config: Option<PathBuf>,
-    /// Write a symbol file of the labels.
+    /// Ignore any `as65c816.toml` project file.
+    #[arg(long)]
+    no_project: bool,
+    #[command(flatten)]
+    out: OutputArgs,
+    #[command(flatten)]
+    omf: OmfArgs,
+    /// Write a symbol file of the exported names.
     #[arg(long)]
     symbols: Option<PathBuf>,
     /// The symbol file format.
     #[arg(long, value_enum, default_value = "bsnes")]
     symbol_format: SymbolKind,
-    /// Write a listing (address, bytes, source line).
-    #[arg(long)]
-    listing: Option<PathBuf>,
 }
 
 fn parse_byte(text: &str) -> Result<u8, String> {
@@ -228,6 +362,7 @@ fn parse_define(text: &str) -> Result<(String, i64), String> {
 fn main() -> ExitCode {
     match Cli::parse().command {
         Command::Build(args) => build(&args),
+        Command::Link(args) => link(&args),
         Command::Disasm(args) => disasm(&args),
         Command::Fmt(args) => fmt(&args),
         Command::Lsp => lsp(),
@@ -251,6 +386,144 @@ fn write_file(path: &Path, bytes: &[u8]) -> Result<(), ExitCode> {
         eprintln!("error: cannot write `{}`: {e}", path.display());
         ExitCode::from(2)
     })
+}
+
+/// The output format the flags ask for. `input` names the SNES title when none is given.
+fn make_format(out: &OutputArgs, input: &Path) -> Box<dyn OutputFormat> {
+    match out.format {
+        Format::Bin => Box::new(RawBinary { fill: out.fill }),
+        Format::Ihex => Box::new(IntelHex),
+        Format::Snes => {
+            let title = out.title.clone().unwrap_or_else(|| {
+                let stem = input
+                    .file_stem()
+                    .map_or(String::new(), |s| s.to_string_lossy().to_uppercase());
+                stem.chars()
+                    .filter(|c| c.is_ascii_graphic() || *c == ' ')
+                    .take(21)
+                    .collect()
+            });
+            let map = match out.map {
+                Map::Lorom => MapMode::LoRom,
+                Map::Hirom => MapMode::HiRom,
+            };
+            let mut rom = SnesRom::new(map, &title);
+            rom.fast = out.fast;
+            rom.region = out.region;
+            rom.version = out.rom_version;
+            rom.fill = out.fill;
+            Box::new(rom)
+        }
+    }
+}
+
+fn link(args: &LinkArgs) -> ExitCode {
+    let mut objects = Vec::new();
+    for path in &args.inputs {
+        let bytes = match std::fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                eprintln!("error: cannot read `{}`: {e}", path.display());
+                return ExitCode::from(2);
+            }
+        };
+        match as65c816::object::Object::from_bytes(&bytes) {
+            Ok(object) => objects.push(object),
+            Err(e) => {
+                eprintln!("error: {}: {e}", path.display());
+                return ExitCode::from(2);
+            }
+        }
+    }
+    if args.omf.omf {
+        let output = args
+            .output
+            .clone()
+            .unwrap_or_else(|| args.inputs[0].with_extension("s16"));
+        return write_omf(&objects, &args.omf, &output);
+    }
+    let layout = if let Some(path) = &args.config {
+        match std::fs::read_to_string(path)
+            .map_err(|e| e.to_string())
+            .and_then(|text| as65c816::config::parse_layout(&text))
+        {
+            Ok(layout) => Some(layout),
+            Err(e) => {
+                eprintln!("error: {}: {e}", path.display());
+                return ExitCode::from(2);
+            }
+        }
+    } else if args.no_project {
+        None
+    } else {
+        match as65c816::project::Project::find(&args.inputs[0]) {
+            Ok(project) => project.and_then(|p| p.layout),
+            Err(e) => {
+                eprintln!("error: {e}");
+                return ExitCode::from(2);
+            }
+        }
+    };
+    let Some(layout) = layout else {
+        eprintln!(
+            "error: linking needs a memory layout: give `--config layout.toml`, or `[[area]]` and `[[segment]]` in as65c816.toml"
+        );
+        return ExitCode::from(2);
+    };
+    let linked = match as65c816::link::link(&objects, &layout) {
+        Ok(linked) => linked,
+        Err(errors) => {
+            for e in &errors {
+                eprintln!("error: {e}");
+            }
+            eprintln!(
+                "error: could not link ({} error{})",
+                errors.len(),
+                if errors.len() == 1 { "" } else { "s" }
+            );
+            return ExitCode::from(1);
+        }
+    };
+    let format = make_format(&args.out, &args.inputs[0]);
+    let mut bytes = Vec::new();
+    let flat = match args.out.format {
+        // ld65-style: the areas marked `fill`, one after another.
+        Format::Bin => layout.flatten(&linked.image, args.out.fill),
+        _ => None,
+    };
+    if let Some(flat) = flat {
+        bytes = flat;
+    } else if let Err(e) = format.write(&linked.image, &mut bytes) {
+        eprintln!("error: {e}");
+        return ExitCode::from(1);
+    }
+    let output = args
+        .output
+        .clone()
+        .unwrap_or_else(|| args.inputs[0].with_extension(format.extension()));
+    if let Err(code) = write_file(&output, &bytes) {
+        return code;
+    }
+    if let Some(path) = &args.symbols {
+        let symbols: &dyn SymbolFormat = match args.symbol_format {
+            SymbolKind::Bsnes => &Bsnes,
+            SymbolKind::Plain => &Plain,
+        };
+        let mut labels: Vec<(String, u32)> = linked
+            .symbols
+            .iter()
+            .filter_map(|(name, address)| Some((name.clone(), u32::try_from(*address).ok()?)))
+            .collect();
+        labels.sort_by(|a, b| (a.1, &a.0).cmp(&(b.1, &b.0)));
+        let mut text = Vec::new();
+        symbols
+            .write(&labels, &mut text)
+            .expect("writing to a Vec cannot fail");
+        if let Err(code) = write_file(path, &text) {
+            return code;
+        }
+    }
+    ExitCode::SUCCESS
 }
 
 fn build(args: &BuildArgs) -> ExitCode {
@@ -286,6 +559,12 @@ fn build(args: &BuildArgs) -> ExitCode {
         options.width_hints = false;
         options.bank_relative_labels = true;
     }
+    options.asar = args.asar;
+    if args.object || args.omf.omf {
+        // The layout is the linker's business (or the loader's).
+        options.object = true;
+        options.layout = None;
+    }
     if let Some(path) = &args.config {
         let parsed = std::fs::read_to_string(path)
             .map_err(|e| e.to_string())
@@ -315,43 +594,50 @@ fn build(args: &BuildArgs) -> ExitCode {
         return ExitCode::from(1);
     }
 
-    let format: Box<dyn OutputFormat> = match args.format {
-        Format::Bin => Box::new(RawBinary { fill: args.fill }),
-        Format::Ihex => Box::new(IntelHex),
-        Format::Snes => {
-            let title = args.title.clone().unwrap_or_else(|| {
-                let stem = args
-                    .input
-                    .file_stem()
-                    .map_or(String::new(), |s| s.to_string_lossy().to_uppercase());
-                stem.chars()
-                    .filter(|c| c.is_ascii_graphic() || *c == ' ')
-                    .take(21)
-                    .collect()
-            });
-            let map = match args.map {
-                Map::Lorom => MapMode::LoRom,
-                Map::Hirom => MapMode::HiRom,
-            };
-            let mut rom = SnesRom::new(map, &title);
-            rom.fast = args.fast;
-            rom.region = args.region;
-            rom.version = args.rom_version;
-            rom.fill = args.fill;
-            Box::new(rom)
+    if args.omf.omf
+        && let Some(object) = &assembly.object
+    {
+        let output = args
+            .output
+            .clone()
+            .unwrap_or_else(|| args.input.with_extension("s16"));
+        let mut object = object.clone();
+        object.name = args.input.to_string_lossy().into_owned();
+        let code = write_omf(&[object], &args.omf, &output);
+        if code != ExitCode::SUCCESS {
+            return code;
         }
-    };
-    let mut bytes = Vec::new();
-    if let Err(e) = format.write(&assembly.image, &mut bytes) {
-        eprintln!("error: {e}");
-        return ExitCode::from(1);
-    }
-    let output = args
-        .output
-        .clone()
-        .unwrap_or_else(|| args.input.with_extension(format.extension()));
-    if let Err(code) = write_file(&output, &bytes) {
-        return code;
+    } else if let Some(object) = &assembly.object {
+        let output = args
+            .output
+            .clone()
+            .unwrap_or_else(|| args.input.with_extension("o"));
+        if let Err(code) = write_file(&output, &object.to_bytes()) {
+            return code;
+        }
+    } else if let Some(rom) = &assembly.rom {
+        // asar's dialect patches a ROM file: that is the output.
+        let output = args
+            .output
+            .clone()
+            .unwrap_or_else(|| args.input.with_extension("bin"));
+        if let Err(code) = write_file(&output, rom) {
+            return code;
+        }
+    } else {
+        let format = make_format(&args.out, &args.input);
+        let mut bytes = Vec::new();
+        if let Err(e) = format.write(&assembly.image, &mut bytes) {
+            eprintln!("error: {e}");
+            return ExitCode::from(1);
+        }
+        let output = args
+            .output
+            .clone()
+            .unwrap_or_else(|| args.input.with_extension(format.extension()));
+        if let Err(code) = write_file(&output, &bytes) {
+            return code;
+        }
     }
 
     if let Some(path) = &args.symbols {

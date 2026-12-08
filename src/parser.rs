@@ -45,7 +45,92 @@ impl Parse {
 }
 
 pub fn parse(source: &str) -> Parse {
+    parse_with(source, false)
+}
+
+/// The directives asar writes without a dot.
+const ASAR_DIRECTIVES: &[&str] = &[
+    "org",
+    "base",
+    "db",
+    "dw",
+    "dl",
+    "dd",
+    "incsrc",
+    "incbin",
+    "fill",
+    "pad",
+    "skip",
+    "lorom",
+    "hirom",
+    "exlorom",
+    "exhirom",
+    "sa1rom",
+    "fullsa1rom",
+    "sfxrom",
+    "norom",
+    "fastrom",
+    "assert",
+    "print",
+    "warn",
+    "error",
+    "arch",
+    "check",
+    "if",
+    "else",
+    "elseif",
+    "endif",
+    "while",
+    "endwhile",
+    "macro",
+    "endmacro",
+    "namespace",
+    "struct",
+    "endstruct",
+    "freespace",
+    "freecode",
+    "freedata",
+    "prot",
+    "freespacebyte",
+    "autoclean",
+    "autoclean_jml",
+    "autoclean_jsl",
+    "autoclean_dl",
+    "table",
+    "cleartable",
+    "function",
+    "pushpc",
+    "pullpc",
+    "pushbase",
+    "pullbase",
+    "undef",
+    "math",
+    "warnings",
+    "bank",
+    "incsrc",
+    "padbyte",
+    "padword",
+    "padlong",
+    "paddword",
+    "fillbyte",
+    "fillword",
+    "filllong",
+    "filldword",
+    "optimize",
+    "asar",
+    "spc700",
+    "superfx",
+    "65816",
+    "mapper",
+    "pushns",
+    "pullns",
+];
+
+/// `asar` is the dialect of the asar assembler: a label needs its colon, so an instruction may
+/// start in column 0, and directives have no leading dot.
+pub fn parse_with(source: &str, asar: bool) -> Parse {
     let mut parser = Parser {
+        asar,
         tokens: lex(source),
         pos: 0,
         offset: TextSize::new(0),
@@ -60,6 +145,7 @@ pub fn parse(source: &str) -> Parse {
 }
 
 struct Parser<'a> {
+    asar: bool,
     tokens: Vec<Token<'a>>,
     pos: usize,
     offset: TextSize,
@@ -162,17 +248,65 @@ impl<'a> Parser<'a> {
         self.start(Line);
         let column_zero = self.at(Ident);
         self.skip_ws();
-        if self.at(Ident) {
+        if self.asar && self.anonymous_run() {
+            // `+` or `--` alone on a line: an anonymous label.
+            self.start(Label);
+            while matches!(self.peek(), Some(Plus | Minus)) {
+                self.bump();
+            }
+            if self.at(Colon) {
+                self.bump();
+            }
+            self.finish();
+            self.skip_ws();
+        }
+        if self.asar && self.at(DotIdent) {
+            // `.sub` and `..deeper`: labels, with or without a colon.
+            self.label();
+            self.skip_ws();
+        } else if self.asar
+            && self.at(Ident)
+            && self.tokens[self.pos].text.eq_ignore_ascii_case("global")
+            && matches!(self.peek_second_non_ws(), Some(Ident | Hash))
+        {
+            // `global name:` is not in any namespace.
+            self.start(Label);
+            self.bump();
+            self.skip_ws();
+            if self.at(Hash) {
+                self.bump();
+            }
+            self.bump();
+            self.skip_ws();
+            if self.at(Colon) {
+                self.bump();
+            }
+            self.finish();
+            self.skip_ws();
+        } else if self.asar && self.at(Hash) {
+            // `#name:` is a label that does not become the parent of the `.sub` labels after it.
+            self.start(Label);
+            self.bump();
+            if self.at(Ident) || self.at(DotIdent) {
+                self.bump();
+            }
+            if self.at(Colon) {
+                self.bump();
+            }
+            self.finish();
+            self.skip_ws();
+        } else if self.at(Ident) {
             match self.peek_second_non_ws() {
                 Some(Colon) => self.label(),
                 Some(Eq | ColonEq) if column_zero => self.assign(),
                 Some(DotIdent) if column_zero && self.second_is_assignment_word() => self.assign(),
-                _ if column_zero => self.label(),
+                _ if column_zero && !self.asar => self.label(),
                 _ => {}
             }
             self.skip_ws();
         }
         match self.peek() {
+            Some(Ident) if self.asar && self.at_asar_directive() => self.directive(),
             Some(Ident) => self.instruction(),
             Some(DotIdent) => self.directive(),
             _ => {}
@@ -183,6 +317,36 @@ impl<'a> Parser<'a> {
         }
         self.end_of_line();
         self.finish();
+    }
+
+    /// At a run of `+`s or of `-`s that is the whole of an operand (asar's `bra +`, and a label
+    /// on a line of its own).
+    fn anonymous_run(&self) -> bool {
+        let Some(first) = self.tokens.get(self.pos).map(|t| t.kind) else {
+            return false;
+        };
+        if !matches!(first, Plus | Minus) {
+            return false;
+        }
+        let mut i = self.pos;
+        while self.tokens.get(i).is_some_and(|t| t.kind == first) {
+            i += 1;
+        }
+        if self.tokens.get(i).is_some_and(|t| t.kind == Colon) {
+            i += 1; // `-:` is a label too
+        }
+        while self.tokens.get(i).is_some_and(|t| t.kind == Whitespace) {
+            i += 1;
+        }
+        matches!(
+            self.tokens.get(i).map(|t| t.kind),
+            None | Some(Newline | Comment | Comma | RParen | RBracket)
+        )
+    }
+
+    fn at_asar_directive(&self) -> bool {
+        let word = self.tokens[self.pos].text.to_ascii_lowercase();
+        ASAR_DIRECTIVES.contains(&word.as_str())
     }
 
     /// Whatever is left on the line must be nothing: otherwise an error, and skip it.
@@ -236,16 +400,28 @@ impl<'a> Parser<'a> {
         self.start(Directive);
         let is_macro = self.tokens[self.pos].text.eq_ignore_ascii_case(".macro");
         let is_define = self.tokens[self.pos].text.eq_ignore_ascii_case(".define");
-        let is_linkage = [
-            ".export",
-            ".exportzp",
-            ".import",
-            ".importzp",
-            ".global",
-            ".globalzp",
-        ]
-        .iter()
-        .any(|n| self.tokens[self.pos].text.eq_ignore_ascii_case(n));
+        let is_raw = self.asar
+            && [
+                "namespace",
+                "struct",
+                "endstruct",
+                "freespace",
+                "freecode",
+                "freedata",
+            ]
+            .iter()
+            .any(|n| self.tokens[self.pos].text.eq_ignore_ascii_case(n));
+        let is_linkage = is_raw
+            || [
+                ".export",
+                ".exportzp",
+                ".import",
+                ".importzp",
+                ".global",
+                ".globalzp",
+            ]
+            .iter()
+            .any(|n| self.tokens[self.pos].text.eq_ignore_ascii_case(n));
         self.bump(); // .name
         self.skip_ws();
         if is_define || is_linkage {
@@ -452,6 +628,14 @@ impl<'a> Parser<'a> {
         let checkpoint = self.builder.checkpoint();
         self.skip_ws();
         match self.peek() {
+            Some(Minus | Plus) if self.asar && self.anonymous_run() => {
+                self.start_at(checkpoint, NameRef);
+                let first = self.peek();
+                while self.peek() == first {
+                    self.bump();
+                }
+                self.finish();
+            }
             Some(Minus | Plus | Tilde | Lt | Gt | Caret) => {
                 self.start_at(checkpoint, Unary);
                 self.bump();
@@ -463,9 +647,47 @@ impl<'a> Parser<'a> {
                 self.bump();
                 self.finish();
             }
-            Some(Ident) => {
+            Some(Ident)
+                if self.asar
+                    && self
+                        .tokens
+                        .get(self.pos + 1)
+                        .is_some_and(|t| t.kind == LParen) =>
+            {
+                // `name(arg, ...)`
+                self.start_at(checkpoint, Call);
+                self.bump();
+                self.bump(); // (
+                self.skip_ws();
+                if !self.at(RParen) {
+                    loop {
+                        self.expr();
+                        self.skip_ws();
+                        if self.at(Comma) {
+                            self.bump();
+                        } else {
+                            break;
+                        }
+                    }
+                }
+                self.skip_ws();
+                self.expect(RParen, "expected `)`");
+                self.finish();
+            }
+            Some(Colon) if self.asar => {
+                // asar's `:label` is the bank of the label.
+                self.start_at(checkpoint, Unary);
+                self.bump();
+                self.expr_bp(PREFIX_BP);
+                self.finish();
+            }
+            Some(Ident | DotIdent) => {
                 self.start_at(checkpoint, NameRef);
                 self.bump();
+                // asar: `a.b.c` is one name (a struct member, say).
+                while self.asar && self.at(DotIdent) {
+                    self.bump();
+                }
                 self.finish();
             }
             Some(Star) => {
@@ -514,7 +736,7 @@ impl<'a> Parser<'a> {
 
 /// Unary operators bind tighter than every binary one (the loosest binary level is 9, whose
 /// binding power is 18 and 19).
-const PREFIX_BP: u8 = 20;
+const PREFIX_BP: u8 = 22;
 
 /// Left and right binding power of a binary operator (all left-associative).
 fn binding_power(kind: SyntaxKind) -> Option<(u8, u8)> {
@@ -528,7 +750,8 @@ fn binding_power(kind: SyntaxKind) -> Option<(u8, u8)> {
         Amp => 6,
         Shl | Shr => 7,
         Plus | Minus => 8,
-        Star | Slash => 9,
+        Star | Slash | Percent => 9,
+        StarStar => 10,
         _ => return None,
     };
     Some((level * 2, level * 2 + 1))
