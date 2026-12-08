@@ -75,7 +75,10 @@ fn asar_rom(source: &str, files: &[(&str, &[u8])]) -> Vec<u8> {
 #[test]
 fn fill_patterns_have_the_width_of_their_directive() {
     assert_eq!(bytes(".fillbyte $AB\n.fill 3"), [0xAB; 3]);
-    assert_eq!(bytes(".fillword $1234\n.fill 5"), [0x34, 0x12, 0x34, 0x12, 0x34]);
+    assert_eq!(
+        bytes(".fillword $1234\n.fill 5"),
+        [0x34, 0x12, 0x34, 0x12, 0x34]
+    );
     assert_eq!(bytes(".filllong $010203\n.fill 4"), [3, 2, 1, 3]);
     assert_eq!(bytes(".filldword $01020304\n.fill 5"), [4, 3, 2, 1, 4]);
     // A pattern is replaced, not added to.
@@ -127,7 +130,10 @@ fn assertions() {
 
 #[test]
 fn the_cpu_and_segment_words() {
-    assert_eq!(bytes(".pc02\n bra *\n.p816\n rep #$30"), [0x80, 0xFE, 0xC2, 0x30]);
+    assert_eq!(
+        bytes(".pc02\n bra *\n.p816\n rep #$30"),
+        [0x80, 0xFE, 0xC2, 0x30]
+    );
     assert!(!errors(".p02\n bra *").is_empty());
     assert!(errors(".p816\n bra *\n").is_empty());
     // `.p816` undoes `.p02`.
@@ -158,36 +164,89 @@ fn values(list: &str, n: usize) -> Vec<u8> {
 fn the_file_functions() {
     assert_eq!(values("filesize(\"data.bin\")", 1), [10]);
     assert_eq!(values("filesize(\"none.bin\")", 1), [0]);
-    assert_eq!(values("getfilestatus(\"data.bin\"), getfilestatus(\"none.bin\")", 2), [0, 1]);
     assert_eq!(
-        values("canreadfile(\"data.bin\", 0, 10), canreadfile(\"data.bin\", 0, 11), canreadfile(\"data.bin\", 4, 6), canreadfile(\"data.bin\", 5, 6), canreadfile(\"none.bin\", 0, 1)", 5),
+        values(
+            "getfilestatus(\"data.bin\"), getfilestatus(\"none.bin\")",
+            2
+        ),
+        [0, 1]
+    );
+    assert_eq!(
+        values(
+            "canreadfile(\"data.bin\", 0, 10), canreadfile(\"data.bin\", 0, 11), canreadfile(\"data.bin\", 4, 6), canreadfile(\"data.bin\", 5, 6), canreadfile(\"none.bin\", 0, 1)",
+            5
+        ),
         [1, 0, 1, 0, 0]
     );
     assert_eq!(
-        values("canreadfile1(\"data.bin\", 9), canreadfile1(\"data.bin\", 10), canreadfile2(\"data.bin\", 8), canreadfile2(\"data.bin\", 9), canreadfile4(\"data.bin\", 6), canreadfile4(\"data.bin\", 7)", 6),
+        values(
+            "canreadfile1(\"data.bin\", 9), canreadfile1(\"data.bin\", 10), canreadfile2(\"data.bin\", 8), canreadfile2(\"data.bin\", 9), canreadfile4(\"data.bin\", 6), canreadfile4(\"data.bin\", 7)",
+            6
+        ),
         [1, 0, 1, 0, 1, 0]
     );
     assert_eq!(
-        values("readfile1(\"data.bin\", 2), readfile2(\"data.bin\", 2) & $FF, readfile2(\"data.bin\", 2) >> 8, readfile3(\"data.bin\", 0) >> 16, readfile4(\"data.bin\", 0) >> 24", 5),
+        values(
+            "readfile1(\"data.bin\", 2), readfile2(\"data.bin\", 2) & $FF, readfile2(\"data.bin\", 2) >> 8, readfile3(\"data.bin\", 0) >> 16, readfile4(\"data.bin\", 0) >> 24",
+            5
+        ),
         [3, 3, 4, 3, 4]
     );
     assert_eq!(
-        values("readfile1(\"data.bin\", 99, 7), readfile1(\"data.bin\", 1, 7), readfile2(\"none.bin\", 0, 5), readfile1(\"data.bin\", 10, 8), readfile1(\"data.bin\", 9, 8)", 5),
+        values(
+            "readfile1(\"data.bin\", 99, 7), readfile1(\"data.bin\", 1, 7), readfile2(\"none.bin\", 0, 5), readfile1(\"data.bin\", 10, 8), readfile1(\"data.bin\", 9, 8)",
+            5
+        ),
         [7, 2, 5, 8, 10]
     );
     // A read outside the file is an error, and so is a size that cannot be told.
-    assert!(!asar_errors("lorom\ndb readfile1(\"data.bin\", 10)", &[("data.bin", &[1; 10])]).is_empty());
-    assert!(!asar_errors("lorom\ndb readfile(\"data.bin\", 1)", &[("data.bin", &[1; 10])]).is_empty());
-    assert!(!asar_errors("lorom\ndb filesize(\"data.bin\", 1)", &[("data.bin", &[1; 10])]).is_empty());
+    assert!(
+        !asar_errors(
+            "lorom\ndb readfile1(\"data.bin\", 10)",
+            &[("data.bin", &[1; 10])]
+        )
+        .is_empty()
+    );
+    assert!(
+        !asar_errors(
+            "lorom\ndb readfile(\"data.bin\", 1)",
+            &[("data.bin", &[1; 10])]
+        )
+        .is_empty()
+    );
+    assert!(
+        !asar_errors(
+            "lorom\ndb filesize(\"data.bin\", 1)",
+            &[("data.bin", &[1; 10])]
+        )
+        .is_empty()
+    );
 }
 
 #[test]
 fn bank_defined_and_sizeof() {
-    assert_eq!(values("bank($123456), bank($01FFFF), bank($80FFFF)", 3), [0x12, 0x01, 0x80]);
+    assert_eq!(
+        values("bank($123456), bank($01FFFF), bank($80FFFF)", 3),
+        [0x12, 0x01, 0x80]
+    );
     assert_eq!(values("defined(\"missing\")", 1), [0]);
     let rom = asar_rom(
         "lorom\norg $8000\n!d = 1\nlabel: db defined(\"d\"), defined(\"label\"), defined(\"nolabel\")\nstruct s $0\n .a: skip 2\n .b: skip 1\nendstruct\ndb sizeof(s), objectsize(s)\n",
         &[],
     );
     assert_eq!(rom[..5], [1, 1, 0, 3, 3]);
+}
+
+#[test]
+fn asar_words_the_native_dialect_accepts_and_ignores() {
+    for word in [
+        ".warnings",
+        ".check",
+        ".asar",
+        ".optimize",
+        ".warn",
+        ".print",
+    ] {
+        assert_eq!(bytes(&format!("{word}\n.db 1")), [1], "{word}");
+    }
 }

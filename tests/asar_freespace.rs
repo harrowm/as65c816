@@ -148,6 +148,14 @@ table: db 1
     let rom = patch(source, rom_of(0x20_0000)).unwrap();
     assert_eq!(rom[0], 0x22);
     assert!(tags(&rom).len() >= 2);
+    // `jsl` and `dl` both hold the address of their block: an `rtl`, and the byte of `table`.
+    let target = |at: usize| {
+        let snes =
+            usize::from(rom[at]) | usize::from(rom[at + 1]) << 8 | usize::from(rom[at + 2]) << 16;
+        (snes >> 16 & 0x7F) * 0x8000 + (snes & 0x7FFF)
+    };
+    assert_eq!(rom[target(1)], 0x6B);
+    assert_eq!(rom[target(4)], 1);
     // Again over the result: the old blocks go and new ones are made.
     let rom = patch(source, rom).unwrap();
     assert!(tags(&rom).len() >= 2);

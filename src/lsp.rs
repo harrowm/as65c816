@@ -160,7 +160,10 @@ struct Overlay<'a> {
 
 impl SourceLoader for Overlay<'_> {
     fn load(&self, request: &str, including: Option<&str>) -> Result<Loaded, LoadError> {
+        // Names are kept with `/` (as the open documents are keyed), so that a path joined with
+        // `\` on Windows is still the same file.
         for name in candidates(request, including, &self.fs.include_dirs) {
+            let name = name.replace('\\', "/");
             if let Some(text) = self.docs.get(&name) {
                 return Ok(Loaded {
                     name,
@@ -168,7 +171,9 @@ impl SourceLoader for Overlay<'_> {
                 });
             }
         }
-        self.fs.load(request, including)
+        let mut loaded = self.fs.load(request, including)?;
+        loaded.name = loaded.name.replace('\\', "/");
+        Ok(loaded)
     }
 }
 
@@ -1126,7 +1131,7 @@ impl Server<'_> {
         if let Some(main) = project
             .as_ref()
             .and_then(|p| p.entry.as_ref())
-            .map(|e| e.to_string_lossy().into_owned())
+            .map(|e| e.to_string_lossy().replace('\\', "/"))
             .filter(|main| main != path)
         {
             let (by_file, files) = diagnostics_in(&main, &self.docs, &options, &dirs);
