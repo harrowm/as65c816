@@ -502,4 +502,211 @@ mod tests {
         let tag = r.mapper.to_pc(at).unwrap() - 8;
         assert_eq!(&r.data[tag + 4..tag + 8], [3, 0, 0xFC, 0xFF]);
     }
+
+    #[test]
+    fn a_tag_covers_exactly_its_own_block() {
+        // A block of 16 bytes at file offset 0x8_0008, and one that starts at the lowest offset
+        // the search looks at (0x7_FFF8).
+        let mut r = rom();
+        r.data.resize(0x9_0000, 0);
+        r.data[0x8_0000..0x8_0008].copy_from_slice(b"STAR\x0F\x00\xF0\xFF");
+        let at = |pc: i64| r.mapper.to_snes(pc).unwrap();
+        let tag = Some(at(0x8_0000));
+        assert_eq!(r.rats_start(at(0x8_0008)), tag);
+        assert_eq!(r.rats_start(at(0x8_0017)), tag);
+        assert_eq!(r.rats_start(at(0x8_0018)), None);
+        let mut r = rom();
+        r.data.resize(0x9_0000, 0);
+        r.data[0x7_FFF8..0x8_0000].copy_from_slice(b"STAR\x0F\x00\xF0\xFF");
+        let first = r.mapper.to_snes(0x7_FFF8).unwrap();
+        assert_eq!(r.rats_start(first), Some(first));
+        assert_eq!(r.rats_start(r.mapper.to_snes(0x7_FFF7).unwrap()), None);
+    }
+
+    /// A small deterministic random source, so the sweep below is the same on every run.
+    struct Lcg(u64);
+
+    impl Lcg {
+        fn next(&mut self) -> u64 {
+            self.0 = self
+                .0
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            self.0 >> 33
+        }
+        fn below(&mut self, n: u64) -> u64 {
+            self.next() % n
+        }
+    }
+
+    fn fold(h: &mut u64, v: u64) {
+        *h = (*h ^ v).wrapping_mul(0x100_0000_01B3);
+    }
+
+    /// Put a RATS tag for a block of `len` bytes at `pc` (the block's data is marked as used).
+    fn tag_at(data: &mut [u8], pc: usize, len: usize) -> bool {
+        // The last 8 bytes of a 64 KiB window are kept free (see the sweep below).
+        if pc + len + 8 > data.len() || (pc..pc + len + 8).any(|i| i & 0xFFFF >= 0xFFF8) {
+            return false;
+        }
+        let n = len - 1;
+        data[pc..pc + 4].copy_from_slice(b"STAR");
+        data[pc + 4] = n as u8;
+        data[pc + 5] = (n >> 8) as u8;
+        data[pc + 6] = !(n as u8);
+        data[pc + 7] = !((n >> 8) as u8);
+        data[pc + 8..pc + 8 + len].fill(0xAA);
+        true
+    }
+
+    /// A sweep over every memory map: ROMs with tags (some with `PROT` entries) and free runs of
+    /// every shape, then searches, frees and resizes. Every result and the final ROM go into one
+    /// hash. The port follows libsmw's arithmetic closely (bank masks, alignment, tag sizes), and
+    /// each of those operators changes some answer in this sweep, so the hash catches a changed one.
+    /// The expected value was taken from this code once it agreed with asar's own tests.
+    #[test]
+    fn the_free_space_search_agrees_with_the_reference_over_a_wide_sweep() {
+        let mappers = [
+            Mapper::LoRom,
+            Mapper::HiRom,
+            Mapper::ExLoRom,
+            Mapper::ExHiRom,
+            Mapper::SfxRom,
+            Mapper::Sa1Rom([0, 1, 2, 3]),
+            Mapper::Sa1Rom([1, 0, 3, 2]),
+            Mapper::BigSa1Rom,
+        ];
+        let lens = [
+            0x8_0000usize,
+            0x8_0000,
+            0x10_0000,
+            0x20_0000,
+            0x40_0000,
+            0x50_0000,
+        ];
+        let sizes = [
+            0usize, 1, 5, 24, 100, 0x2000, 0x7FF0, 0x7FF8, 0x8000, 0x8001, 0xFFF0, 0xFFF8,
+            0x1_0000, 0x1_0001,
+        ];
+        let mut rng = Lcg(0x5EED);
+        let mut h = 0xCBF2_9CE4_8422_2325u64;
+        for mapper in mappers {
+            for round in 0..60 {
+                let len = lens[rng.below(lens.len() as u64) as usize];
+                let fsbyte = [0u8, 0, 0xFF, 0x55][rng.below(4) as usize];
+                let mut data = vec![fsbyte; len];
+                // Used regions.
+                for _ in 0..rng.below(6) {
+                    let at = rng.below(len as u64) as usize;
+                    let n = rng.below(0x9000) as usize;
+                    data[at..(at + n).min(len)].fill(0xAA);
+                }
+                data[..0x8000].fill(0xAA);
+                // A search that is asked to align a block to a 64 KiB bank starts it at the bank's
+                // last 8 bytes, and if those are in use it starts there again for ever (as libsmw
+                // does), so they are left free.
+                for w in (0xFFF8..len).step_by(0x1_0000) {
+                    data[w..w + 8].fill(fsbyte);
+                }
+                // Tags, some followed by PROT entries naming others.
+                let mut blocks = Vec::new();
+                for _ in 0..rng.below(7) {
+                    let pc = 0x8_0000.min(len - 0x1_0010)
+                        + rng.below((len - 0x1_0010 - 0x8_0000.min(len - 0x1_0010)) as u64 + 1)
+                            as usize;
+                    let n = [1usize, 2, 9, 0x40, 0x1000, 0x7FF0, 0xFFF0][rng.below(7) as usize];
+                    if tag_at(&mut data, pc, n) {
+                        blocks.push((pc, n));
+                    }
+                }
+                let mut r = Rom { data, mapper };
+                for k in 0..blocks.len() {
+                    if rng.below(2) == 0 || blocks[k].1 < 64 {
+                        continue;
+                    }
+                    let (pc, _) = blocks[k];
+                    let others: Vec<i64> = blocks
+                        .iter()
+                        .filter(|b| b.0 != pc)
+                        .filter_map(|b| r.mapper.to_snes(b.0 as i64 + 8))
+                        .collect();
+                    let mut at = pc + 8;
+                    if rng.below(3) == 0 {
+                        r.data[at..at + 4].copy_from_slice(b"SOME");
+                        r.data[at + 4] = 2;
+                        at += 7;
+                    }
+                    r.data[at..at + 4].copy_from_slice(b"PROT");
+                    r.data[at + 4] = (others.len() * 3) as u8;
+                    at += 5;
+                    for o in &others {
+                        r.data[at] = *o as u8;
+                        r.data[at + 1] = (*o >> 8) as u8;
+                        r.data[at + 2] = (*o >> 16) as u8;
+                        at += 3;
+                    }
+                    if rng.below(5) != 0 {
+                        r.data[at..at + 4].copy_from_slice(b"STOP");
+                        r.data[at + 4] = 0;
+                    }
+                }
+                for _ in 0..8 {
+                    fold(&mut h, round);
+                    match rng.below(5) {
+                        0 | 1 => {
+                            let size = sizes[rng.below(sizes.len() as u64) as usize];
+                            let fl = [
+                                rng.below(2) == 0,
+                                rng.below(2) == 0,
+                                rng.below(2) == 0,
+                                rng.below(2) == 0,
+                            ];
+                            let got = r.get_pc_freespace(size, fl[0], fl[1], fl[2], fl[3], fsbyte);
+                            fold(&mut h, got.map_or(1 << 40, |v| v as u64));
+                        }
+                        2 => {
+                            let (pc, n) = blocks
+                                .get(rng.below(blocks.len() as u64 + 1) as usize)
+                                .copied()
+                                .unwrap_or((0x9_0000, 1));
+                            let snes = r
+                                .mapper
+                                .to_snes((pc + 8 + rng.below(n as u64 + 0x400) as usize) as i64);
+                            fold(&mut h, snes.unwrap_or(-1) as u64);
+                            if let Some(s) = snes {
+                                fold(&mut h, r.rats_start(s).unwrap_or(-1) as u64);
+                                if rng.below(2) == 0 {
+                                    r.remove_rats(s, [0u8, 0xFF][rng.below(2) as usize]);
+                                } else {
+                                    r.resize_rats(s, rng.below(0x3000) as usize);
+                                }
+                            }
+                        }
+                        3 => {
+                            let at = 0x8000 + rng.below(0x8000) as i64;
+                            fold(&mut h, r.rats_start(at).unwrap_or(-1) as u64);
+                        }
+                        _ => {
+                            let size = sizes[rng.below(sizes.len() as u64) as usize];
+                            let got = r.get_snes_freespace(
+                                size,
+                                rng.below(2) == 0,
+                                rng.below(2) == 0,
+                                rng.below(2) == 0,
+                                fsbyte,
+                            );
+                            fold(&mut h, got.unwrap_or(-1) as u64);
+                        }
+                    }
+                }
+                fold(&mut h, r.data.len() as u64);
+                for (i, b) in r.data.iter().enumerate().step_by(3) {
+                    if *b != fsbyte {
+                        fold(&mut h, (i as u64) << 8 | u64::from(*b));
+                    }
+                }
+            }
+        }
+        assert_eq!(h, 13_630_450_624_433_947_110, "sweep hash");
+    }
 }
