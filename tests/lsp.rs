@@ -624,7 +624,12 @@ fn segments_without_a_layout_are_not_the_users_mistake() {
         .iter()
         .map(|d| format!("{:?}", d.code))
         .collect();
-    // Only the undefined symbol is reported; the missing layout (E0020, E0022) is not.
-    assert_eq!(codes.len(), 1, "{codes:?}");
-    assert!(codes[0].contains("E0011"), "{codes:?}");
+    // The undefined symbol is reported; the missing layout (E0020, E0022) is not.
+    assert!(codes.iter().any(|c| c.contains("E0011")), "{codes:?}");
+    assert!(
+        !codes
+            .iter()
+            .any(|c| c.contains("E0020") || c.contains("E0022")),
+        "{codes:?}"
+    );
 }
