@@ -1335,18 +1335,19 @@ mod tests {
         );
         let by_file = diagnostics("/p/a.s", &docs);
         let list = &by_file["/p/a.s"];
-        assert_eq!(list.len(), 2, "{list:?}"); // the error, and the width warning after it
+        assert_eq!(list.len(), 1, "{list:?}");
         assert_eq!(list[0].severity, Some(DiagnosticSeverity::ERROR));
         assert_eq!(list[0].code, Some(NumberOrString::String("E0011".into())));
         assert_eq!(list[0].range.start, Position::new(1, 1));
         assert_eq!(list[0].source.as_deref(), Some("as65c816"));
-        // A warning.
+        // A width that differs by path, where it matters.
         docs.insert(
             "/p/a.s".to_string(),
-            " rep #$20\nl: nop\n sep #$20\n bra l\n".to_string(),
+            " rep #$20\nl: lda #1\n sep #$20\n bra l\n".to_string(),
         );
         let list = &diagnostics("/p/a.s", &docs)["/p/a.s"];
-        assert_eq!(list[0].severity, Some(DiagnosticSeverity::WARNING));
+        assert_eq!(list[0].severity, Some(DiagnosticSeverity::ERROR));
+        assert_eq!(list[0].code, Some(NumberOrString::String("E0040".into())));
         // Clean: an entry with no diagnostics (so it can be cleared).
         docs.insert("/p/a.s".to_string(), " nop\n".to_string());
         assert!(diagnostics("/p/a.s", &docs)["/p/a.s"].is_empty());

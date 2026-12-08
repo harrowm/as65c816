@@ -13,6 +13,9 @@
 //! area = "ROM"
 //! start = 0xFFC0   # optional: a fixed address
 //! align = 0x100    # optional: round the address up to a multiple of this
+//! run = "RAM"      # optional: stored here, but its labels are addresses in this area
+//! define = true    # optional: the linker defines __CODE_LOAD__, __CODE_RUN__, __CODE_SIZE__
+//! # (an area with `define = true` gets __NAME_START__ and __NAME_SIZE__)
 //! ```
 
 use serde::Deserialize;
@@ -36,6 +39,9 @@ struct AreaEntry {
     size: u32,
     #[serde(default)]
     fill: bool,
+    /// Define `__NAME_START__` and `__NAME_SIZE__` for the linker.
+    #[serde(default)]
+    define: bool,
 }
 
 #[derive(Deserialize)]
@@ -47,6 +53,11 @@ struct SegmentEntry {
     start: Option<u32>,
     /// Round the address up to a multiple of this.
     align: Option<u32>,
+    /// The area the segment runs in, if not the one it is stored in.
+    run: Option<String>,
+    /// Define `__NAME_LOAD__`, `__NAME_RUN__` and `__NAME_SIZE__` for the linker.
+    #[serde(default)]
+    define: bool,
 }
 
 /// Parse a layout. The error is a message that says what is wrong and where.
@@ -87,6 +98,7 @@ fn build(file: File) -> Result<Layout, String> {
             start: a.start,
             size: a.size,
             fill: a.fill,
+            define: a.define,
         });
     }
     for s in file.segment {
@@ -98,6 +110,12 @@ fn build(file: File) -> Result<Layout, String> {
                     align: s.align,
                 },
             );
+        }
+        if let Some(run) = s.run {
+            layout.runs.insert(s.name.clone(), run);
+        }
+        if s.define {
+            layout.defines.insert(s.name.clone());
         }
         layout.segments.push((s.name, s.area));
     }
@@ -122,7 +140,8 @@ mod tests {
                 name: "ROM".into(),
                 start: 0x8000,
                 size: 0x8000,
-                fill: false
+                fill: false,
+                define: false
             }
         );
         assert_eq!(
@@ -194,5 +213,18 @@ mod tests {
         assert!(parse_layout("[[area]]\nname='A'\nstart=0xFF0000\nsize=0x10000\n").is_ok());
         let e = parse_layout("[[area]]\nname='A'\nstart=0xFF0000\nsize=0x10001\n").unwrap_err();
         assert!(e.contains("24-bit"), "{e}");
+    }
+
+    #[test]
+    fn run_and_define() {
+        let layout = parse_layout(
+            "[[area]]\nname='ROM'\nstart=0x8000\nsize=0x100\ndefine=true\n\
+             [[area]]\nname='RAM'\nstart=0x200\nsize=0x100\n\
+             [[segment]]\nname='D'\narea='ROM'\nrun='RAM'\ndefine=true\n",
+        )
+        .unwrap();
+        assert!(layout.areas[0].define && !layout.areas[1].define);
+        assert_eq!(layout.runs["D"], "RAM");
+        assert!(layout.defines.contains("D"));
     }
 }

@@ -242,7 +242,7 @@ Other CPUs beyond the SPC700 and Super FX (added after v1), a built-in emulator/
    Dormann/gilyon binary-identical corpus tests; mutation testing green (deliberately left to the end).
 3. **M2 (done, same caveat on mutation testing):** conditionals (`.if/.elseif/.else/.endif/.ifdef/.ifndef`),
    macros (`.macro/.endm`, instruction or `.name` call form), `.rept`, `@local` labels, `.struct` /
-   `.enum` (`Name::member`), `-D` defines, includes, M/X width mismatch warning W0001, rustc-style
+   `.enum` (`Name::member`), `-D` defines, includes, M/X width analysis (E0040), rustc-style
    snippet diagnostics (`--error-format human|short`). Known limits: M/X tracking is straight-line
    (the lint only compares a branch with the label's widths when both are known); `.if`/`.rept`/struct
    values must be known while reading (no labels); macro-call args in the instruction form are split at

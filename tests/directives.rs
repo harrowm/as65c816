@@ -168,7 +168,7 @@ fn macros_work_across_includes() {
 #[test]
 fn macro_errors() {
     assert_eq!(codes(".macro m a\n.endm\n m 1, 2"), ["E0003"]); // too many arguments
-    assert_eq!(codes(".macro m a\n.endm\n m"), ["E0003"]); // too few
+    assert_eq!(codes(".macro m a\n.endm\n m"), <[&str; 0]>::default()); // fewer is allowed
     assert_eq!(codes(".macro lda x\n.endm"), ["E0003"]); // shadows an instruction
     assert_eq!(codes(".macro\n.endm"), ["E0003"]); // no name
     assert_eq!(codes(".macro 5\n.endm"), ["E0003"]);

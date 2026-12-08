@@ -23,6 +23,7 @@ use crate::object::AddrSize;
 use m65c816_isa::opcodes::{Mnemonic, Mode};
 
 mod asar;
+mod ca65;
 
 /// Text that has been parsed, so that reading it again (the next round, or the same macro text
 /// again) does not repeat the work.
@@ -41,6 +42,8 @@ pub(crate) struct ParseCache {
     pub rom: Option<std::rc::Rc<[u8]>>,
     /// asar: text defines made before the program.
     pub text_defines: Vec<(String, String)>,
+    /// ca65's `-U`: a name used but not defined is an import.
+    pub auto_import: bool,
 }
 
 impl ParseCache {
@@ -247,8 +250,8 @@ pub(crate) enum Item {
     OptimizeBank(i64),
     /// asar's `pad`: fill (with a repeating pattern) until the address is reached.
     Pad(Expr, Vec<u8>),
-    /// asar's `assert`: an error if the condition is false.
-    Assert(Expr, String),
+    /// `assert`: an error (or, for ca65's `warning`, a warning) if the condition is false.
+    Assert(Expr, String, bool),
     /// asar's `warn` (a warning) and `print` (a note): text and numbers, shown on the last pass.
     Message {
         warn: bool,
@@ -368,6 +371,14 @@ pub(crate) fn lower(
         macro_calls: 0,
         repeat_next: None,
         struct_pos: 0x8000,
+        referenced: Vec::new(),
+        referenced_set: HashSet::new(),
+        ca_defines: Rc::new(HashMap::new()),
+        exit_macro: false,
+        outer_scopes: Vec::new(),
+        no_cpu: false,
+        anon_count: 0,
+        mute: 0,
         table_stack: Vec::new(),
         cur_struct: None,
         spc_blocks: Vec::new(),
@@ -403,6 +414,27 @@ pub(crate) fn lower(
     }
     lowerer.file(entry, None, None);
     lowerer.asar_spc_finish();
+    if lowerer.cache.auto_import {
+        let names: Vec<(String, AddrSize)> = lowerer
+            .referenced
+            .iter()
+            .filter(|n| !lowerer.known.contains(*n) && !lowerer.consts.contains_key(*n))
+            .map(|n| (n.clone(), AddrSize::Absolute))
+            .collect();
+        if !names.is_empty() {
+            let loc = Loc {
+                file: FileId(0),
+                range: TextRange::default(),
+            };
+            lowerer.stmts.push(Stmt {
+                loc,
+                item: Item::Link {
+                    kind: LinkKind::Import,
+                    names,
+                },
+            });
+        }
+    }
     if !lowerer.warn_stack.is_empty() {
         lowerer.error("E0003", "`warnings push` without a `warnings pull`", None);
     }
@@ -500,6 +532,8 @@ struct Collect {
     loc: Loc,
     /// `Some((is_enum, name))` for a `.struct` or `.enum`.
     block: Option<(bool, String)>,
+    /// `.repeat n, i`: the name that stands for the count so far.
+    counter: Option<String>,
 }
 
 /// One `.if` level.
@@ -590,6 +624,21 @@ struct Lowerer<'a> {
     /// asar: where the last `org` or `base` put the program counter (a struct without an
     /// address starts there).
     struct_pos: i64,
+    /// Every name an expression used, in the order first used (for `auto_import`).
+    referenced: Vec<String>,
+    referenced_set: HashSet<String>,
+    /// ca65's `.define`s.
+    ca_defines: ca65::Defines,
+    /// `.exitmacro` was read: the rest of this expansion is skipped.
+    exit_macro: bool,
+    /// The scopes macros were called in (see `scoped`).
+    outer_scopes: Vec<String>,
+    /// ca65's `.setcpu "none"`: macros may be named like instructions.
+    no_cpu: bool,
+    /// ca65's unnamed labels (`:`) defined so far.
+    anon_count: usize,
+    /// Errors are not reported while this is above 0.
+    mute: u32,
 }
 
 /// An `spcblock` that is open: the CPU to go back to, the label at its end, where it began, and the
@@ -636,6 +685,10 @@ fn canonical_directive(text: &str) -> String {
     let name = lower.strip_prefix('.').unwrap_or(&lower);
     match name {
         "incsrc" => ".include".to_string(),
+        "repeat" => ".rept".to_string(),
+        "endrepeat" | "endrep" => ".endr".to_string(),
+        "endmac" => ".endmacro".to_string(),
+        "exitmac" => ".exitmacro".to_string(),
         _ => format!(".{name}"),
     }
 }
@@ -658,6 +711,9 @@ fn strip_quotes(text: &str) -> &str {
 
 impl Lowerer<'_> {
     fn error(&mut self, code: &'static str, message: impl Into<String>, loc: Option<Loc>) {
+        if self.mute > 0 {
+            return;
+        }
         let mut diagnostic = Diagnostic::error(code, message);
         if let Some(loc) = loc {
             diagnostic = diagnostic.with_span(loc.span());
@@ -690,10 +746,15 @@ impl Lowerer<'_> {
             self.error("E0005", format!("`{}` includes itself", loaded.name), at);
             return;
         }
-        let Ok(text) = String::from_utf8(loaded.bytes) else {
+        let Ok(mut text) = String::from_utf8(loaded.bytes) else {
             self.error("E0004", format!("`{}` is not valid UTF-8", loaded.name), at);
             return;
         };
+        if !self.cache.asar && text.contains("/*") {
+            // (ca65 needs `.feature c_comments` for this; without it `/*` is never valid anyway,
+            // and the feature is switched on in the middle of a file, after its first comment.)
+            text = ca65::strip_c_comments(&text);
+        }
         let id = FileId(u32::try_from(self.files.len()).unwrap_or(u32::MAX));
         self.files.push(SourceFile::new(loaded.name.clone(), text));
         self.stack.push(loaded.name.clone());
@@ -746,7 +807,7 @@ impl Lowerer<'_> {
             }
             SyntaxKind::Label => {
                 let name = first_significant(node)?.text().to_string();
-                if !name.starts_with('@') {
+                if !name.starts_with('@') && !name.starts_with("__anon") {
                     self.scope = name.clone(); // `@local` names belong to the last global label
                 }
                 let name = self.scoped(&name);
@@ -847,6 +908,14 @@ impl Lowerer<'_> {
 
     /// `@local` names get the current scope in front, so they cannot clash across scopes.
     fn scoped(&self, name: &str) -> String {
+        // `@__outerK_name`: a cheap local that a macro was given, in the scope of the call.
+        if let Some(rest) = name.strip_prefix("@__outer")
+            && let Some((k, bare)) = rest.split_once('_')
+            && let Ok(k) = k.parse::<usize>()
+            && let Some(scope) = self.outer_scopes.get(k)
+        {
+            return format!("{scope}@{bare}");
+        }
         if name.starts_with('@') {
             format!("{}{}", self.scope, name)
         } else {
@@ -868,38 +937,109 @@ impl Lowerer<'_> {
         let cond_base = self.conds.len();
         let mut collect: Option<Collect> = None;
         for line in root.children() {
-            let loc = Loc {
+            let orig_range = line.text_range();
+            let mut loc = Loc {
                 file: id,
-                range: line.text_range(),
+                range: orig_range,
             };
-            if self.active() {
-                for e in errors
-                    .iter()
-                    .filter(|e| line.text_range().contains_range(e.range))
-                {
-                    self.error(
-                        "E0001",
-                        e.message.clone(),
-                        Some(Loc {
-                            file: id,
-                            range: e.range,
-                        }),
-                    );
+            let mut line = line;
+            let classify = |line: &SyntaxNode| {
+                let label = line.children().find(|n| n.kind() == SyntaxKind::Label);
+                let item = line.children().find(|n| {
+                    matches!(
+                        n.kind(),
+                        SyntaxKind::Instruction | SyntaxKind::Directive | SyntaxKind::Assign
+                    )
+                });
+                let directive = item
+                    .as_ref()
+                    .filter(|n| n.kind() == SyntaxKind::Directive)
+                    .and_then(first_significant)
+                    .map(|t| canonical_directive(t.text()));
+                (label, item, directive)
+            };
+            let (mut label, mut item, mut directive_name) = classify(&line);
+            // ca65: the text-level language, done before the line is read as a statement.
+            let mut rewritten: Option<Vec<ParseError>> = None;
+            let eligible = self.active()
+                || (directive_name.as_deref() == Some(".elseif")
+                    && self
+                        .conds
+                        .last()
+                        .is_some_and(|c| c.parent_active && !c.taken));
+            if !self.cache.asar && collect.is_none() && eligible {
+                let name = directive_name.as_deref();
+                match name {
+                    Some(d @ (".define" | ".undef" | ".undefine")) => {
+                        let d = if d == ".undefine" { ".undef" } else { d };
+                        self.ca_define_line(&line.text().to_string(), d, loc);
+                        continue;
+                    }
+                    Some(".feature" | ".linecont" | ".smart") => continue,
+                    Some(".exitmacro") => {
+                        self.exit_macro = true;
+                        break;
+                    }
+                    Some(".macro" | ".endmacro") => {}
+                    _ => match self.ca_rewrite(&line.text().to_string(), name, loc) {
+                        ca65::Rewrite::Skip => {}
+                        ca65::Rewrite::Invoke(name, args) => {
+                            self.invoke(&name, args, loc);
+                            continue;
+                        }
+                        ca65::Rewrite::LabelInvoke(label, name, args) => {
+                            let parsed = self.cache.parse(&format!("{label}\n"));
+                            if let Some(node) = parsed.syntax().children().next()
+                                && let (Some(l), _, _) = classify(&node)
+                                && let Some(item) = self.statement(&l, loc, current)
+                            {
+                                self.stmts.push(Stmt { loc, item });
+                            }
+                            self.invoke(&name, args, loc);
+                            continue;
+                        }
+                        ca65::Rewrite::Text(text) => {
+                            let parsed = self.cache.parse(&format!("{text}\n"));
+                            let Some(node) = parsed.syntax().children().next() else {
+                                continue;
+                            };
+                            line = node;
+                            rewritten = Some(parsed.errors);
+                            (label, item, directive_name) = classify(&line);
+                        }
+                    },
                 }
             }
-            let label = line.children().find(|n| n.kind() == SyntaxKind::Label);
-            let item = line.children().find(|n| {
-                matches!(
-                    n.kind(),
-                    SyntaxKind::Instruction | SyntaxKind::Directive | SyntaxKind::Assign
-                )
-            });
-            let directive = item
-                .as_ref()
-                .filter(|n| n.kind() == SyntaxKind::Directive)
-                .and_then(first_significant)
-                .map(|t| canonical_directive(t.text()));
-            let directive = directive.as_deref();
+            let rw = rewritten.is_some();
+            let at = |range: TextRange| if rw { orig_range } else { range };
+            // (ca65: a macro body is text until it is called, and may use `{}` and the like.)
+            let in_body = collect.as_ref().is_some_and(|c| c.block.is_none())
+                && !self.cache.asar
+                && (ca65::is_text_level(&line.text().to_string())
+                    || self.ca_uses_define(&line.text().to_string()));
+            if self.active() && !in_body {
+                if let Some(found) = &rewritten {
+                    for e in found {
+                        self.error("E0001", e.message.clone(), Some(loc));
+                    }
+                } else {
+                    for e in errors
+                        .iter()
+                        .filter(|e| line.text_range().contains_range(e.range))
+                    {
+                        self.error(
+                            "E0001",
+                            e.message.clone(),
+                            Some(Loc {
+                                file: id,
+                                range: e.range,
+                            }),
+                        );
+                    }
+                }
+            }
+            loc.range = at(line.text_range());
+            let directive = directive_name.as_deref();
 
             // Collecting the body of a macro or a `.rept`: keep the text, until its end.
             if let Some(c) = collect.as_mut() {
@@ -945,7 +1085,15 @@ impl Lowerer<'_> {
             if let (Some(name), Some(node)) = (directive, item.as_ref())
                 && matches!(
                     name,
-                    ".if" | ".ifdef" | ".ifndef" | ".elseif" | ".else" | ".endif"
+                    ".if"
+                        | ".ifdef"
+                        | ".ifndef"
+                        | ".ifblank"
+                        | ".ifnblank"
+                        | ".ifconst"
+                        | ".elseif"
+                        | ".else"
+                        | ".endif"
                 )
             {
                 self.conditional(name, node, loc);
@@ -961,7 +1109,7 @@ impl Lowerer<'_> {
             {
                 let loc = Loc {
                     file: id,
-                    range: line.text_range(),
+                    range: at(line.text_range()),
                 };
                 let value = instr
                     .children()
@@ -981,7 +1129,7 @@ impl Lowerer<'_> {
             if let Some(label) = label {
                 let label_loc = Loc {
                     file: id,
-                    range: label.text_range(),
+                    range: at(label.text_range()),
                 };
                 if let Some(item) = self.statement(&label, label_loc, current) {
                     self.stmts.push(Stmt {
@@ -993,7 +1141,7 @@ impl Lowerer<'_> {
             let Some(item) = item else { continue };
             let item_loc = Loc {
                 file: id,
-                range: item.text_range(),
+                range: at(item.text_range()),
             };
             match directive {
                 Some(".macro") => collect = self.start_macro(&item, item_loc),
@@ -1017,6 +1165,11 @@ impl Lowerer<'_> {
                     }
                 }
             }
+        }
+        if self.exit_macro {
+            self.exit_macro = false;
+            self.conds.truncate(cond_base);
+            return;
         }
         if let Some(c) = collect {
             self.error(
@@ -1045,6 +1198,7 @@ impl Lowerer<'_> {
             depth: 0,
             loc,
             block: None,
+            counter: None,
         }
     }
 
@@ -1268,7 +1422,7 @@ impl Lowerer<'_> {
             return Some(Self::discarded(true, loc));
         };
         let name = names.remove(0);
-        if names::lookup(&name).is_some() {
+        if names::lookup(&name).is_some() && !self.no_cpu {
             self.error(
                 "E0003",
                 format!("`{name}` is an instruction; choose another macro name"),
@@ -1283,6 +1437,7 @@ impl Lowerer<'_> {
             depth: 0,
             loc,
             block: None,
+            counter: None,
         })
     }
 
@@ -1298,6 +1453,12 @@ impl Lowerer<'_> {
             );
             return Some(Self::discarded(false, loc));
         }
+        let counter = node
+            .children()
+            .nth(1)
+            .and_then(|n| first_significant(&n))
+            .filter(|t| t.kind() == SyntaxKind::Ident)
+            .map(|t| t.text().to_string());
         Some(Collect {
             macro_def: None,
             count,
@@ -1305,12 +1466,26 @@ impl Lowerer<'_> {
             depth: 0,
             loc,
             block: None,
+            counter,
         })
     }
 
     fn repeat(&mut self, collect: Collect, _current: &str) {
-        for _ in 0..collect.count {
-            self.expand("rept", collect.body.clone(), collect.loc);
+        for n in 0..collect.count {
+            let body = match &collect.counter {
+                None => collect.body.clone(),
+                Some(name) => lex(&collect.body)
+                    .iter()
+                    .map(|t| {
+                        if t.kind == SyntaxKind::Ident && t.text == name {
+                            n.to_string()
+                        } else {
+                            t.text.to_string()
+                        }
+                    })
+                    .collect(),
+            };
+            self.expand("rept", body, collect.loc);
         }
     }
 
@@ -1344,7 +1519,7 @@ impl Lowerer<'_> {
     fn conditional(&mut self, name: &str, node: &SyntaxNode, loc: Loc) {
         let first_arg = node.children().next();
         match name {
-            ".if" | ".ifdef" | ".ifndef" => {
+            ".if" | ".ifdef" | ".ifndef" | ".ifblank" | ".ifnblank" | ".ifconst" => {
                 let parent_active = self.active();
                 let truth = if !parent_active {
                     false
@@ -1352,6 +1527,14 @@ impl Lowerer<'_> {
                     self.const_eval(first_arg.as_ref(), loc, ".if")
                         .is_some_and(|v| v != 0)
                 } else {
+                    if !matches!(name, ".ifdef" | ".ifndef") {
+                        self.error(
+                            "E0003",
+                            format!("`{name}` is not supported here"),
+                            Some(loc),
+                        );
+                        return;
+                    }
                     let defined = first_arg
                         .as_ref()
                         .filter(|a| a.kind() == SyntaxKind::NameRef)
@@ -1422,10 +1605,10 @@ impl Lowerer<'_> {
                 (Some(q), c) if c == q => quote = None,
                 (Some(_), _) => {}
                 (None, '"' | '\'') => quote = Some(c),
-                (None, '(' | '[') => depth += 1,
-                (None, ')' | ']') => depth -= 1,
+                (None, '(' | '[' | '{') => depth += 1,
+                (None, ')' | ']' | '}') => depth -= 1,
                 (None, ',') if depth == 0 => {
-                    args.push(current.trim().to_string());
+                    args.push(Self::unbrace(&current));
                     current.clear();
                     continue;
                 }
@@ -1433,13 +1616,40 @@ impl Lowerer<'_> {
             }
             current.push(c);
         }
-        args.push(current.trim().to_string());
+        args.push(Self::unbrace(&current));
         args
+    }
+
+    /// An argument written `{...}`: the braces only keep it in one piece (ca65).
+    fn unbrace(arg: &str) -> String {
+        let arg = arg.trim();
+        if arg.starts_with('{') && arg.ends_with('}') {
+            let mut depth = 0;
+            for (i, c) in arg.char_indices() {
+                match c {
+                    '{' => depth += 1,
+                    '}' => {
+                        depth -= 1;
+                        if depth == 0 && i + 1 != arg.len() {
+                            return arg.to_string();
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            return arg[1..arg.len() - 1].trim().to_string();
+        }
+        arg.to_string()
     }
 
     /// Run a macro: substitute the arguments for the parameter names, and lower the result.
     fn invoke(&mut self, name: &str, args: Vec<String>, loc: Loc) {
         let def = Rc::clone(&self.macros[&name.to_ascii_lowercase()]);
+        let mut args = args;
+        // ca65 lets a call leave out the last arguments.
+        if !self.cache.asar && args.len() < def.params.len() {
+            args.resize(def.params.len(), String::new());
+        }
         if args.len() != def.params.len() {
             self.error(
                 "E0003",
@@ -1452,13 +1662,37 @@ impl Lowerer<'_> {
             );
             return;
         }
+        // A `@local` name in an argument means the caller's, not one inside the macro.
+        if !self.cache.asar && args.iter().any(|a| a.contains('@')) {
+            let k = self.outer_scopes.len();
+            self.outer_scopes.push(self.scope.clone());
+            for arg in &mut args {
+                if arg.contains('@') {
+                    *arg = lex(arg)
+                        .iter()
+                        .map(|t| match (t.kind, t.text.strip_prefix('@')) {
+                            (SyntaxKind::Ident, Some(bare)) if !bare.starts_with("__outer") => {
+                                format!("@__outer{k}_{bare}")
+                            }
+                            _ => t.text.to_string(),
+                        })
+                        .collect();
+                }
+            }
+        }
         let mut text = String::new();
         for piece in &def.pieces {
             match piece {
                 Piece::Text(s) => text.push_str(s),
                 Piece::Param(i) => text.push_str(&args[*i]),
                 Piece::Local(i) => {
-                    text.push_str(&format!("__local{}_{}", self.expansions, def.locals[*i]));
+                    // (A `.local @name` stays a cheap local: it does not start a new scope.)
+                    let name = &def.locals[*i];
+                    let (at, bare) = match name.strip_prefix('@') {
+                        Some(bare) => ("@", bare),
+                        None => ("", name.as_str()),
+                    };
+                    text.push_str(&format!("{at}__local{}_{bare}", self.expansions));
                 }
             }
         }
@@ -1877,6 +2111,9 @@ impl Lowerer<'_> {
             );
             return None;
         }
+        for (n, _) in &names {
+            self.known.insert(n.clone());
+        }
         Some(Item::Link { kind, names })
     }
 
@@ -1923,8 +2160,8 @@ impl Lowerer<'_> {
             ".assert" => (1, usize::MAX),
             ".pushpc" | ".pullpc" | ".warnings" | ".check" | ".asar" | ".optimize" | ".warn"
             | ".print" | ".pushbase" | ".pullbase" => (0, usize::MAX),
-            ".a8" | ".a16" | ".i8" | ".i16" | ".p02" | ".pc02" | ".p816" | ".zeropage"
-            | ".code" | ".data" | ".rodata" | ".bss" => (0, 0),
+            ".a8" | ".a16" | ".i8" | ".i16" | ".p02" | ".pc02" | ".p816" | ".reloc"
+            | ".zeropage" | ".code" | ".data" | ".rodata" | ".bss" => (0, 0),
             ".setcpu" | ".skip" => (1, 1),
             ".smart" => (0, 1),
             ".ds" | ".space" | ".res" | ".align" => (1, 2),
@@ -2087,12 +2324,29 @@ impl Lowerer<'_> {
             }
             ".assert" => {
                 let cond = self.expr(&args[0], loc)?;
-                let message = match args.get(1) {
+                // ca65: `.assert cond, action[, "message"]`; asar: `assert cond[, "message"]`.
+                let mut rest = &args[1..];
+                let mut warning = false;
+                if let Some(action) = rest.first().filter(|a| a.kind() == SyntaxKind::NameRef) {
+                    let word = action.text().to_string().trim().to_ascii_lowercase();
+                    warning = matches!(word.as_str(), "warning" | "ldwarning");
+                    if !matches!(word.as_str(), "warning" | "ldwarning" | "error" | "lderror") {
+                        self.error(
+                            "E0003",
+                            format!("`{word}` is not an `.assert` action (use warning or error)"),
+                            Some(loc),
+                        );
+                        return None;
+                    }
+                    rest = &rest[1..];
+                }
+                let message = match rest.first() {
                     Some(n) if n.kind() == SyntaxKind::StringLit => self.string(n)?,
                     _ => String::new(),
                 };
-                Some(Item::Assert(cond, message))
+                Some(Item::Assert(cond, message, warning))
             }
+            ".reloc" => None,
             ".a8" => Some(Item::Width(WidthChange::A8)),
             ".a16" => Some(Item::Width(WidthChange::A16)),
             ".i8" => Some(Item::Width(WidthChange::I8)),
@@ -2106,6 +2360,11 @@ impl Lowerer<'_> {
             // ca65's `.setcpu "65816"` is `.p816`, `.p02` or `.pc02` by another name.
             ".setcpu" => {
                 let cpu = self.string_arg(&args[0], loc, "a CPU name in quotes")?;
+                // `.setcpu "none"`: no instructions, so that macros may take their names.
+                self.no_cpu = cpu.eq_ignore_ascii_case("none");
+                if self.no_cpu {
+                    return None;
+                }
                 let level = match cpu.to_ascii_lowercase().as_str() {
                     "6502" => CpuLevel::Nmos6502,
                     "65c02" | "65sc02" => CpuLevel::Cmos65C02,
@@ -2495,11 +2754,29 @@ impl Lowerer<'_> {
                     .map(|t| t.text().to_string())
                     .collect();
                 let name = self.scoped(&whole);
-                Some(Expr::Name(self.alias.get(&name).cloned().unwrap_or(name)))
+                let name = self.alias.get(&name).cloned().unwrap_or(name);
+                if self.cache.auto_import
+                    && !matches!(name.to_ascii_lowercase().as_str(), "a" | "x" | "y" | "s")
+                    && self.referenced_set.insert(name.clone())
+                {
+                    self.referenced.push(name.clone());
+                }
+                Some(Expr::Name(name))
             }
             Call => self.call(node, loc),
             PcRef => Some(Expr::Pc),
             Paren => self.expr(&node.children().next()?, loc),
+            Unary if first_significant(node)?.kind() == Bang => {
+                // `!e` is 1 when `e` is 0.
+                Some(Expr::Binary(
+                    BinOp::Eq,
+                    Box::new(self.expr(&node.children().next()?, loc)?),
+                    Box::new(Expr::Num {
+                        value: 0,
+                        digits: None,
+                    }),
+                ))
+            }
             Unary => {
                 let op = match first_significant(node)?.kind() {
                     Colon => UnOp::Bank,

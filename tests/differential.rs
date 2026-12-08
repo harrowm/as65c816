@@ -161,7 +161,7 @@ fn ours_with_listing(lines: &[String]) -> (Vec<u8>, String) {
     let mut loader = MemoryLoader::new();
     loader.insert("p.s", source.as_bytes());
     let mut sink = Diagnostics::new();
-    let assembly = assemble("p.s", &loader, &mut sink, &Options::default());
+    let assembly = assemble("p.s", &loader, &mut sink, &linear());
     let errors: Vec<_> = sink.iter().map(|d| d.message.clone()).collect();
     assert!(assembly.succeeded(), "ours: {errors:?}\n{source}");
     let mut out = Vec::new();
@@ -389,4 +389,11 @@ fn programs_with_labels_and_references_match_ca65() {
         }
         compare(&dir.0, &lines, &format!("labels program {program}"));
     }
+}
+
+/// ca65 follows `rep` and `sep` in the order they are written, and these programs rely on it.
+fn linear() -> Options {
+    let mut options = Options::default();
+    options.linear_widths = true;
+    options
 }

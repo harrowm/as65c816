@@ -308,8 +308,12 @@ impl<'a> Parser<'a> {
         } else if self.at(Ident) {
             match self.peek_second_non_ws() {
                 Some(Colon) => self.label(),
-                Some(Eq | ColonEq) if column_zero => self.assign(),
-                Some(DotIdent) if column_zero && self.second_is_assignment_word() => self.assign(),
+                Some(Eq | ColonEq) if column_zero || !self.asar => self.assign(),
+                Some(DotIdent)
+                    if (column_zero || !self.asar) && self.second_is_assignment_word() =>
+                {
+                    self.assign();
+                }
                 _ if column_zero && !self.asar => self.label(),
                 _ => {}
             }
@@ -661,7 +665,7 @@ impl<'a> Parser<'a> {
                 }
                 self.finish();
             }
-            Some(Minus | Plus | Tilde | Lt | Gt | Caret) => {
+            Some(Minus | Plus | Tilde | Lt | Gt | Caret | Bang) => {
                 self.start_at(checkpoint, Unary);
                 self.bump();
                 self.expr_bp(PREFIX_BP);
@@ -745,7 +749,8 @@ impl<'a> Parser<'a> {
         }
         loop {
             self.skip_ws();
-            let Some((left_bp, right_bp)) = self.peek().and_then(binding_power) else {
+            let Some((left_bp, right_bp)) = self.peek().and_then(|k| binding_power(k, self.asar))
+            else {
                 break;
             };
             if left_bp < min_bp {
@@ -764,7 +769,20 @@ impl<'a> Parser<'a> {
 const PREFIX_BP: u8 = 22;
 
 /// Left and right binding power of a binary operator (all left-associative).
-fn binding_power(kind: SyntaxKind) -> Option<(u8, u8)> {
+fn binding_power(kind: SyntaxKind, asar: bool) -> Option<(u8, u8)> {
+    if !asar {
+        // ca65's levels: `+ - |` bind looser than `* / % & ^ << >>`, and comparisons looser still.
+        let level = match kind {
+            OrOr => 1,
+            AndAnd => 2,
+            Eq | EqEq | NotEq | Lt | Gt | LtEq | GtEq => 3,
+            Plus | Minus | Pipe => 4,
+            Star | Slash | Percent | Amp | Caret | Shl | Shr => 5,
+            StarStar => 6,
+            _ => return None,
+        };
+        return Some((level * 2, level * 2 + 1));
+    }
     let level = match kind {
         OrOr => 1,
         AndAnd => 2,

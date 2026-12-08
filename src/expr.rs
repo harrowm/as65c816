@@ -205,6 +205,15 @@ impl Expr {
                     UnOp::Bank => Ok((v >> 16) & 0xFF),
                 }
             }
+            // `&&` and `||` leave out the right side when the left decides (as ca65's `.and`, `.or`
+            // do), so `.defined(x) && x` is fine for a `x` that is not there.
+            Expr::Binary(op @ (BinOp::LAnd | BinOp::LOr), left, right) => {
+                let a = left.eval(env, unresolved)? != 0;
+                if a == (*op == BinOp::LOr) {
+                    return Ok(i64::from(a));
+                }
+                Ok(i64::from(right.eval(env, unresolved)? != 0))
+            }
             Expr::Binary(op, left, right) => {
                 let (a, b) = (left.eval(env, unresolved)?, right.eval(env, unresolved)?);
                 match op {

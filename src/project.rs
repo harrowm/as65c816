@@ -148,6 +148,7 @@ impl Project {
         options.layout = self.layout.clone();
         options.width_hints = !self.ca65_sizing;
         options.bank_relative_labels = self.ca65_sizing;
+        options.linear_widths = self.ca65_sizing;
         options
     }
 }

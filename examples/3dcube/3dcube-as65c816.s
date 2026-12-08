@@ -4,7 +4,7 @@
 ; Assemble (a ProDOS BIN image: load address $2000, direct page at $00):
 ;   as65c816 build 3dcube-as65c816.s --config 3dcube.toml -o 3dcube.bin
 ; The layout in 3dcube.toml is the same one the ca65 version links with. rep/sep set
-; the register widths, so .a8/.a16 are only needed where a label is reached by a branch.
+; the register widths, and a label reached by a branch takes the width the branch had.
 ; ============================================================================
 
 ; ----------------------------------------------------------------------------
@@ -643,7 +643,6 @@ PlotPixel:
         rep #$20
         rts
 @OddPixel:
-        .a8                 ; reached by a branch while the accumulator is 8 bits
         ; Right pixel is low nibble ($0F)
         lda >SHR_BASE,x
         and #$F0

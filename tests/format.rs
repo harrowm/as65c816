@@ -12,7 +12,7 @@ fn result(source: &str) -> (Vec<u8>, Vec<(String, i64)>) {
     let mut loader = MemoryLoader::new();
     loader.insert("main.s", source.as_bytes());
     let mut sink = Diagnostics::new();
-    let assembly = assemble("main.s", &loader, &mut sink, &Options::default());
+    let assembly = assemble("main.s", &loader, &mut sink, &linear());
     assert!(
         assembly.succeeded(),
         "{:?}\n{source}",
@@ -118,4 +118,11 @@ fn already_formatted_text_is_unchanged() {
     assert!(once.contains("LIMIT = $10+2"), "{once}");
     assert!(once.contains("    jmp.w ($1000,x)"), "{once}");
     assert!(once.contains("    lda [$20],y"), "{once}");
+}
+
+/// ca65 follows `rep` and `sep` in the order they are written, and these programs rely on it.
+fn linear() -> Options {
+    let mut options = Options::default();
+    options.linear_widths = true;
+    options
 }

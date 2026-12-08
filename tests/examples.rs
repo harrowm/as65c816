@@ -137,6 +137,13 @@ impl Bus for Iigs {
 
 /// The colours (palette indexes) on the Super Hi-Res screen after `frames` frames, one set per frame.
 fn colours_per_frame(program: &[u8], frames: u32) -> Vec<Vec<u8>> {
+    let (seen, _) = run_frames(program, frames);
+    assert_eq!(seen.len() as u32, frames, "the demo stopped drawing");
+    seen
+}
+
+/// As `colours_per_frame`, and every address an instruction was fetched from.
+fn run_frames(program: &[u8], frames: u32) -> (Vec<Vec<u8>>, std::collections::BTreeSet<u32>) {
     let mut bus = Iigs {
         ram: RamBus::new(),
         vbl_reads: 0,
@@ -148,8 +155,10 @@ fn colours_per_frame(program: &[u8], frames: u32) -> Vec<Vec<u8>> {
     let mut cpu = Cpu::new();
     cpu.reset(&mut bus);
     let mut seen = Vec::new();
+    let mut fetched = std::collections::BTreeSet::new();
     let mut done = 0;
     for _ in 0..200_000_000u64 {
+        fetched.insert((u32::from(cpu.regs.pbr) << 16) | u32::from(cpu.regs.pc));
         cpu.step(&mut bus);
         if bus.frames > done {
             done = bus.frames;
@@ -161,11 +170,11 @@ fn colours_per_frame(program: &[u8], frames: u32) -> Vec<Vec<u8>> {
             }
             seen.push((1..16).filter(|c| present[usize::from(*c)]).collect());
             if done == frames {
-                return seen;
+                return (seen, fetched);
             }
         }
     }
-    panic!("the demo drew only {done} frames");
+    (seen, fetched)
 }
 
 #[test]
@@ -217,4 +226,53 @@ fn the_native_versions_build_to_the_same_bytes_as_the_ca65_ones() {
         assert!(warnings.is_empty(), "{native}: {warnings:?}");
         assert_eq!(actual, expected, "{native}");
     }
+}
+
+/// Addresses the CPU fetched an instruction from that the assembler did not put one at, and how
+/// many addresses it fetched from.
+fn strays(name: &str, source: &str, options: &Options) -> (Vec<u32>, usize) {
+    let mut loader = MemoryLoader::new();
+    loader.insert(name, source.as_bytes());
+    let mut sink = Diagnostics::new();
+    let assembly = assemble(name, &loader, &mut sink, options);
+    assert!(assembly.succeeded());
+    let mut image = Vec::new();
+    RawBinary { fill: 0 }
+        .write(&assembly.image, &mut image)
+        .unwrap();
+    let starts: std::collections::BTreeSet<u32> = as65c816::listing::listing(&assembly)
+        .lines()
+        .filter_map(|l| u32::from_str_radix(l.split_whitespace().next()?, 16).ok())
+        .collect();
+    let (_, fetched) = run_frames(&image[0x2000..], 60);
+    let strays = fetched.iter().filter(|pc| !starts.contains(pc)).copied();
+    (strays.collect(), fetched.len())
+}
+
+#[test]
+fn the_cpu_only_ever_fetches_from_where_the_analysis_put_an_instruction() {
+    // If a width had been got wrong, an immediate would be one byte too long or short, and
+    // the CPU, which does know M and X, would land in the middle of an instruction.
+    for (dir, name) in [
+        ("3dcube", "3dcube-as65c816.s"),
+        ("3dsolid", "3dsolid-as65c816.s"),
+    ] {
+        let (strays, fetched) = strays(name, &read(dir, name), &ca65_options());
+        assert!(strays.is_empty(), "{name}: fetched from {strays:06X?}");
+        assert!(fetched > 200, "{name}: only {fetched} addresses");
+    }
+}
+
+#[test]
+fn the_fetch_check_notices_a_wrong_width() {
+    // Without the `.a8` that ca65 needs, following rep and sep in order gets @OddPixel wrong.
+    let source = read("3dcube", "3dcube-ca65.s").replace(
+        "        .a8                 ; reached by a branch while the accumulator is 8 bits
+",
+        "",
+    );
+    let mut linear = ca65_options();
+    linear.linear_widths = true;
+    let (strays, _) = strays("3dcube-ca65.s", &source, &linear);
+    assert!(!strays.is_empty());
 }

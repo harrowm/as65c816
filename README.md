@@ -4,8 +4,10 @@ An assembler for the WDC 65C816 (and the 65C02 and NMOS 6502 it descends from), 
 
 * **It will not silently emit the wrong bytes.** An operand that does not fit, a branch that is out
   of range, an instruction the chosen CPU does not have, an address that is not ROM: all errors.
-* **Immediate sizes follow the M and X flags**, tracked through `rep`/`sep` and `.a8`/`.a16`/
-  `.i8`/`.i16`, with a warning when a branch lands on a label that was reached with different widths.
+* **Immediate sizes follow the M and X flags, proved on every path.** The program is cut into
+  basic blocks and the widths of each block's entry are the join of all its predecessors (fall-through,
+  branches, jumps, calls and what a routine returns with). Where paths disagree or the width cannot be
+  known, an instruction that depends on it is an error (E0040), not a guess. See *Register widths*.
 * **Errors look like rustc's**, with the source line underlined.
 * **Tested against the real thing:** Klaus Dormann's 6502 functional test (6000 lines of macros and
   conditionals) assembles to the same 64 KB image as `ca65`'s and passes on the emulator; every opcode in
@@ -53,6 +55,20 @@ reset:  sei
 `src,dst` for `mvn`/`mvp` (bank numbers). A leading `(` always means indirect, so write
 `lda 2*(1+x)` as `lda (1+x)*2`.
 
+**Register widths.** `lda #1` is 2 or 3 bytes depending on M, so the assembler works out M and X
+at every instruction before it lays anything out. It follows `rep`, `sep`, `.a8`/`.a16`/`.i8`/`.i16`,
+`php`/`plp` pairs and `sec`/`clc` + `xce` through every branch, jump and call, to a fixed point, so
+loops and backward branches count, a routine starts with what its callers have, and its caller carries
+on with what it returns with (a call to code outside the program is assumed to leave them alone).
+Where the paths into a label disagree, or nothing is known (a label nothing branches to, `plp` with
+no `php`, `xce` from an unknown mode, a `rep` operand that is not a constant), an immediate that
+depends on the width is **error E0040**, saying which paths disagree. Settle it by naming the width:
+`.a8`, `.a16`, `.i8` or `.i16` at the top of a block states what arrives there, and every branch that
+arrives the other way is an error. Code with no label after a `jmp`, `bra` or `rts` is unreachable and
+carries on from the code above. `--ca65-sizing` (and `ca65_sizing = true`) instead follows `rep` and
+`sep` in source order, as ca65's smart mode does, and checks nothing; asar's dialect sizes by the
+digits written.
+
 **Sizes.** Direct page, absolute or long is chosen from the *digits written* when the value is a
 plain number (`$12`, `$0012`, `$000012`), otherwise from the value, and never smaller than
 what an earlier pass needed, so layouts settle. `bra` becomes `brl` when it must; a conditional
@@ -83,7 +99,10 @@ shifts, `+ -`, `* /`, unary.
 | `.enum E` … `.endenum` | `a`, `b = 5`; defines `E::a` and `E::count` |
 | `.segment "NAME"`, `.code`, `.data`, `.rodata`, `.zeropage`, `.bss` | switch segment: placed by `--config`, or without one by its own `.org` |
 | `name .set expr`, `name := expr` | a symbol that can be set again (its value must be known while reading) |
-| `.define NAME =` | make a word mean `=` (`carry equ 1`) |
+| `.define NAME text`, `.define NAME(a, b) text`, `.undef NAME` | ca65's token macros: the name is replaced by the text (arguments in parentheses, or separated by commas to the end of the line); `.define NAME =` makes a word mean `=` (`carry equ 1`) |
+| `.ident`, `.concat`, `.string`, `.sprintf`, `.strlen`, `.left`, `.right`, `.mid`, `.tcount`, `.blank`, `.xmatch`, `.match`, `.defined`, `.const`, `.lobyte`..`.hiword` | ca65's pseudo-functions, done on the tokens of a line before it is read (`{...}` keeps a list together); `.and .or .not .bitand .bitor .bitxor .bitnot .mod .shl .shr` are the keyword operators |
+| `.ifblank`, `.ifnblank`, `.ifconst`, `.exitmacro`, `.repeat n, i` | as in ca65; a macro call may leave out its last arguments |
+| `:` and `:+`, `:-`, `:++`... | ca65's unnamed labels |
 | `.res n[, fill]`, `.error "text"`, `.local a, b` | as in ca65 (`.local` names are private to each macro call) |
 | `.p02`, `.pc02`, `.p816`, `.setcpu "65816"` | the instruction set from here on |
 | `.smart` | accepted: `rep` and `sep` always set the register widths here, as in ca65's smart mode |

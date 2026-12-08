@@ -193,6 +193,10 @@ struct BuildArgs {
     /// Make a relocatable object file for `link`, instead of an image.
     #[arg(long, conflicts_with_all = ["config", "omf"])]
     object: bool,
+    /// With `--object`: a name that is used but never defined is an import, as with ca65's `-U`
+    /// (the linker may know it, like `__SEGMENT_LOAD__`).
+    #[arg(short = 'U', long)]
+    auto_import: bool,
     #[command(flatten)]
     out: OutputArgs,
     #[command(flatten)]
@@ -586,8 +590,10 @@ fn build(args: &BuildArgs) -> ExitCode {
     if args.ca65_sizing {
         options.width_hints = false;
         options.bank_relative_labels = true;
+        options.linear_widths = true;
     }
     options.asar = args.asar;
+    options.auto_import = args.auto_import;
     if args.object || args.omf.omf {
         // The layout is the linker's business (or the loader's).
         options.object = true;

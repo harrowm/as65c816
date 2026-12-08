@@ -9,7 +9,7 @@
 ; Assemble (a ProDOS BIN image: load address $2000, direct page at $00):
 ;   as65c816 build 3dsolid-as65c816.s --config 3dsolid.toml -o 3dsolid.bin
 ; The layout in 3dsolid.toml is the same one the ca65 version links with. rep/sep set
-; the register widths, so .a8/.a16 are only needed where a label is reached by a branch.
+; the register widths, and a label reached by a branch takes the width the branch had.
 ; ============================================================================
 
 ; ----------------------------------------------------------------------------

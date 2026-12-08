@@ -4,7 +4,7 @@
 //! segments go in which area, in order. A segment's base is the area's start plus the sizes of the
 //! segments before it in that area. The assembler settles the sizes and the bases together.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::output::Image;
 
@@ -15,6 +15,8 @@ pub struct Area {
     pub size: u32,
     /// Pad the area out to its full size in a ROM image (ld65's `fill = yes`).
     pub fill: bool,
+    /// Define `__NAME_START__` and `__NAME_SIZE__` for the linker's symbols (ld65's `define`).
+    pub define: bool,
 }
 
 /// Where a segment sits within its area, beyond "after the one before".
@@ -33,6 +35,11 @@ pub struct Layout {
     pub segments: Vec<(String, String)>,
     /// Extra placement rules, by segment name.
     pub placements: HashMap<String, Placement>,
+    /// Segments that are stored in their area but run in another (ld65's `load` and `run`): by
+    /// segment name, the area it runs in. Its labels are addresses there.
+    pub runs: HashMap<String, String>,
+    /// Segments that get `__NAME_LOAD__`, `__NAME_RUN__` and `__NAME_SIZE__` symbols.
+    pub defines: HashSet<String>,
 }
 
 impl Layout {
@@ -52,12 +59,21 @@ impl Layout {
 
     /// The base address of every segment, given the size of each so far.
     pub(crate) fn bases(&self, sizes: &HashMap<String, i64>) -> HashMap<String, i64> {
+        self.placed(sizes).0
+    }
+
+    /// Where each segment is stored, and where it runs (the same, unless it has a `run` area).
+    pub(crate) fn placed(
+        &self,
+        sizes: &HashMap<String, i64>,
+    ) -> (HashMap<String, i64>, HashMap<String, i64>) {
         let mut next: HashMap<&str, i64> = self
             .areas
             .iter()
             .map(|a| (a.name.as_str(), i64::from(a.start)))
             .collect();
         let mut bases = HashMap::new();
+        let mut run_bases = HashMap::new();
         for (segment, area) in &self.segments {
             let Some(cursor) = next.get(area.as_str()).copied() else {
                 continue; // a segment in an area that does not exist: `check` reports it
@@ -71,8 +87,17 @@ impl Layout {
             };
             bases.insert(segment.clone(), at);
             next.insert(area.as_str(), at + size);
+            if let Some(run) = self.runs.get(segment)
+                && let Some(cursor) = next.get(run.as_str()).copied()
+            {
+                run_bases.insert(segment.clone(), cursor);
+                next.insert(run.as_str(), cursor + size);
+            }
         }
-        bases
+        for (segment, at) in &bases {
+            run_bases.entry(segment.clone()).or_insert(*at);
+        }
+        (bases, run_bases)
     }
 
     /// A ROM image the way ld65 writes one: the areas marked `fill`, one after another, each its
@@ -173,12 +198,14 @@ mod tests {
                     start: 0x8000,
                     size: 0x100,
                     fill: false,
+                    ..Default::default()
                 },
                 Area {
                     name: "RAM".into(),
                     start: 0x0200,
                     size: 0x10,
                     fill: false,
+                    ..Default::default()
                 },
             ],
             segments: vec![
@@ -186,7 +213,7 @@ mod tests {
                 ("DATA".into(), "ROM".into()),
                 ("BSS".into(), "RAM".into()),
             ],
-            placements: HashMap::new(),
+            ..Default::default()
         }
     }
 
@@ -309,12 +336,14 @@ mod tests {
                 start: 0x8000,
                 size: 0x1000,
                 fill: false,
+                define: false,
             }],
             segments: segments.iter().map(|s| ((*s).into(), "A".into())).collect(),
             placements: placements
                 .iter()
                 .map(|(name, p)| ((*name).into(), *p))
                 .collect(),
+            ..Default::default()
         }
     }
 
@@ -389,6 +418,7 @@ mod tests {
                 start: 0x8000,
                 size: 0x100,
                 fill: true,
+                define: false,
             }],
             ..Default::default()
         };

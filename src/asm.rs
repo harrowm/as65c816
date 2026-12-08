@@ -19,7 +19,7 @@ use crate::expr::{BinOp, Env, EvalError, Expr};
 use crate::layout::Layout;
 use crate::lower::{
     Candidate, DataItem, Index, IndirectKind, Instr, Item, LinkKind, Loc, MessagePiece, Operand,
-    ParseCache, SourceFile, Stmt, WidthChange, lower,
+    ParseCache, SourceFile, Stmt, lower,
 };
 use crate::object::{AddrSize, Ex, Export, Import, Object, Reloc, RelocKind, Section};
 use crate::opcodes_ext::Force;
@@ -52,6 +52,7 @@ struct Config {
     cpu: CpuLevel,
     width_hints: bool,
     bank_relative: bool,
+    linear_widths: bool,
     object: bool,
     asar: bool,
 }
@@ -77,10 +78,17 @@ pub struct Options {
     /// 16-bit even if the label is above $FFFF, instead of becoming `jsl` and a long address.
     /// `f:label`, `lda.l`, `jsl` and `jml` still take all 24 bits. Default off.
     pub bank_relative_labels: bool,
+    /// Follow `rep`, `sep` and `.a8`... in the order they are written, as ca65's smart mode does,
+    /// instead of working out the widths on every path into every label (and refusing where they
+    /// cannot be known). Default off: the paths are checked.
+    pub linear_widths: bool,
     /// Make a relocatable object ([`Assembly::object`]) instead of an image: each segment is a
     /// section from address 0, and anything that depends on an address not yet known is left for
     /// the linker. Cannot be combined with a layout. Default off.
     pub object: bool,
+    /// With `object`: a name that is used but never defined is an import, as with ca65's `-U`
+    /// (the linker may know it, as it does `__SEGMENT_LOAD__`). Default off.
+    pub auto_import: bool,
     /// Read asar's dialect (see `parser::parse_with`). Default off.
     pub asar: bool,
     /// The CPU the code is for until a `.arch` (or asar's `arch`) says otherwise. Default 65816.
@@ -98,7 +106,9 @@ impl Default for Options {
             layout: None,
             width_hints: true,
             bank_relative_labels: false,
+            linear_widths: false,
             object: false,
+            auto_import: false,
             asar: false,
             arch: Arch::default(),
             rom: None,
@@ -159,6 +169,7 @@ pub fn assemble(
     cache.arch = options.arch;
     cache.rom = options.rom.as_deref().map(Into::into);
     cache.text_defines = options.text_defines.clone();
+    cache.auto_import = options.auto_import && options.object;
     for round in 0..MAX_ROUNDS {
         let mut diagnostics = Diagnostics::new();
         let (mut result, found) = assemble_once(
@@ -225,6 +236,7 @@ fn assemble_once(
         cpu: options.cpu,
         width_hints: options.width_hints,
         bank_relative: options.bank_relative_labels,
+        linear_widths: options.linear_widths,
         object: options.object,
         asar: options.asar,
         rom: options.rom.as_deref().map(Into::into),
@@ -342,16 +354,8 @@ struct Pass<'a> {
     diags: Vec<Diagnostic>,
     image: Image,
     pc: i64,
-    m8: bool,
-    x8: bool,
-    /// Is `m8`/`x8` still known? It is not, once code is reached by a label that follows an
-    /// unconditional jump, until a REP/SEP or width directive says again.
-    m_known: bool,
-    x_known: bool,
-    /// After an unconditional jump or return, until the next label.
-    unreachable: bool,
-    /// The widths known where each label was defined.
-    label_widths: HashMap<String, (Option<bool>, Option<bool>)>,
+    /// The widths of M and X at each statement, from `widths::analyse`.
+    widths: Vec<(bool, bool)>,
     labels: BTreeSet<String>,
     listing: Vec<ListEntry>,
     /// Segment bases for this pass, from the sizes found by the last one.
@@ -368,7 +372,6 @@ struct Pass<'a> {
     /// The address at each `Item::Probe`.
     probes: HashMap<usize, i64>,
     /// Branches and jumps to a label, with the widths known where they were made.
-    transfers: Vec<Transfer>,
     /// Making an object: the sections (in order of first use), the one in use, and what is known
     /// about names before the code is laid out.
     object: bool,
@@ -424,13 +427,6 @@ struct Pass<'a> {
     object_out: Option<Object>,
     /// Where each relocation came from: (section, index in it, statement).
     reloc_sites: Vec<(usize, usize, Loc)>,
-}
-
-struct Transfer {
-    target: String,
-    mnemonic: Mnemonic,
-    widths: (Option<bool>, Option<bool>),
-    loc: Loc,
 }
 
 /// Why an instruction could not be selected.
@@ -494,6 +490,7 @@ impl<'a> Pass<'a> {
             cpu,
             width_hints,
             bank_relative,
+            linear_widths,
             object,
             asar,
             rom,
@@ -513,12 +510,7 @@ impl<'a> Pass<'a> {
             diags: Vec::new(),
             image: Image::new(),
             pc: if asar { 0x8000 } else { 0 },
-            m8: true,
-            x8: true,
-            m_known: true,
-            x_known: true,
-            unreachable: false,
-            label_widths: HashMap::new(),
+            widths: Vec::new(),
             labels: BTreeSet::new(),
             listing: Vec::new(),
             bases: bases.unwrap_or_default(),
@@ -527,7 +519,6 @@ impl<'a> Pass<'a> {
             absolute_pcs: HashMap::new(),
             absolute: None,
             probes: HashMap::new(),
-            transfers: Vec::new(),
             object,
             asar,
             shift: 0,
@@ -567,6 +558,16 @@ impl<'a> Pass<'a> {
             object_out: None,
             reloc_sites: Vec::new(),
         };
+        pass.widths = vec![(true, true); stmts.len()];
+        if !asar {
+            let found = crate::widths::analyse(stmts, symbols_in, !linear_widths, cpu);
+            pass.widths = found.before;
+            if last {
+                for (i, message) in found.errors {
+                    pass.error("E0040", message, stmts[i].loc);
+                }
+            }
+        }
         if object {
             pass.prescan(stmts);
         }
@@ -576,11 +577,8 @@ impl<'a> Pass<'a> {
         pass.end_block();
         pass.leave_segment();
         pass.leave_absolute();
-        if last {
-            pass.check_widths();
-            if object {
-                pass.finish_object();
-            }
+        if last && object {
+            pass.finish_object();
         }
         pass
     }
@@ -831,41 +829,6 @@ impl<'a> Pass<'a> {
         self.segment = Some(name.to_string());
     }
 
-    fn widths(&self) -> (Option<bool>, Option<bool>) {
-        (
-            self.m_known.then_some(self.m8),
-            self.x_known.then_some(self.x8),
-        )
-    }
-
-    /// Warn where a branch or jump arrives at a label with a different M or X width than it
-    /// left with. (Only where both are known: this follows straight-line code.)
-    fn check_widths(&mut self) {
-        let transfers = std::mem::take(&mut self.transfers);
-        for t in transfers {
-            let Some(&label) = self.label_widths.get(&t.target) else {
-                continue;
-            };
-            for (flag, here, there) in [("M", t.widths.0, label.0), ("X", t.widths.1, label.1)] {
-                if let (Some(here), Some(there)) = (here, there)
-                    && here != there
-                {
-                    let bits = |b: bool| if b { "8" } else { "16" };
-                    self.diags.push(
-                            Diagnostic::warning(
-                                "W0001",
-                                format!(
-                                    "`{}` to `{}` with {flag} at {} bits, but the label was reached with {flag} at {} bits",
-                                    t.mnemonic, t.target, bits(here), bits(there)
-                                ),
-                            )
-                            .with_span(t.loc.span()),
-                        );
-                }
-            }
-        }
-    }
-
     /// Whether the warning called `name` (lower case, as `warnings disable` names it) is on.
     fn warns(&self, name: &str) -> bool {
         !self.warn_off.iter().any(|w| w == name)
@@ -1037,15 +1000,6 @@ impl<'a> Pass<'a> {
                         bytes: Vec::new(),
                     });
                 }
-                let mut widths = self.widths();
-                if self.unreachable {
-                    // Whatever got here set its own widths: ours are stale.
-                    self.unreachable = false;
-                    self.m_known = false;
-                    self.x_known = false;
-                    widths = (None, None);
-                }
-                self.label_widths.insert(name.clone(), widths);
             }
             Item::Assign(name, expr) => {
                 if let Some((value, _)) = self.eval(expr, loc) {
@@ -1221,7 +1175,9 @@ impl<'a> Pass<'a> {
                     self.diags.push(diagnostic.with_span(loc.span()));
                 }
             }
-            Item::Assert(cond, message) => {
+            // (In an object, what depends on an address the linker decides cannot be checked here.)
+            Item::Assert(cond, _, _) if self.object && self.mentions_address(cond) => {}
+            Item::Assert(cond, message, warning) => {
                 if let Some((value, unresolved)) = self.eval(cond, loc)
                     && !unresolved
                     && value == 0
@@ -1231,7 +1187,11 @@ impl<'a> Pass<'a> {
                     } else {
                         message
                     };
-                    self.error("E0030", message.to_string(), loc);
+                    if *warning {
+                        self.warning("W0030", message.to_string(), loc);
+                    } else {
+                        self.error("E0030", message.to_string(), loc);
+                    }
                 }
             }
             Item::Org(expr) => {
@@ -1259,20 +1219,8 @@ impl<'a> Pass<'a> {
                     self.pc += count;
                 }
             }
-            Item::Width(change) => {
-                // A directive states what the code after it assumes, even after a `rts`.
-                self.unreachable = false;
-                match change {
-                    WidthChange::A8 | WidthChange::A16 => {
-                        self.m8 = *change == WidthChange::A8;
-                        self.m_known = true;
-                    }
-                    WidthChange::I8 | WidthChange::I16 => {
-                        self.x8 = *change == WidthChange::I8;
-                        self.x_known = true;
-                    }
-                }
-            }
+            // `.a8`, `.i16`...: the width analysis (`widths.rs`) reads them.
+            Item::Width(_) => {}
             Item::Bytes(bytes) => self.emit(bytes, loc),
             Item::Data { width, items } => self.data(*width, items, loc),
             Item::Space { count, fill } => self.space(count, fill.as_ref(), loc),
@@ -1643,8 +1591,8 @@ impl<'a> Pass<'a> {
 
     /// The register widths an instruction is encoded with. In asar's dialect an immediate that is
     /// written with more than two digits, or is over 255, is 16 bits whatever M and X say.
-    fn immediate_widths(&self, instr: &Instr, chosen: &Chosen) -> (bool, bool) {
-        let (mut m8, mut x8) = (self.m8, self.x8);
+    fn immediate_widths(&self, index: usize, instr: &Instr, chosen: &Chosen) -> (bool, bool) {
+        let (mut m8, mut x8) = self.widths[index];
         if self.asar
             && let Operand::Immediate(expr) = &instr.operand
         {
@@ -1676,7 +1624,6 @@ impl<'a> Pass<'a> {
             && self.cpu != CpuLevel::W65C816
         {
             self.emit(&[0x00], loc);
-            self.unreachable = false;
             return;
         }
         let chosen = match self.select(instr, self.floors[index], loc) {
@@ -1728,7 +1675,7 @@ impl<'a> Pass<'a> {
             return;
         }
         let reloc = self.reloc_expr(instr, chosen.mode);
-        let (m8, x8) = self.immediate_widths(instr, &chosen);
+        let (m8, x8) = self.immediate_widths(index, instr, &chosen);
         let encoded = match encode(
             chosen.mnemonic,
             chosen.mode,
@@ -1759,18 +1706,6 @@ impl<'a> Pass<'a> {
                 return;
             }
         };
-        if matches!(chosen.mnemonic, Mnemonic::REP | Mnemonic::SEP) && chosen.known {
-            let set = chosen.mnemonic == Mnemonic::SEP;
-            if chosen.operand & 0x20 != 0 {
-                self.m8 = set;
-                self.m_known = true;
-            }
-            if chosen.operand & 0x10 != 0 {
-                self.x8 = set;
-                self.x_known = true;
-            }
-        }
-        self.note_transfer(instr, chosen.mnemonic, loc);
         if let Some(expr) = reloc {
             // The operand is an address the linker decides: leave a hole, and say what goes in it.
             let size = (encoded.len() - 1) as u8;
@@ -1822,32 +1757,6 @@ impl<'a> Pass<'a> {
                 || self.symex.contains_key(n)
                 || self.sec_of_label.get(n).is_some_and(|s| *s != self.cur)
         })
-    }
-
-    /// Remember a branch or jump to a label (for the width check), and notice code that ends.
-    fn note_transfer(&mut self, instr: &Instr, mnemonic: Mnemonic, loc: Loc) {
-        use Mnemonic::*;
-        if let Operand::Plain {
-            expr: Expr::Name(target),
-            index: None,
-            ..
-        } = &instr.operand
-            && matches!(
-                mnemonic,
-                BRA | BRL | BEQ | BNE | BCC | BCS | BMI | BPL | BVC | BVS | JMP | JML
-            )
-        {
-            let widths = self.widths();
-            self.transfers.push(Transfer {
-                target: target.clone(),
-                mnemonic,
-                widths,
-                loc,
-            });
-        }
-        if matches!(mnemonic, BRA | BRL | JMP | JML | RTS | RTL | RTI) {
-            self.unreachable = true;
-        }
     }
 
     // --- instruction selection ---
@@ -2076,10 +1985,10 @@ fn sized(
     force: Option<Force>,
     floor: u8,
 ) -> Result<Chosen, Fail> {
-    if known && value < 0 {
+    if known && value < 0 && hints.fixed_class.is_none() {
         return fail("E0012", format!("an address cannot be negative ({value})"));
     }
-    if known && value > 0xFF_FFFF {
+    if known && value > 0xFF_FFFF && hints.fixed_class.is_none() {
         return fail(
             "E0012",
             format!("${value:X} is outside the 24-bit address space"),

@@ -99,7 +99,7 @@ pub fn link(objects: &[Object], layout: &Layout) -> Result<Linked, Vec<String>> 
         }
     }
     errors.extend(layout.check(&sizes));
-    let bases = layout.bases(&sizes);
+    let (bases, run_bases) = layout.placed(&sizes);
     for (segment, base) in &bases {
         if let Some(align) = aligns.get(segment)
             && base % align != 0
@@ -114,12 +114,26 @@ pub fn link(objects: &[Object], layout: &Layout) -> Result<Linked, Vec<String>> 
         let piece = pieces
             .iter()
             .find(|p| p.object == object && p.section == section)?;
-        Some(bases.get(&piece.segment).copied().unwrap_or(0) + piece.offset)
+        Some(run_bases.get(&piece.segment).copied().unwrap_or(0) + piece.offset)
     };
 
     // Exported names, with their addresses.
     let mut symbols: BTreeMap<String, i64> = BTreeMap::new();
     let mut defined_in: HashMap<&str, &str> = HashMap::new();
+    // The names the layout makes (ld65's `define`).
+    for segment in &layout.defines {
+        let at = |map: &HashMap<String, i64>| map.get(segment).copied().unwrap_or(0);
+        symbols.insert(format!("__{segment}_LOAD__"), at(&bases));
+        symbols.insert(format!("__{segment}_RUN__"), at(&run_bases));
+        symbols.insert(
+            format!("__{segment}_SIZE__"),
+            sizes.get(segment).copied().unwrap_or(0),
+        );
+    }
+    for area in layout.areas.iter().filter(|a| a.define) {
+        symbols.insert(format!("__{}_START__", area.name), i64::from(area.start));
+        symbols.insert(format!("__{}_SIZE__", area.name), i64::from(area.size));
+    }
     for (o, object) in objects.iter().enumerate() {
         for export in &object.exports {
             let value = export.value.eval(&|s| piece_base(o, s as usize), &|name| {
@@ -143,8 +157,16 @@ pub fn link(objects: &[Object], layout: &Layout) -> Result<Linked, Vec<String>> 
         }
     }
     for object in objects {
+        // (An import nothing uses is no error, as in ld65.)
+        let used = |name: &str| {
+            object
+                .sections
+                .iter()
+                .any(|s| s.relocs.iter().any(|r| r.value.mentions(name)))
+                || object.exports.iter().any(|e| e.value.mentions(name))
+        };
         for import in &object.imports {
-            if !symbols.contains_key(&import.name) {
+            if !symbols.contains_key(&import.name) && used(&import.name) {
                 errors.push(format!(
                     "{}: `{}` is imported, but no file exports it",
                     object.name, import.name
@@ -158,7 +180,8 @@ pub fn link(objects: &[Object], layout: &Layout) -> Result<Linked, Vec<String>> 
     for piece in &pieces {
         let object = &objects[piece.object];
         let section = &object.sections[piece.section];
-        let base = piece_base(piece.object, piece.section).unwrap_or(0);
+        // Stored at the load address; what it refers to is at the run address.
+        let base = bases.get(&piece.segment).copied().unwrap_or(0) + piece.offset;
         let mut bytes = section.bytes.clone();
         for reloc in &section.relocs {
             let place = if !reloc.at.is_empty() {
@@ -439,6 +462,12 @@ mod tests {
             size: AddrSize::Absolute,
         });
         objects[1].exports.push(export("table", 0, 0));
+        objects[0].sections[0].relocs.push(reloc(
+            0,
+            2,
+            RelocKind::Address,
+            Ex::Sym("ghost".into()),
+        ));
         let errors = link(&objects, &rom()).unwrap_err();
         assert!(
             errors
@@ -490,5 +519,62 @@ mod tests {
         };
         let errors = link(&[big], &rom()).unwrap_err();
         assert!(errors[0].contains("over by 1"), "{errors:?}");
+    }
+
+    #[test]
+    fn a_segment_can_run_in_another_area_and_names_are_defined() {
+        // DATA is stored in ROM at $8001 but runs at $0200; `where` is its first byte.
+        let object = Object {
+            name: "t.s".into(),
+            sections: vec![
+                section(
+                    "CODE",
+                    &[0xAD, 0, 0],
+                    vec![reloc(1, 2, RelocKind::Address, Ex::Sym("where".into()))],
+                ),
+                section("DATA", &[1, 2], vec![]),
+            ],
+            exports: vec![export("where", 1, 0)],
+            imports: vec![Import {
+                name: "where".into(),
+                size: AddrSize::Absolute,
+            }],
+        };
+        let mut layout = rom();
+        layout.areas.push(Area {
+            name: "RAM".into(),
+            start: 0x200,
+            size: 0x100,
+            define: true,
+            ..Default::default()
+        });
+        layout.runs.insert("DATA".into(), "RAM".into());
+        layout.defines.insert("DATA".into());
+        let linked = link(&[object], &layout).unwrap();
+        assert_eq!(linked.symbols["where"], 0x200);
+        assert_eq!(linked.symbols["__DATA_LOAD__"], 0x8003);
+        assert_eq!(linked.symbols["__DATA_RUN__"], 0x200);
+        assert_eq!(linked.symbols["__DATA_SIZE__"], 2);
+        assert_eq!(linked.symbols["__RAM_START__"], 0x200);
+        let bytes: Vec<(u32, Vec<u8>)> = linked
+            .image
+            .segments()
+            .iter()
+            .map(|s| (s.address, s.bytes.clone()))
+            .collect();
+        assert_eq!(
+            bytes,
+            [(0x8000, vec![0xAD, 0x00, 0x02]), (0x8003, vec![1, 2])]
+        );
+    }
+
+    #[test]
+    fn an_import_nothing_uses_is_not_an_error() {
+        let mut objects = program();
+        objects[1].imports.push(Import {
+            name: "unused".into(),
+            size: AddrSize::Absolute,
+        });
+        assert!(link(&objects, &rom()).is_ok());
     }
 }

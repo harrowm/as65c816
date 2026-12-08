@@ -15,6 +15,7 @@ fn layout(areas: &[(&str, u32, u32)], segments: &[(&str, &str)]) -> Layout {
                 start: *start,
                 size: *size,
                 fill: false,
+                define: false,
             })
             .collect(),
         segments: segments
@@ -22,6 +23,7 @@ fn layout(areas: &[(&str, u32, u32)], segments: &[(&str, &str)]) -> Layout {
             .map(|(s, a)| (s.to_string(), a.to_string()))
             .collect(),
         placements: Default::default(),
+        ..Default::default()
     }
 }
 

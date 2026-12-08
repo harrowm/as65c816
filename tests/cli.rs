@@ -200,11 +200,11 @@ fn defines_reach_the_source() {
 }
 
 #[test]
-fn warnings_do_not_fail_the_build() {
+fn a_width_that_differs_by_path_fails_the_build() {
     let dir = Scratch::new("warn");
-    let source = dir.file("w.s", " rep #$20\nl: nop\n sep #$20\n bra l\n");
-    let assert = as65c816().arg("build").arg(&source).assert().success();
-    assert!(stderr_of(&assert).contains("W0001"));
+    let source = dir.file("w.s", " rep #$20\nl: lda #1\n sep #$20\n bra l\n");
+    let assert = as65c816().arg("build").arg(&source).assert().failure();
+    assert!(stderr_of(&assert).contains("E0040"));
 }
 
 const GAME: &str = ".org $8000\nreset: sei\n clc\n xce\nloop: bra loop\n.org $FFFC\n.dw reset, 0\n";
