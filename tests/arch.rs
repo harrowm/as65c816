@@ -236,3 +236,78 @@ table: .db 1, 2
     let together = build(&[("w.s", whole)], &options).unwrap();
     assert_eq!(flat(&linked.image), together);
 }
+
+fn asar(text: &str) -> Result<Vec<u8>, Vec<String>> {
+    let mut options = Options::default();
+    options.asar = true;
+    build(&[("m.asm", text)], &options)
+}
+
+#[test]
+fn spcblock_writes_a_length_an_address_and_code_that_runs_there() {
+    let bytes = asar(
+        "norom\norg 0\nlda #$AA\nspcblock $6000\n mov $33,#$44\nendspcblock\n\
+         spcblock $5000 nspc\nstart:\n jmp lab\nlab:\n mov $11,#$22\nendspcblock execute start\n\
+         lda #$BB\n",
+    )
+    .unwrap();
+    assert_eq!(
+        bytes,
+        [
+            0xA9, 0xAA, 0x03, 0x00, 0x00, 0x60, 0x8F, 0x44, 0x33, 0x06, 0x00, 0x00, 0x50, 0x5F,
+            0x03, 0x50, 0x8F, 0x22, 0x11, 0x00, 0x00, 0x00, 0x50, 0xA9, 0xBB
+        ]
+    );
+}
+
+#[test]
+fn spcblock_mistakes() {
+    let error = |text: &str| asar(text).unwrap_err().remove(0);
+    assert!(error("norom\nspcblock $5000\nnop\n").contains("without an `endspcblock`"));
+    assert!(error("norom\nendspcblock\n").contains("without an `spcblock`"));
+    assert!(error("norom\nspcblock $5000 custom\nendspcblock\n").contains("nspc"));
+    assert!(error("norom\nspcblock\nendspcblock\n").contains("spcblock address"));
+    assert!(
+        error("norom\nspcblock $5000\narch 65816\nendspcblock\n").contains("inside an spcblock")
+    );
+    assert!(error("norom\nspcblock $5000\nendspcblock oops\n").contains("endspcblock"));
+}
+
+#[test]
+fn the_cpu_comes_back_after_a_block() {
+    // Inside the block instructions are the SPC700's; after it, the 65816's again.
+    let bytes = asar("norom\norg 0\nspcblock $5000\n nop\nendspcblock\n nop\n").unwrap();
+    assert_eq!(bytes, [0x01, 0x00, 0x00, 0x50, 0x00, 0xEA]);
+}
+
+#[test]
+fn inline_spc_code_in_blocks() {
+    let bytes = asar(
+        "norom\norg 0\narch spc700-inline\norg $5000\nnop\norg $6000\nstartpos $5000\nnop\nnop\narch 65816\nnop\n",
+    )
+    .unwrap();
+    assert_eq!(
+        bytes,
+        [
+            0x01, 0x00, 0x00, 0x50, 0x00, 0x02, 0x00, 0x00, 0x60, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x50, 0xEA
+        ]
+    );
+    // Without a `startpos` the end says zero; the program may simply end in inline mode.
+    assert_eq!(
+        asar("norom\norg 0\narch spc700-inline\norg $5000\nnop\n").unwrap(),
+        [0x01, 0x00, 0x00, 0x50, 0x00, 0x00, 0x00, 0x00, 0x00]
+    );
+    let error = asar("norom\narch spc700-inline\nbase $10\n")
+        .unwrap_err()
+        .remove(0);
+    assert!(error.contains("spc700-inline"));
+}
+
+#[test]
+fn the_initial_cpu_is_an_option() {
+    let mut options = Options::default();
+    options.arch = as65c816::arch::Arch::Spc700;
+    let bytes = build(&[("m.s", " mov a,x\n.arch 65816\n nop\n")], &options).unwrap();
+    assert_eq!(bytes, [0x7D, 0xEA]);
+}

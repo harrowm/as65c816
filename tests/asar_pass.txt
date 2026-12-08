@@ -72,6 +72,8 @@ sa1bankswitch.asm
 sa1freespace.asm
 setlabel.asm
 sfxfreespace.asm
+spc-inline.asm
+spcblock.asm
 spcsynonyms.asm
 std.asm
 structs.asm

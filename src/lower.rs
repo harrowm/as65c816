@@ -33,6 +33,8 @@ pub(crate) struct ParseCache {
     parsed_raw: HashMap<String, Parse>,
     /// Instructions' operands are kept as text: the CPU is not the 65816.
     pub raw: bool,
+    /// The CPU a program starts as (`Options::arch`).
+    pub arch: Arch,
     /// Read asar's dialect.
     pub asar: bool,
     /// asar: the ROM being patched, for `read1()` and the like while reading.
@@ -271,6 +273,13 @@ pub(crate) enum Item {
     Instr(Instr),
 }
 
+/// asar's `arch spc700-inline`: SPC code in the middle of a 65816 program, in blocks.
+pub(crate) struct SpcInline {
+    open: Option<String>,
+    startpos: Expr,
+    loc: Loc,
+}
+
 /// One encoding of an instruction of another CPU, with its operand expressions read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Candidate {
@@ -306,9 +315,9 @@ pub(crate) fn lower(
     probes: &HashMap<usize, i64>,
     cache: &mut ParseCache,
 ) -> Lowered {
-    cache.raw = false;
+    cache.raw = cache.arch != Arch::W65816;
     let mut lowerer = Lowerer {
-        arch: Arch::default(),
+        arch: cache.arch,
         loader,
         sink,
         files: Vec::new(),
@@ -350,6 +359,9 @@ pub(crate) fn lower(
         struct_pos: 0x8000,
         table_stack: Vec::new(),
         cur_struct: None,
+        spc_blocks: Vec::new(),
+        spc_inline: None,
+        spc_count: 0,
     };
     if lowerer.cache.asar {
         // What asar defines for every program.
@@ -379,6 +391,7 @@ pub(crate) fn lower(
         lowerer.stmts.push(Stmt { loc, item });
     }
     lowerer.file(entry, None, None);
+    lowerer.asar_spc_finish();
     if lowerer.warn_depth > 0 {
         lowerer.error("E0003", "`warnings push` without a `warnings pull`", None);
     }
@@ -523,6 +536,12 @@ struct Lowerer<'a> {
     expansion_depth: usize,
     /// The CPU the instructions are for (`arch`).
     arch: Arch,
+    /// asar's `spcblock`s that are open: the CPU to go back to, and the label at the end.
+    spc_blocks: Vec<(Arch, String, Loc)>,
+    /// asar's `arch spc700-inline`, if that is the arch: the label at the end of the block now
+    /// open, and the `startpos` to finish with.
+    spc_inline: Option<SpcInline>,
+    spc_count: usize,
     /// asar's `!defines` (text), `macro`s and `function`s.
     defines: HashMap<String, String>,
     asar_macros: HashMap<String, asar::AsarMacro>,

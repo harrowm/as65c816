@@ -969,3 +969,40 @@ fn link_and_build_report_unreadable_inputs_and_write_the_asar_rom() {
         .assert()
         .failure();
 }
+
+#[test]
+fn builds_for_another_cpu_by_flag_or_project_file() {
+    let dir = Scratch::new("arch");
+    let source = dir.file("snd.s", " mov a,#$12\n bne *\n");
+    as65c816()
+        .arg("build")
+        .arg(&source)
+        .args(["--arch", "spc700", "--no-project", "-o"])
+        .arg(dir.0.join("a.bin"))
+        .assert()
+        .success();
+    assert_eq!(
+        std::fs::read(dir.0.join("a.bin")).unwrap(),
+        [0xE8, 0x12, 0xD0, 0xFE]
+    );
+    // The same from a project file; the command line can still say otherwise.
+    dir.file("as65c816.toml", "arch = \"spc700\"\n");
+    as65c816()
+        .arg("build")
+        .arg(&source)
+        .arg("-o")
+        .arg(dir.0.join("b.bin"))
+        .assert()
+        .success();
+    assert_eq!(
+        std::fs::read(dir.0.join("b.bin")).unwrap(),
+        [0xE8, 0x12, 0xD0, 0xFE]
+    );
+    as65c816()
+        .arg("build")
+        .arg(&source)
+        .args(["--arch", "65816", "-o"])
+        .arg(dir.0.join("c.bin"))
+        .assert()
+        .failure();
+}

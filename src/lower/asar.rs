@@ -1026,12 +1026,43 @@ impl Lowerer<'_> {
                 };
                 // What came before is read as the old CPU's.
                 self.flush(ctx, current);
+                if !self.spc_blocks.is_empty() {
+                    self.error(
+                        "E0003",
+                        "`arch` cannot be changed inside an spcblock",
+                        Some(loc),
+                    );
+                    return;
+                }
+                self.asar_spc_leave_inline();
                 self.set_arch(arch);
+                if name.eq_ignore_ascii_case("spc700-inline") {
+                    self.spc_inline = Some(SpcInline {
+                        open: None,
+                        startpos: Expr::Num {
+                            value: 0,
+                            digits: None,
+                        },
+                        loc,
+                    });
+                }
                 if name.eq_ignore_ascii_case("spc700-raw") {
                     // The deprecated form: code that goes into the file as it is.
                     self.asar_statement(ctx, "norom", line, current, depth + 1);
                 }
                 return;
+            }
+            "spcblock" => {
+                self.flush(ctx, current);
+                return self.asar_spcblock(rest, loc);
+            }
+            "endspcblock" => {
+                self.flush(ctx, current);
+                return self.asar_endspcblock(rest, loc);
+            }
+            "org" | "startpos" | "skip" | "base" if self.spc_inline.is_some() => {
+                self.flush(ctx, current);
+                return self.asar_spc_inline_word(&word, rest, loc);
             }
             "warnings" | "check" | "asar" | "warn" | "print" | "includeonce" | "pushtable"
             | "pulltable" | "cleartable" => {
@@ -1459,5 +1490,174 @@ impl Lowerer<'_> {
         }
         flush(&mut word, &mut out);
         Some(out)
+    }
+}
+
+/// The SPC700 blocks of asar: `spcblock` writes a length and an address, then code that runs at
+/// that address; it is `base` to the assembler, with the length found from two labels.
+impl Lowerer<'_> {
+    fn spc_push(&mut self, loc: Loc, item: Item) {
+        self.stmts.push(Stmt { loc, item });
+    }
+
+    /// Open a block that runs at `dest`: its length (found at the end), its address, and the code.
+    /// The label that marks the end.
+    fn spc_open(&mut self, dest: Expr, loc: Loc) -> String {
+        self.spc_count += 1;
+        let start = format!("\u{4}spc{}s", self.spc_count);
+        let end = format!("\u{4}spc{}e", self.spc_count);
+        let length = Expr::Binary(
+            crate::expr::BinOp::Sub,
+            Box::new(Expr::Name(end.clone())),
+            Box::new(Expr::Name(start.clone())),
+        );
+        self.known.insert(start.clone());
+        self.known.insert(end.clone());
+        let word = |e| Item::Data {
+            width: 2,
+            items: vec![DataItem::Value(e)],
+        };
+        self.spc_push(loc, word(length));
+        self.spc_push(loc, word(dest.clone()));
+        self.spc_push(loc, Item::Base(dest));
+        self.spc_push(loc, Item::Label(start));
+        end
+    }
+
+    /// Close a block: its end is here.
+    fn spc_close(&mut self, end: String, loc: Loc) {
+        self.spc_push(loc, Item::Label(end));
+        self.spc_push(loc, Item::BaseOff);
+    }
+
+    /// `spcblock address [nspc]`
+    fn asar_spcblock(&mut self, rest: &str, loc: Loc) {
+        let words: Vec<&str> = rest.split_whitespace().collect();
+        let (address, kind) = match words.as_slice() {
+            [address] => (*address, "nspc"),
+            [address, kind] => (*address, *kind),
+            _ => {
+                self.error(
+                    "E0003",
+                    "`spcblock` is `spcblock address [nspc]`",
+                    Some(loc),
+                );
+                return;
+            }
+        };
+        if !kind.eq_ignore_ascii_case("nspc") {
+            self.error(
+                "E0003",
+                format!("`spcblock ... {kind}`: only the `nspc` kind is supported"),
+                Some(loc),
+            );
+            return;
+        }
+        let Some(dest) = self.expr_text(address, loc) else {
+            return;
+        };
+        let end = self.spc_open(dest, loc);
+        self.spc_blocks.push((self.arch, end, loc));
+        self.set_arch(Arch::Spc700);
+    }
+
+    /// `endspcblock [execute address]`
+    fn asar_endspcblock(&mut self, rest: &str, loc: Loc) {
+        let Some((back, end, _)) = self.spc_blocks.pop() else {
+            self.error("E0003", "`endspcblock` without an `spcblock`", Some(loc));
+            return;
+        };
+        self.spc_close(end, loc);
+        self.set_arch(back);
+        let words: Vec<&str> = rest.split_whitespace().collect();
+        match words.as_slice() {
+            [] => {}
+            ["execute", address] => {
+                // The end of the data: a zero length, then where to start.
+                let Some(address) = self.expr_text(address, loc) else {
+                    return;
+                };
+                let word = |e| Item::Data {
+                    width: 2,
+                    items: vec![DataItem::Value(e)],
+                };
+                let zero = Expr::Num {
+                    value: 0,
+                    digits: None,
+                };
+                self.spc_push(loc, word(zero));
+                self.spc_push(loc, word(address));
+            }
+            _ => self.error(
+                "E0003",
+                "`endspcblock` is `endspcblock` or `endspcblock execute address`",
+                Some(loc),
+            ),
+        }
+    }
+
+    /// Inside `arch spc700-inline`: `org` starts a block, `startpos` is where the data ends up
+    /// starting.
+    fn asar_spc_inline_word(&mut self, word: &str, rest: &str, loc: Loc) {
+        match word {
+            "org" => {
+                let Some(dest) = self.expr_text(rest, loc) else {
+                    return;
+                };
+                if let Some(inline) = &mut self.spc_inline
+                    && let Some(end) = inline.open.take()
+                {
+                    self.spc_close(end, loc);
+                }
+                let end = self.spc_open(dest, loc);
+                if let Some(inline) = &mut self.spc_inline {
+                    inline.open = Some(end);
+                    inline.loc = loc;
+                }
+            }
+            "startpos" => {
+                if let Some(expr) = self.expr_text(rest, loc)
+                    && let Some(inline) = &mut self.spc_inline
+                {
+                    inline.startpos = expr;
+                }
+            }
+            _ => self.error(
+                "E0003",
+                format!("`{word}` cannot be used in `arch spc700-inline`"),
+                Some(loc),
+            ),
+        }
+    }
+
+    /// Leaving `arch spc700-inline`: the block ends, and a zero length and the start position
+    /// follow.
+    fn asar_spc_leave_inline(&mut self) {
+        let Some(inline) = self.spc_inline.take() else {
+            return;
+        };
+        let loc = inline.loc;
+        if let Some(end) = inline.open {
+            self.spc_close(end, loc);
+        }
+        let word = |e| Item::Data {
+            width: 2,
+            items: vec![DataItem::Value(e)],
+        };
+        let zero = Expr::Num {
+            value: 0,
+            digits: None,
+        };
+        self.spc_push(loc, word(zero));
+        self.spc_push(loc, word(inline.startpos));
+    }
+
+    /// At the end of the program: an inline block is finished, and an `spcblock` still open is a
+    /// mistake.
+    pub(super) fn asar_spc_finish(&mut self) {
+        self.asar_spc_leave_inline();
+        if let Some(&(_, _, loc)) = self.spc_blocks.last() {
+            self.error("E0003", "`spcblock` without an `endspcblock`", Some(loc));
+        }
     }
 }

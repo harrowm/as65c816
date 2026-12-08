@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use m65c816_isa::level::CpuLevel;
 use m65c816_isa::opcodes::{Mnemonic, Mode, opcode_for};
 
-use crate::arch::FieldKind;
+use crate::arch::{Arch, FieldKind};
 use crate::diag::{Diagnostic, DiagnosticSink, Diagnostics, Severity};
 use crate::encode::encode;
 use crate::expr::{BinOp, Env, EvalError, Expr};
@@ -83,6 +83,8 @@ pub struct Options {
     pub object: bool,
     /// Read asar's dialect (see `parser::parse_with`). Default off.
     pub asar: bool,
+    /// The CPU the code is for until a `.arch` (or asar's `arch`) says otherwise. Default 65816.
+    pub arch: Arch,
     /// asar's dialect patches a ROM: this is the file as it was, for `read1()` and the like.
     pub rom: Option<Vec<u8>>,
 }
@@ -98,6 +100,7 @@ impl Default for Options {
             bank_relative_labels: false,
             object: false,
             asar: false,
+            arch: Arch::default(),
             rom: None,
         }
     }
@@ -153,6 +156,7 @@ pub fn assemble(
 ) -> Assembly {
     let mut probes: HashMap<usize, i64> = HashMap::new();
     let mut cache = ParseCache::new(options.asar);
+    cache.arch = options.arch;
     cache.rom = options.rom.as_deref().map(Into::into);
     cache.text_defines = options.text_defines.clone();
     for round in 0..MAX_ROUNDS {

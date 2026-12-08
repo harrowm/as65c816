@@ -4,6 +4,7 @@
 //! ```toml
 //! entry = "src/main.s"     # the file that includes the others (what the editor assembles)
 //! cpu = "65c816"           # 6502, 65c02 or 65c816
+//! arch = "65816"           # or "spc700" or "superfx": the CPU the code is for
 //! include = ["inc", "lib"] # where .include and .incbin look, relative to this file
 //! ca65_sizing = false      # size operands the way ca65 does
 //!
@@ -37,6 +38,7 @@ pub const FILE_NAME: &str = "as65c816.toml";
 struct Settings {
     entry: Option<String>,
     cpu: Option<String>,
+    arch: Option<String>,
     #[serde(default)]
     include: Vec<String>,
     #[serde(default)]
@@ -51,6 +53,7 @@ pub struct Project {
     pub root: PathBuf,
     pub entry: Option<PathBuf>,
     pub cpu: Option<CpuLevel>,
+    pub arch: Option<crate::arch::Arch>,
     pub include: Vec<String>,
     pub ca65_sizing: bool,
     pub defines: Vec<(String, i64)>,
@@ -81,11 +84,18 @@ impl Project {
                 format!("`cpu = \"{name}\"` is not one of \"6502\", \"65c02\", \"65c816\"")
             })?),
         };
+        let arch = match settings.arch {
+            None => None,
+            Some(name) => Some(crate::arch::Arch::parse(&name).ok_or_else(|| {
+                format!("`arch = \"{name}\"` is not one of \"65816\", \"spc700\", \"superfx\"")
+            })?),
+        };
         let relative = |path: &str| root.join(path);
         Ok(Project {
             root: root.to_path_buf(),
             entry: settings.entry.as_deref().map(relative),
             cpu,
+            arch,
             include: settings
                 .include
                 .iter()
@@ -130,6 +140,9 @@ impl Project {
         let mut options = Options::default();
         if let Some(cpu) = self.cpu {
             options.cpu = cpu;
+        }
+        if let Some(arch) = self.arch {
+            options.arch = arch;
         }
         options.defines = self.defines.clone();
         options.layout = self.layout.clone();
@@ -214,6 +227,14 @@ mod tests {
             "{error}"
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_arch_is_a_setting() {
+        let project = parse("arch='spc700'\n").unwrap();
+        assert_eq!(project.options().arch, crate::arch::Arch::Spc700);
+        assert_eq!(parse("").unwrap().options().arch, crate::arch::Arch::W65816);
+        assert!(parse("arch='z80'\n").unwrap_err().contains("superfx"));
     }
 
     #[test]

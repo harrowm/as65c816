@@ -664,3 +664,15 @@ Made without asking, while the work was unattended. Each is easy to change.
 8. **`arch spc700-raw`** (deprecated in asar) means `arch spc700` plus `norom`.
 9. **Found on the way: `adc.b #1` / `adc.w #1`** in asar mode fix the width of an immediate
    (8 or 16 bits), which the 65816 path ignored. `opcodesize.asm` found it, and passes now.
+10. **`spcblock` is `base` plus two labels.** `spcblock addr` writes a length word, the address word,
+    and then the code runs at that address (`base addr`); the length is `end - start` of two labels
+    made for the block (named with a `\u{4}` prefix so they cannot clash). `endspcblock execute
+    label` adds a zero word and the label. The CPU that was in force comes back afterwards. Not
+    done: `spcblock ... custom macro`, the namespace asar gives the labels inside a block (here they
+    are ordinary labels), and the deprecated `startpos` after `spcblock`.
+11. **`arch spc700-inline`** (deprecated) is the same machinery: `org` closes the open block and
+    opens the next, `startpos` sets the word written when the mode is left (or the file ends).
+    `skip` and `base` are errors, as in asar.
+12. **Initial CPU.** `Options::arch`, `--arch 65816|spc700|superfx`, and `arch = "spc700"` in the
+    project file all set the CPU a program starts as; `.arch` changes it as the file goes. (A file
+    that is only SPC700 code needs no `.arch` line.)

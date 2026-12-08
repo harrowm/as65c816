@@ -45,6 +45,24 @@ impl From<Cpu> for CpuLevel {
 }
 
 #[derive(Clone, Copy, ValueEnum)]
+enum ArchName {
+    #[value(name = "65816")]
+    W65816,
+    Spc700,
+    Superfx,
+}
+
+impl From<ArchName> for as65c816::arch::Arch {
+    fn from(arch: ArchName) -> Self {
+        match arch {
+            ArchName::W65816 => as65c816::arch::Arch::W65816,
+            ArchName::Spc700 => as65c816::arch::Arch::Spc700,
+            ArchName::Superfx => as65c816::arch::Arch::SuperFx,
+        }
+    }
+}
+
+#[derive(Clone, Copy, ValueEnum)]
 enum Format {
     /// The bytes from the lowest to the highest address.
     Bin,
@@ -153,6 +171,10 @@ struct BuildArgs {
     /// Refuse instructions the CPU does not have (default: the project file's, else 65c816).
     #[arg(long, value_enum)]
     cpu: Option<Cpu>,
+    /// The CPU the code is for: 65816 (the default), spc700 (the SNES sound CPU) or superfx.
+    /// `.arch` in the source changes it as it goes.
+    #[arg(long, value_enum)]
+    arch: Option<ArchName>,
     /// Ignore any `as65c816.toml` project file.
     #[arg(long)]
     no_project: bool,
@@ -549,6 +571,9 @@ fn build(args: &BuildArgs) -> ExitCode {
     let mut diagnostics = Diagnostics::new();
     if let Some(cpu) = args.cpu {
         options.cpu = cpu.into();
+    }
+    if let Some(arch) = args.arch {
+        options.arch = arch.into();
     }
     for (name, value) in &args.define {
         // The command line wins over the project file.
