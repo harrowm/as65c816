@@ -1250,6 +1250,15 @@ impl<'a> Pass<'a> {
                     }
                 }
             }
+            Item::Skip(count) => {
+                if self.object {
+                    self.error("E0003", "`skip` needs a ROM to leave alone, not an object", loc);
+                } else if let Some((count, unresolved)) = self.eval(count, loc)
+                    && !unresolved
+                {
+                    self.pc += count;
+                }
+            }
             Item::Width(change) => {
                 // A directive states what the code after it assumes, even after a `rts`.
                 self.unreachable = false;

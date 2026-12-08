@@ -81,11 +81,12 @@ shifts, `+ -`, `* /`, unary.
 | `.rept n` … `.endr` | repeat |
 | `.struct S` … `.endstruct` | `x: .word`, `y: .byte`, `.ds 4`; defines `S::x` and `S::size` |
 | `.enum E` … `.endenum` | `a`, `b = 5`; defines `E::a` and `E::count` |
-| `.segment "NAME"`, `.code`, `.data`, `.zeropage`, `.bss` | switch segment: placed by `--config`, or without one by its own `.org` |
+| `.segment "NAME"`, `.code`, `.data`, `.rodata`, `.zeropage`, `.bss` | switch segment: placed by `--config`, or without one by its own `.org` |
 | `name .set expr`, `name := expr` | a symbol that can be set again (its value must be known while reading) |
 | `.define NAME =` | make a word mean `=` (`carry equ 1`) |
 | `.res n[, fill]`, `.error "text"`, `.local a, b` | as in ca65 (`.local` names are private to each macro call) |
-| `.p02`, `.pc02`, `.p816` | the instruction set from here on |
+| `.p02`, `.pc02`, `.p816`, `.setcpu "65816"` | the instruction set from here on |
+| `.smart` | accepted: `rep` and `sep` always set the register widths here, as in ca65's smart mode |
 
 **Memory layout.** With a TOML file, segments go where the layout says, one after another in an
 area, and everything (symbols, operand sizes, segment bases) is settled together:
@@ -203,6 +204,8 @@ address, bytes and source.
 constant, `-I dir` adds an include directory, `--error-format short` prints one line per error.
 
 ## asar dialect
+
+`skip n` moves on without writing (the ROM keeps what it had there). `examples/3dcube/` holds one program, a 3D wireframe cube for the Apple IIgs, in ca65's syntax and in asar's. The real `ca65`/`ld65` and `asar` build them to the same bytes as this assembler does (`tests/examples.rs` keeps ours the same).
 
 `--asar` reads asar's language and patches a ROM the way asar does (`Options::rom` is the ROM to
 patch; `Assembly::rom` is the result, and `build` writes it). Supported: directives without a dot,

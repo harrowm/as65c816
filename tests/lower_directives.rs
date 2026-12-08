@@ -343,3 +343,32 @@ fn asar_immediates_and_width_tracking() {
         [0xC2, 0x20, 0xA9, 0x05, 0xF0]
     );
 }
+
+#[test]
+fn ca65_cpu_and_smart_words_and_the_rodata_segment() {
+    assert_eq!(bytes(".setcpu \"65816\"\n rep #$30\n"), [0xC2, 0x30]);
+    assert_eq!(bytes(".setcpu \"65C02\"\n bra *\n"), [0x80, 0xFE]);
+    assert!(!errors(".setcpu \"6502\"\n bra *\n").is_empty());
+    assert!(!errors(".setcpu \"z80\"\n").is_empty());
+    assert!(!errors(".setcpu\n").is_empty());
+    // Smart mode: `rep` and `sep` set the register widths.
+    assert_eq!(
+        bytes(".smart on\n rep #$20\n lda #$1234\n"),
+        [0xC2, 0x20, 0xA9, 0x34, 0x12]
+    );
+    assert_eq!(bytes(".smart\n.db 1"), [1]);
+    assert_eq!(bytes(".smart off\n.db 1"), [1]);
+    assert_eq!(bytes(".rodata\n.db 7"), [7]);
+}
+
+#[test]
+fn asar_skip_moves_on_without_writing() {
+    let rom = data("norom\norg $10\ndb 1\nskip 3\ndb 2\nlab: skip 2\ndb lab&$FF\n");
+    // The ROM keeps its own bytes (the pattern i % 251) where nothing was written.
+    assert_eq!(rom[0x10], 1);
+    assert_eq!(rom[0x11..0x14], [0x11, 0x12, 0x13]);
+    assert_eq!(rom[0x14], 2);
+    assert_eq!(rom[0x15..0x17], [0x15, 0x16]);
+    assert_eq!(rom[0x17], 0x15);
+    assert!(!asar_errors("norom\norg 0\nskip\n", &[]).is_empty());
+}

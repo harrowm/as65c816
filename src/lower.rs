@@ -222,6 +222,8 @@ pub(crate) enum Item {
     /// `autoclean JML label` (opcode 0x5C), `JSL` (0x22) or `dl` (none): free the block the old
     /// ROM pointed to, and point at the new one.
     AutoClean(Option<u8>, Expr),
+    /// asar's `skip n`: advance the address without writing.
+    Skip(Expr),
     /// asar's `freespacebyte`: the byte that counts as empty, and that freed blocks are filled with.
     FreeSpaceByte(u8),
     /// `prot a, b`: the blocks that go with this one.
@@ -1922,7 +1924,9 @@ impl Lowerer<'_> {
             ".pushpc" | ".pullpc" | ".warnings" | ".check" | ".asar" | ".optimize" | ".warn"
             | ".print" | ".pushbase" | ".pullbase" => (0, usize::MAX),
             ".a8" | ".a16" | ".i8" | ".i16" | ".p02" | ".pc02" | ".p816" | ".zeropage"
-            | ".code" | ".data" | ".bss" => (0, 0),
+            | ".code" | ".data" | ".rodata" | ".bss" => (0, 0),
+            ".setcpu" | ".skip" => (1, 1),
+            ".smart" => (0, 1),
             ".ds" | ".space" | ".res" | ".align" => (1, 2),
             ".incbin" => (1, 3),
             ".db" | ".byte" | ".dw" | ".word" | ".dl" | ".long" | ".dd" | ".faraddr" => {
@@ -2096,9 +2100,34 @@ impl Lowerer<'_> {
             ".p02" => Some(Item::Cpu(CpuLevel::Nmos6502)),
             ".pc02" => Some(Item::Cpu(CpuLevel::Cmos65C02)),
             ".p816" => Some(Item::Cpu(CpuLevel::W65C816)),
-            ".zeropage" | ".code" | ".data" | ".bss" => {
+            ".zeropage" | ".code" | ".data" | ".rodata" | ".bss" => {
                 Some(Item::Segment(name[1..].to_ascii_uppercase()))
             }
+            // ca65's `.setcpu "65816"` is `.p816`, `.p02` or `.pc02` by another name.
+            ".setcpu" => {
+                let cpu = self.string_arg(&args[0], loc, "a CPU name in quotes")?;
+                let level = match cpu.to_ascii_lowercase().as_str() {
+                    "6502" => CpuLevel::Nmos6502,
+                    "65c02" | "65sc02" => CpuLevel::Cmos65C02,
+                    "65816" | "65c816" => CpuLevel::W65C816,
+                    other => {
+                        self.error(
+                            "E0003",
+                            format!(
+                                "`{other}` is not a CPU this assembler has (6502, 65C02, 65816)"
+                            ),
+                            Some(loc),
+                        );
+                        return None;
+                    }
+                };
+                Some(Item::Cpu(level))
+            }
+            // ca65's smart mode follows `rep` and `sep` to set the register widths, and so does
+            // this assembler, always.
+            ".smart" => None,
+            // asar's `skip n`: move on without writing anything (the ROM keeps what it had there).
+            ".skip" => Some(Item::Skip(self.expr(&args[0], loc)?)),
             ".error" => {
                 let message = self.string_arg(&args[0], loc, "a message in quotes")?;
                 self.error("E0023", message, Some(loc));
