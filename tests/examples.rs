@@ -104,7 +104,7 @@ fn the_3d_cube_is_the_same_program_in_both_dialects() {
     // The ca65 image also holds the 32 zero bytes of the BSS (ld65 leaves them out of the file).
     assert_eq!(from_ca65.len(), from_asar.len() + 32);
     assert_eq!(from_ca65[..from_asar.len()], from_asar[..]);
-    assert_eq!(from_asar.len(), 1444);
+    assert_eq!(from_asar.len(), 1459);
 }
 
 #[test]
@@ -113,7 +113,18 @@ fn the_solid_cube_is_the_same_program_in_both_dialects() {
     // The ca65 image also holds the BSS: 16 + 16 bytes of projected corners, 2 * 400 of spans.
     assert_eq!(from_ca65.len(), from_asar.len() + 832);
     assert_eq!(from_ca65[..from_asar.len()], from_asar[..]);
-    assert_eq!(from_asar.len(), 1781);
+    assert_eq!(from_asar.len(), 1793);
+}
+
+/// Fixed pseudo-random bytes (an xorshift), the same every run.
+fn fill_with_junk(memory: &mut [u8]) {
+    let mut state = 0x2545_F491_u32;
+    for byte in memory {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        *byte = (state >> 8) as u8;
+    }
 }
 
 /// An Apple IIgs, as far as the demo cares: RAM, a vertical-blank flag that flips every few
@@ -154,17 +165,30 @@ fn colours_per_frame(program: &[u8], frames: u32) -> Vec<Vec<u8>> {
 
 /// As `colours_per_frame`, and every address an instruction was fetched from.
 fn run_frames(program: &[u8], frames: u32) -> (Vec<Vec<u8>>, std::collections::BTreeSet<u32>) {
+    let (seen, fetched, _) = run_frames_and_palettes(program, frames);
+    (seen, fetched)
+}
+
+/// As `run_frames`, and the 32 bytes of palette 0 as each frame began.
+fn run_frames_and_palettes(
+    program: &[u8],
+    frames: u32,
+) -> (Vec<Vec<u8>>, std::collections::BTreeSet<u32>, Vec<Vec<u8>>) {
     let mut bus = Iigs {
         ram: RamBus::new(),
         vbl_reads: 0,
         frames: 0,
     };
+    // A real machine's RAM holds whatever was there before: a program that reads a buffer it has not
+    // written (the BSS is not in the file) must not get away with zeros.
+    fill_with_junk(&mut bus.ram.memory[..0x1_0000]);
     bus.ram.memory[0x2000..0x2000 + program.len()].copy_from_slice(program);
     bus.ram.memory[0xFFFC] = 0x00;
     bus.ram.memory[0xFFFD] = 0x20;
     let mut cpu = Cpu::new();
     cpu.reset(&mut bus);
     let mut seen = Vec::new();
+    let mut palettes = Vec::new();
     let mut fetched = std::collections::BTreeSet::new();
     let mut done = 0;
     for _ in 0..200_000_000u64 {
@@ -179,12 +203,13 @@ fn run_frames(program: &[u8], frames: u32) -> (Vec<Vec<u8>>, std::collections::B
                 present[usize::from(byte & 15)] = true;
             }
             seen.push((1..16).filter(|c| present[usize::from(*c)]).collect());
+            palettes.push(bus.ram.memory[0xE1_9E00..0xE1_9E20].to_vec());
             if done == frames {
-                return (seen, fetched);
+                return (seen, fetched, palettes);
             }
         }
     }
-    (seen, fetched)
+    (seen, fetched, palettes)
 }
 
 #[test]
@@ -215,15 +240,33 @@ fn the_solid_cube_shows_only_the_faces_that_face_us() {
     assert_eq!(all, [1, 2, 3, 4, 5, 6]);
 }
 
+/// Run the wireframe cube and say whether it stays on screen in colour 1 with its palette intact.
+fn wireframe_is_fine(source: &str) -> bool {
+    let (mut program, _) = build("3dcube-ca65.s", source, &ca65_options());
+    // The file ld65 writes has no BSS (32 bytes: ProjX and ProjY): on the machine they are whatever
+    // was in memory.
+    program.truncate(program.len() - 32);
+    let (frames, _, palettes) = run_frames_and_palettes(&program, 60);
+    // (The first snapshot is before anything is drawn. A program that hangs gives fewer frames.)
+    frames.len() == 60
+        && frames.iter().skip(1).all(|colours| colours == &[1])
+        && palettes.iter().all(|p| p[..4] == [0x00, 0x00, 0xEF, 0x03])
+}
+
 #[test]
 fn the_wireframe_cube_stays_on_screen_and_is_drawn_in_one_colour() {
-    let (from_ca65, _) = build(
-        "3dcube-ca65.s",
-        &read("3dcube", "3dcube-ca65.s"),
-        &ca65_options(),
-    );
-    let frames = colours_per_frame(&from_ca65, 60).split_off(1);
-    assert!(frames.iter().all(|colours| colours == &[1]), "{frames:?}");
+    assert!(wireframe_is_fine(&read("3dcube", "3dcube-ca65.s")));
+}
+
+#[test]
+fn the_wireframe_check_notices_an_erase_of_a_cube_never_projected() {
+    // Without the `jsr ProjectVertices` before the loop, the first erase draws lines between
+    // whatever the machine had in ProjX and ProjY: 16-bit Bresenham on arbitrary endpoints never
+    // finishes, and the screen stays blank.
+    let original = read("3dcube", "3dcube-ca65.s");
+    let source = original.replacen("        jsr ProjectVertices\n\n", "\n", 1);
+    assert_ne!(source, original);
+    assert!(!wireframe_is_fine(&source));
 }
 
 #[test]
@@ -298,6 +341,9 @@ fn rotozoom_screens(program: &[u8], frames: u32) -> (Vec<Vec<u8>>, Vec<u8>) {
         vbl_reads: 0,
         frames: 0,
     };
+    // A real machine's RAM holds whatever was there before: a program that reads a buffer it has not
+    // written (the BSS is not in the file) must not get away with zeros.
+    fill_with_junk(&mut bus.ram.memory[..0x1_0000]);
     bus.ram.memory[0x2000..0x2000 + program.len()].copy_from_slice(program);
     bus.ram.memory[0xFFFC] = 0x00;
     bus.ram.memory[0xFFFD] = 0x20;

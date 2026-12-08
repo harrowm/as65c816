@@ -95,6 +95,10 @@ Start:
         ; Enable Super Hi-Res Mode
         jsr InitSHR
 
+        ; The first pass round the loop erases the previous cube: give it one to erase (ProjX and
+        ; ProjY are not in the file, so they hold whatever the machine had there)
+        jsr ProjectVertices
+
 ; ----------------------------------------------------------------------------
 ; Main Animation Loop
 ; ----------------------------------------------------------------------------
