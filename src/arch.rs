@@ -51,6 +51,11 @@ pub enum FieldKind {
     Rel { short_is_distance: bool },
     /// SPC700 `address.bit`: the address (13 bits) with the bit number above it.
     MemBit(u8),
+    /// A byte that holds the value as a signed number: a value of 16 bits from -128 to 127 (that
+    /// is $0000-$007F and $FF80-$FFFF). The short form of a Super FX `move rN,#n`.
+    SignedByte,
+    /// An even address under $200, written as half of it (the Super FX's `lms` and `sms`).
+    HalfAddress,
 }
 
 /// One operand field of an encoding: expression text to be read by the assembler.

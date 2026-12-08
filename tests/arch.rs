@@ -311,3 +311,108 @@ fn the_initial_cpu_is_an_option() {
     let bytes = build(&[("m.s", " mov a,x\n.arch 65816\n nop\n")], &options).unwrap();
     assert_eq!(bytes, [0x7D, 0xEA]);
 }
+
+fn gsu(source: &str) -> Vec<u8> {
+    build(
+        &[("m.s", &format!(".arch superfx\n{source}"))],
+        &Options::default(),
+    )
+    .unwrap_or_else(|e| panic!("{e:?}"))
+}
+
+fn gsu_error(source: &str) -> String {
+    build(
+        &[("m.s", &format!(".arch superfx\n{source}"))],
+        &Options::default(),
+    )
+    .expect_err("should not assemble")
+    .remove(0)
+}
+
+#[test]
+fn a_program_for_the_super_fx() {
+    let bytes = gsu("\
+top: ibt r1,#$12
+ iwt r2,#$1234
+ move r3,r1
+ add r3
+ add #2
+ adc r4
+ lm r5,($1234)
+ sm ($1236),r5
+ moveb r6,(r7)
+ bne top
+ stop
+");
+    assert_eq!(
+        bytes,
+        [
+            0xA1, 0x12, 0xF2, 0x34, 0x12, 0x21, 0x13, 0x53, 0x3E, 0x52, 0x3D, 0x54, 0x3D, 0xF5,
+            0x34, 0x12, 0x3E, 0xF5, 0x36, 0x12, 0x16, 0x3D, 0x47, 0x08, 0xE7, 0x00
+        ]
+    );
+}
+
+#[test]
+fn move_picks_the_short_or_the_long_form_from_the_value() {
+    assert_eq!(gsu(" move r1,#5\n"), [0xA1, 0x05]);
+    assert_eq!(gsu(" move r1,#$7F\n"), [0xA1, 0x7F]);
+    assert_eq!(gsu(" move r1,#$80\n"), [0xF1, 0x80, 0x00]);
+    assert_eq!(gsu(" move r1,#-1\n"), [0xA1, 0xFF]);
+    assert_eq!(gsu(" move r1,#$FF80\n"), [0xA1, 0x80]);
+    assert_eq!(gsu(" move r1,#$1234\n"), [0xF1, 0x34, 0x12]);
+    // A value that is not known until later is found in a later round.
+    assert_eq!(gsu(" move r1,#v\nv = 3\n"), [0xA1, 0x03]);
+}
+
+#[test]
+fn lms_and_sms_hold_half_the_address() {
+    assert_eq!(gsu(" lms r1,($10)\n"), [0x3D, 0xA1, 0x08]);
+    assert_eq!(gsu(" sms ($1FE),r2\n"), [0x3E, 0xA2, 0xFF]);
+    assert_eq!(gsu(" move r1,($10)\n"), [0x3D, 0xA1, 0x08]);
+    assert_eq!(gsu(" move ($10),r1\n"), [0x3E, 0xA1, 0x08]);
+    // An odd address, or one over $1FE, only has the long form.
+    assert_eq!(gsu(" move r1,($11)\n"), [0x3D, 0xF1, 0x11, 0x00]);
+    assert_eq!(gsu(" move r1,($200)\n"), [0x3D, 0xF1, 0x00, 0x02]);
+    assert!(gsu_error(" lms r1,($11)\n").contains("even"));
+    assert!(gsu_error(" sms ($200),r1\n").contains("even"));
+}
+
+#[test]
+fn super_fx_mistakes() {
+    assert!(gsu_error(" and r0\n").contains("1 to 15"));
+    assert!(gsu_error(" frob\n").contains("not an instruction of the Super FX"));
+    assert!(gsu_error(" ibt r1,#$1234\n").contains("does not fit"));
+    assert!(gsu_error(" bra far\n .res 200\nfar:\n").contains("reaches only"));
+    assert!(gsu_error(" iwt r1,#nowhere\n").contains("nowhere"));
+}
+
+#[test]
+fn super_fx_in_asar_and_in_objects() {
+    let mut options = Options::default();
+    options.asar = true;
+    let rom = build(
+        &[(
+            "m.asm",
+            "norom\norg 0\narch superfx\nibt r1,#$12\nbra $02\nnop\narch 65816\nnop\n",
+        )],
+        &options,
+    )
+    .unwrap();
+    assert_eq!(rom, [0xA1, 0x12, 0x05, 0x02, 0x01, 0xEA]);
+    // An object: an imported address in an immediate is the linker's to fill in.
+    let mut object_options = Options::default();
+    object_options.object = true;
+    let mut loader = MemoryLoader::new();
+    loader.insert(
+        "a.s",
+        ".arch superfx\n.import where\n iwt r1,#where\n lea r2,where+2\n".as_bytes(),
+    );
+    let mut sink = Diagnostics::new();
+    let assembly = assemble("a.s", &loader, &mut sink, &object_options);
+    assert!(assembly.succeeded());
+    let relocations = &assembly.object.unwrap().sections[0].relocs;
+    assert_eq!(relocations.len(), 2);
+    assert_eq!(relocations[0].offset, 1);
+    assert_eq!(relocations[1].offset, 4);
+}

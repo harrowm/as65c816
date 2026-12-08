@@ -4,6 +4,8 @@
 advanced-prints.asm
 arch-65816.asm
 arch-spc700.asm
+arch-superfx.asm
+archswitch.asm
 assert-fail.asm
 assert-pass.asm
 autoclean.asm

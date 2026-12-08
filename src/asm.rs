@@ -1267,6 +1267,21 @@ impl<'a> Pass<'a> {
         unresolved || (0..=0xFF).contains(&value)
     }
 
+    /// Does this field's value fit the form it belongs to? (One that is not known yet is taken to
+    /// fit: it will be known in a later round, and the choice is made again.)
+    fn field_fits(&self, field: &crate::lower::CandidateField) -> bool {
+        match field.kind {
+            FieldKind::Value if field.width == 1 => self.is_short(&field.expr),
+            FieldKind::SignedByte => self.peek(&field.expr).is_none_or(|(value, unresolved)| {
+                unresolved || (value & 0xFFFF) < 0x80 || (value & 0xFFFF) >= 0xFF80
+            }),
+            FieldKind::HalfAddress => self.peek(&field.expr).is_none_or(|(value, unresolved)| {
+                unresolved || ((0..0x200).contains(&value) && value % 2 == 0)
+            }),
+            _ => true,
+        }
+    }
+
     /// An instruction of another CPU: the first encoding whose byte operands are bytes (and not
     /// before the one an earlier round needed), then its operands evaluated and written.
     fn fields(&mut self, index: usize, candidates: &[Candidate], loc: Loc) {
@@ -1274,13 +1289,7 @@ impl<'a> Pass<'a> {
             return;
         };
         let mut pick = usize::from(self.floors[index]).min(last);
-        while pick < last
-            && !candidates[pick]
-                .fields
-                .iter()
-                .filter(|f| f.kind == FieldKind::Value && f.width == 1)
-                .all(|f| self.is_short(&f.expr))
-        {
+        while pick < last && !candidates[pick].fields.iter().all(|f| self.field_fits(f)) {
             pick += 1;
         }
         if pick as u8 > self.floors[index] {
@@ -1307,8 +1316,8 @@ impl<'a> Pass<'a> {
             let word = match field.kind {
                 FieldKind::Value => {
                     let fits = (-(1i64 << (bits - 1))..(1i64 << bits)).contains(&value);
-                    // asar writes the low byte of one that is too big (and warns).
-                    if !fits && !unresolved && !(self.asar && field.width == 1) && !reloc {
+                    // asar writes the low bytes of a value that is too big (and warns).
+                    if !fits && !unresolved && !self.asar && !reloc {
                         self.error(
                             "E0012",
                             format!("{value} does not fit in a {}-byte operand", field.width),
@@ -1357,6 +1366,17 @@ impl<'a> Pass<'a> {
                         }
                         distance
                     }
+                }
+                FieldKind::SignedByte => value,
+                FieldKind::HalfAddress => {
+                    if !unresolved && !((0..0x200).contains(&value) && value % 2 == 0) {
+                        self.error(
+                            "E0012",
+                            format!("${value:X} must be even and under $200 for the short form"),
+                            loc,
+                        );
+                    }
+                    value >> 1
                 }
                 FieldKind::MemBit(bit) => {
                     if reloc {

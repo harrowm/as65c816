@@ -230,7 +230,7 @@ dependency except `m65c816-isa`.
 
 ## 11. Non-goals for v1
 
-Other CPUs, a built-in emulator/debugger (we *use* `m65c816`), C-like high-level constructs.
+Other CPUs beyond the SPC700 and Super FX (added after v1), a built-in emulator/debugger (we *use* `m65c816`), C-like high-level constructs.
 
 ## 12. Milestones
 
@@ -561,12 +561,13 @@ and the 64 KB limit per segment (OMF allows more with no bank limit).
 
 ## To do (parked)
 
-- **asar: SPC700 and Super FX.** Parked; the design is in "Other CPUs" at the end of this file. SPC700
-  (the SNES audio CPU) is the more useful of the two.
+- **Other CPUs, not done:** a disassembler, formatter and language-server knowledge of the SPC700 and
+  Super FX (they treat those lines as unknown); `spcblock ... custom macro`; the namespace asar puts
+  labels in inside an `spcblock`; warnings (asar warns about a byte that was cut).
 - **Windows: the language server reads POSIX `file://` URIs only** (`path_of_uri`); `tests/lsp.rs`
   `an_included_file_is_assembled_from_the_projects_entry` is skipped there until drive paths are handled.
 
-## Other CPUs: SPC700 and Super FX (design, not started)
+## Other CPUs: SPC700 and Super FX (done; the design as built)
 
 `--asar` does not read `arch spc700`, `arch superfx`, `spcblock` or SPC700 inline code. Eight tests in
 asar's own suite need them (`arch-spc700`, `arch-superfx`, `spcblock`, `spc-inline`, `spcsynonyms`,
@@ -676,3 +677,16 @@ Made without asking, while the work was unattended. Each is easy to change.
 12. **Initial CPU.** `Options::arch`, `--arch 65816|spc700|superfx`, and `arch = "spc700"` in the
     project file all set the CPU a program starts as; `.arch` changes it as the file goes. (A file
     that is only SPC700 code needs no `.arch` line.)
+13. **Super FX.** Written as asar has it, including two things that look odd and were copied so
+    the bytes match: `moveb (rA),rB` is `from rA` then `stb (rB)` (the register in the parentheses is
+    the one that is `from`), and the `0` cases (`moveb (r0),rB`, `movew (r0),rB`) leave out the
+    prefix. One thing was *not* copied: asar writes `move r1,($10)` as `3D A1 10` (the address, not
+    half of it) but `lms r1,($10)` as `3D A1 08` (half). The GSU's `lms` takes half the address, so
+    `move` here gives `3D A1 08` as well. That is a difference from asar on `move rN,(addr)` and
+    `move (addr),rN` with an even address under $200 (asar's tests only use $00).
+    `ibt r1,#n` takes -128..255 in native mode and cuts the value in asar mode.
+14. **New field kinds** (`SignedByte`, `HalfAddress`) carry the Super FX's two value-dependent forms;
+    candidate selection (`field_fits` in `asm.rs`) treats a value not known yet as fitting, so it
+    grows in a later round, as the 65816's operand sizes do.
+15. **asar mode cuts values silently** for fields of these CPUs (asar warns; warnings from the asar
+    dialect are not reported yet). Native mode reports them as errors.

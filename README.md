@@ -212,13 +212,42 @@ labels, `struct`/`extends`/`sizeof`, character tables (`'a' = $01`), the memory 
 `hirom`, `exlorom`, `exhirom`, `sfxrom`, `sa1rom`, `norom`) with `base`, `pushpc`, `pad`/`fill`, bank
 crossing checks, the optimizer settings (`optimize dp`/`address`, `dpbase`, `bank`), `read1()` and
 the other ROM functions, and free space (`freecode`, `freedata`, `autoclean`, `prot`, RATS tags,
-`incbin file -> label`). Not supported: the SPC700 and Super FX architectures, `spcblock`, `table`
-files, and the text of `print`/`warn` output.
+`incbin file -> label`), `arch spc700`/`superfx`/`65816`, `spcblock` and `arch spc700-inline`. Not
+supported: `table` files, `spcblock ... custom`, and the text of `print`/`warn` output.
 
 asar's own test suite is the check (`tests/asar_corpus.rs`, run with `ASAR_TESTS_DIR` pointing at a
-checkout of asar): every test that is not for another CPU passes (86 of 94; the other eight are
-SPC700 and Super FX). Twenty-two of the 86 are tests that expect an error and get one, and the run
-says so. It compares the whole ROM, bytes and errors, but not warnings or printed text.
+checkout of asar): every test passes (94 of 94). Twenty-two of them are tests that expect an error
+and get one, and the run says so. It compares the whole ROM, bytes and errors, but not warnings or printed text.
+
+## Other CPUs: SPC700 and Super FX
+
+The SNES sound CPU and the Super FX coprocessor are assembled with the same labels, expressions,
+macros, sections, objects and linker as the 65816. Say which one the code is for with `.arch` (or
+asar's `arch`) in the source, `--arch` on the command line, or `arch = "spc700"` in the project file:
+
+```asm
+        .arch spc700
+start:  mov a,#$12          ; E8 12
+        mov $33,#$44        ; 8F 44 33   (the source operand is written first in the bytes)
+        mov a,$1234+x       ; F5 34 12
+        mov a,($12)+y       ; F7 12
+        set1 $12.3          ; 62 12
+        bbs $12.3,start     ; 63 12 rel
+        or1 c,!$1234.5      ; 2A 34 B2
+        bne start
+
+        .arch superfx
+        ibt r1,#$12         ; A1 12
+        move r2,r1          ; 21 12   (with r1, to r2)
+        lm r5,($1234)       ; 3D F5 34 12
+        bra start
+```
+
+The syntax is asar's. A direct page operand is chosen by value (known and under $100) unless the code
+is read as asar, which goes by how the number is written (`$12` is short, `$0012` is long, a name is
+long); `.b` and `.w` after the mnemonic force either. A Super FX `move` picks `ibt` or `iwt`, `lms` or
+`lm` the same way. In an asar patch, `spcblock` writes the SPC upload blocks (a length and an address, then
+code that runs at that address). The disassembler, formatter and language server know the 65816 only.
 
 ## Differences from other assemblers
 
