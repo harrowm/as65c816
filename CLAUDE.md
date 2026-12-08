@@ -16,6 +16,9 @@ Pipeline: `lexer` (logos) -> `parser` (hand-written, lossless rowan CST, Pratt e
 `lower` (CST to a statement list; macros, `.if`, `.rept`, `.struct`/`.enum`, `@local` scoping,
 `.include`) -> `asm` (multi-pass layout to a fixed point: symbols, operand-size "floors",
 segment sizes/bases; then a final pass that emits and reports) -> `output`/`snes`/`ihex`.
+Other CPUs (SPC700, Super FX) are `arch` modules: text of an instruction in, encodings out; the parser keeps
+operands as text (`OperandRaw`) while the CPU is not the 65816, and `asm.rs` has one item for them
+(`Item::Fields`). See plan.md "Other CPUs".
 Also `encode`, `layout`+`config` (memory layout, TOML), `listing` (listings, symbol files),
 `report` (diagnostic rendering), `disasm`, `format`, `lsp` (feature `lsp`), `main` (CLI).
 
