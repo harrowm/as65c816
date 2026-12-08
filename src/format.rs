@@ -357,6 +357,15 @@ fn format_directive(node: &SyntaxNode) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_a_lone_a_is_the_accumulator() {
+        assert_eq!(fmt(" ASL A\n"), "    asl a\n");
+        assert_eq!(fmt(" asl   A  \n"), "    asl a\n");
+        assert_eq!(fmt(" lda A+1\n"), "    lda A+1\n");
+        assert_eq!(fmt(" lda #A\n"), "    lda #A\n");
+        assert_eq!(fmt(" lda A,X\n"), "    lda A,x\n");
+    }
+
     use super::*;
 
     fn fmt(text: &str) -> String {

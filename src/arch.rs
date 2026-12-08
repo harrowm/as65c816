@@ -236,6 +236,27 @@ pub(crate) fn matches(pattern: &str, arg: &str) -> Option<Option<String>> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn operands_split_at_top_level_commas_only() {
+        let split = |t: &str| split_operands(t);
+        assert_eq!(split("a,b"), ["a", "b"]);
+        assert_eq!(split("$12 + x , y"), ["$12+x", "y"]);
+        assert_eq!(split("(a,b),c"), ["(a,b)", "c"]);
+        assert_eq!(split("[a,b],c"), ["[a,b]", "c"]);
+        assert_eq!(split("(a,(b,c)),d"), ["(a,(b,c))", "d"]);
+        assert_eq!(split("\"a,b\",c"), ["\"a,b\"", "c"]);
+        assert_eq!(split("'x', 'y'"), ["'x'", "'y'"]);
+        assert_eq!(split("\"a b\",c"), ["\"a b\"", "c"]);
+        assert_eq!(split("a,"), ["a", ""]);
+        assert!(split("").is_empty());
+    }
+
+    #[test]
+    fn a_template_is_empty_only_without_bytes_and_fields() {
+        assert!(Template::new(&[], Vec::new()).is_empty());
+        assert!(!Template::new(&[0xEA], Vec::new()).is_empty());
+    }
+
     use super::*;
 
     #[test]

@@ -152,6 +152,30 @@ mod tests {
     }
 
     #[test]
+    fn a_segment_with_only_a_start_or_only_an_align_has_a_rule() {
+        let layout = parse_layout(
+            "[[area]]\nname='ROM'\nstart=0x8000\nsize=0x8000\n\
+             [[segment]]\nname='S'\narea='ROM'\nstart=0x8010\n\
+             [[segment]]\nname='A'\narea='ROM'\nalign=0x100\n",
+        )
+        .unwrap();
+        assert_eq!(
+            layout.placements["S"],
+            Placement {
+                start: Some(0x8010),
+                align: None
+            }
+        );
+        assert_eq!(
+            layout.placements["A"],
+            Placement {
+                start: None,
+                align: Some(0x100)
+            }
+        );
+    }
+
+    #[test]
     fn mistakes_are_explained() {
         let err = |text: &str| parse_layout(text).unwrap_err();
         assert!(err("[[area]]\nname='A'\nstart=0\n").contains("size"));

@@ -1006,3 +1006,18 @@ fn builds_for_another_cpu_by_flag_or_project_file() {
         .assert()
         .failure();
 }
+
+#[test]
+fn a_load_file_that_cannot_be_made_is_an_error() {
+    let dir = Scratch::new("omf-fail");
+    let single = dir.file("one.s", ".segment CODE\nstart: jsr start\n");
+    let out = as65c816()
+        .arg("build")
+        .arg(&single)
+        .args(["--omf", "--omf-entry", "nosuchlabel"])
+        .assert()
+        .failure();
+    let stderr = String::from_utf8_lossy(&out.get_output().stderr).to_string();
+    assert!(stderr.contains("could not make a load file"), "{stderr}");
+    assert!(!dir.0.join("one.s16").exists());
+}

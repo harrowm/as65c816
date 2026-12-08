@@ -301,4 +301,104 @@ mod tests {
         // A segment in an undefined area has no base.
         assert!(!bad.bases(&HashMap::new()).contains_key("X"));
     }
+
+    fn one_area(placements: &[(&str, Placement)], segments: &[&str]) -> Layout {
+        Layout {
+            areas: vec![Area {
+                name: "A".into(),
+                start: 0x8000,
+                size: 0x1000,
+                fill: false,
+            }],
+            segments: segments.iter().map(|s| ((*s).into(), "A".into())).collect(),
+            placements: placements
+                .iter()
+                .map(|(name, p)| ((*name).into(), *p))
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn an_empty_segment_takes_no_room_unless_it_has_a_rule() {
+        let align = Placement {
+            align: Some(0x100),
+            ..Default::default()
+        };
+        let layout = one_area(&[("B", align), ("D", align)], &["A", "B", "C", "D"]);
+        let bases = layout.bases(&sizes(&[("A", 3), ("C", 0), ("D", 4)]));
+        assert_eq!(bases["A"], 0x8000);
+        // B is empty but has an alignment rule, so it is moved up to the next multiple.
+        assert_eq!(bases["B"], 0x8100);
+        // C is empty and has no rule: it stays where the cursor is, after B (which took no room).
+        assert_eq!(bases["C"], 0x8100);
+        // D has a size and a rule.
+        assert_eq!(bases["D"], 0x8100);
+        // Without the empty segment's rule, a sized segment is still placed by its own.
+        let plain = one_area(&[("B", align)], &["A", "B"]);
+        assert_eq!(plain.bases(&sizes(&[("A", 3), ("B", 1)]))["B"], 0x8100);
+        assert_eq!(plain.bases(&sizes(&[("A", 3)]))["B"], 0x8100);
+        let none = one_area(&[], &["A", "B"]);
+        assert_eq!(none.bases(&sizes(&[("A", 3), ("B", 0)]))["B"], 0x8003);
+        assert_eq!(none.bases(&sizes(&[("A", 3), ("B", 2)]))["B"], 0x8003);
+    }
+
+    #[test]
+    fn a_fixed_start_must_be_a_multiple_of_its_alignment() {
+        let rule = |start, align| Placement {
+            start: Some(start),
+            align: Some(align),
+        };
+        let none = HashMap::new();
+        // A multiple: no problem, however large the start is compared with the alignment.
+        assert!(
+            one_area(&[("B", rule(0x8000, 0x100))], &["B"])
+                .check(&none)
+                .is_empty()
+        );
+        assert!(
+            one_area(&[("B", rule(0x8100, 0x100))], &["B"])
+                .check(&none)
+                .is_empty()
+        );
+        // Not a multiple.
+        let problems = one_area(&[("B", rule(0x8010, 0x100))], &["B"]).check(&none);
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].contains("not a multiple"));
+        // An alignment of 1 is every address.
+        assert!(
+            one_area(&[("B", rule(0x8001, 1))], &["B"])
+                .check(&none)
+                .is_empty()
+        );
+        // A rule for a segment that is not placed is not checked.
+        assert!(
+            one_area(&[("Z", rule(0x8010, 0x100))], &["B"])
+                .check(&none)
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn flatten_copies_only_what_overlaps_the_area() {
+        let mut image = Image::new();
+        image.place(0x7FFE, &[1, 2, 3, 4]).unwrap();
+        image.place(0x80FE, &[5, 6, 7]).unwrap();
+        let layout = Layout {
+            areas: vec![Area {
+                name: "A".into(),
+                start: 0x8000,
+                size: 0x100,
+                fill: true,
+            }],
+            ..Default::default()
+        };
+        let out = layout.flatten(&image, 0xEE).unwrap();
+        assert_eq!(out.len(), 0x100);
+        assert_eq!(out[..3], [3, 4, 0xEE]);
+        assert_eq!(out[0xFD..], [0xEE, 5, 6]);
+        // A segment that ends exactly where the area starts contributes nothing.
+        let mut touching = Image::new();
+        touching.place(0x7FFC, &[9, 9, 9, 9]).unwrap();
+        assert_eq!(layout.flatten(&touching, 0).unwrap(), vec![0; 0x100]);
+    }
 }
