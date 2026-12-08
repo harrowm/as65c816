@@ -250,3 +250,12 @@ fn asar_words_the_native_dialect_accepts_and_ignores() {
         assert_eq!(bytes(&format!("{word}\n.db 1")), [1], "{word}");
     }
 }
+
+#[test]
+fn power_and_decimal_sums_in_asar_expressions() {
+    assert_eq!(values("2**3, 3**2, 2**0", 3), [8, 9, 1]);
+    // Math is done in floating point: a sum of decimals that comes out whole is that number.
+    assert_eq!(values("0.5+0.5, 1.5+1.5, 2.25*4, (0.1+0.2)*10, -(0.5+0.5)+3", 5), [1, 3, 9, 3, 2]);
+    // One that does not is not zero, and keeps its sign.
+    assert_eq!(values("0.5+0.25 != 0, 0.1+0.1 > 0", 2), [1, 1]);
+}
