@@ -563,8 +563,6 @@ and the 64 KB limit per segment (OMF allows more with no bank limit).
 
 - **Other CPUs, not done:** `spcblock ... custom macro`; the namespace asar puts
   labels in inside an `spcblock`; warnings (asar warns about a byte that was cut).
-- **Windows: the language server reads POSIX `file://` URIs only** (`path_of_uri`); `tests/lsp.rs`
-  `an_included_file_is_assembled_from_the_projects_entry` is skipped there until drive paths are handled.
 
 ## Other CPUs: SPC700 and Super FX (done; the design as built)
 
@@ -750,3 +748,14 @@ Made without asking, while the work was unattended. Each is easy to change.
 24. **`print` shows `?`** for a number it cannot work out here (a function this assembler lacks) rather than
     giving an error: the message is information, and a program asar assembles must not stop because
     of it. `double(x[,places])` is supported (five places by default); `pc` and `freespaceuse` are not.
+
+### Windows paths in the language server (done, to be confirmed on Windows CI)
+
+25. **`path_of_uri` and `uri_of_path` understand Windows.** `file:///c%3A/dir/a.s` (the form editors send:
+    drive letter in lower case, colon encoded) is the path `C:/dir/a.s`, `file://server/share/a.s` is
+    `//server/share/a.s`, and the reverse turns `C:\dir\a.s` or `C:/dir/a.s` into `file:///C:/dir/a.s`.
+    Paths keep forward slashes (Windows takes them, and the assembler's own paths use them). The code
+    is the same on every system and unit-tested everywhere (`windows_paths_and_uris`); the project-file
+    test `an_included_file_is_assembled_from_the_projects_entry` now runs on Windows too, building its
+    URIs with `uri_of_path`. I could not run Windows here: if that test fails on the Windows CI job, the
+    place to look is how `FsLoader` joins an included path onto a drive path.

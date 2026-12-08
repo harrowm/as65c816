@@ -495,8 +495,6 @@ fn references_and_rename_follow_scopes_and_macros() {
     assert!(hover("  lda 5\n", at(0, 7)).is_none());
 }
 
-// The server reads POSIX `file://` URIs only; Windows drive paths are not handled yet (plan.md).
-#[cfg(unix)]
 #[test]
 fn an_included_file_is_assembled_from_the_projects_entry() {
     let dir = std::env::temp_dir().join(format!("as65c816-lsp-project-{}", std::process::id()));
@@ -511,7 +509,12 @@ fn an_included_file_is_assembled_from_the_projects_entry() {
     // On its own, part.s uses a symbol it does not define; in its project it is fine.
     let part = "  lda base\n";
     std::fs::write(dir.join("inc/part.s"), part).unwrap();
-    let uri = |name: &str| format!("file://{}/{name}", dir.display());
+    let uri = |name: &str| {
+        as65c816::lsp::uri_of_path(&format!("{}/{name}", dir.display()))
+            .unwrap()
+            .as_str()
+            .to_string()
+    };
 
     let (server_side, client_side) = Connection::memory();
     let server = std::thread::spawn(move || as65c816::lsp::serve(&server_side));

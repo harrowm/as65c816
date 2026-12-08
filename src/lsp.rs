@@ -115,15 +115,38 @@ fn percent_encode(path: &str) -> String {
     out
 }
 
-/// The file path of a `file:` URI.
+/// The file path of a `file:` URI. Windows paths are handled whichever system this runs on:
+/// `file:///c%3A/dir/a.s` (as editors write it) is `C:/dir/a.s`, and `file://server/share/a.s` is
+/// `//server/share/a.s`. (Forward slashes: Windows takes them.)
 pub fn path_of_uri(uri: &Uri) -> Option<String> {
     let rest = uri.as_str().strip_prefix("file://")?;
-    Some(percent_decode(rest))
+    let path = percent_decode(rest);
+    let bytes = path.as_bytes();
+    // `/c:/...`: a drive; the slash before it is the URI's.
+    if bytes.len() >= 3 && bytes[0] == b'/' && bytes[1].is_ascii_alphabetic() && bytes[2] == b':' {
+        let drive = (bytes[1] as char).to_ascii_uppercase();
+        return Some(format!("{drive}{}", &path[2..]));
+    }
+    // `server/share/...`: a host, so a network path.
+    if !path.is_empty() && !path.starts_with('/') {
+        return Some(format!("//{path}"));
+    }
+    Some(path)
 }
 
-/// The `file:` URI of an absolute path.
+/// The `file:` URI of an absolute path (a Windows path, with `\` or `/`, as well as a POSIX one).
 pub fn uri_of_path(path: &str) -> Option<Uri> {
-    Uri::from_str(&format!("file://{}", percent_encode(path))).ok()
+    let path = path.replace('\\', "/");
+    let bytes = path.as_bytes();
+    let text = if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        // `C:/dir`: the drive follows three slashes.
+        format!("file:///{}", percent_encode(&path))
+    } else if let Some(network) = path.strip_prefix("//") {
+        format!("file://{}", percent_encode(network))
+    } else {
+        format!("file://{}", percent_encode(&path))
+    };
+    Uri::from_str(&text).ok()
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1179,6 +1202,26 @@ mod tests {
         assert_eq!(uri.as_str(), "file:///tmp/my%20dir/a.s");
         assert_eq!(path_of_uri(&uri).unwrap(), "/tmp/my dir/a.s");
         assert_eq!(path_of_uri(&Uri::from_str("http://x/y").unwrap()), None);
+    }
+
+    #[test]
+    fn windows_paths_and_uris() {
+        let path = |uri: &str| path_of_uri(&Uri::from_str(uri).unwrap()).unwrap();
+        // As editors write them: the drive letter lower case, its colon encoded.
+        assert_eq!(path("file:///c%3A/Users/me/a%20b.s"), "C:/Users/me/a b.s");
+        assert_eq!(path("file:///C:/dir/a.s"), "C:/dir/a.s");
+        // A network path.
+        assert_eq!(path("file://server/share/a.s"), "//server/share/a.s");
+        // And back.
+        let uri = |p: &str| uri_of_path(p).unwrap().as_str().to_string();
+        assert_eq!(uri("C:\\Users\\me\\a b.s"), "file:///C:/Users/me/a%20b.s");
+        assert_eq!(uri("C:/dir/a.s"), "file:///C:/dir/a.s");
+        assert_eq!(uri("\\\\server\\share\\a.s"), "file://server/share/a.s");
+        assert_eq!(uri("/tmp/a.s"), "file:///tmp/a.s");
+        // A round trip.
+        for p in ["C:/dir/a b.s", "//server/share/a.s", "/tmp/x y/a.s"] {
+            assert_eq!(path_of_uri(&uri_of_path(p).unwrap()).unwrap(), p);
+        }
         assert_eq!(percent_decode("100%"), "100%"); // a lone % is kept
         assert_eq!(percent_decode("a%zzb"), "a%zzb");
         assert_eq!(percent_decode("a%+fb"), "a%+fb"); // a sign is not a hex digit
