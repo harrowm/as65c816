@@ -352,3 +352,30 @@ fn objects_survive_being_written_and_read() {
     let o = object("a.s", a).unwrap();
     assert_eq!(Object::from_bytes(&o.to_bytes()).unwrap(), o);
 }
+
+#[test]
+fn global_imports_take_their_size_from_the_directive() {
+    let size = |source: &str| object("a.s", source).unwrap().imports[0].size;
+    assert_eq!(size(".global g\n lda g\n"), AddrSize::Absolute);
+    assert_eq!(size(".globalzp g\n lda g\n"), AddrSize::Zero);
+    assert_eq!(size(".global g: zp\n lda g\n"), AddrSize::Zero);
+    assert_eq!(size(".global g: far\n lda g\n"), AddrSize::Far);
+}
+
+#[test]
+fn a_linkage_directive_must_be_complete() {
+    for source in [
+        ".export",
+        ".import",
+        ".global",
+        ".export a,",
+        ".export a:",
+        ".export a: zp,",
+        ".export a: wide",
+        ".export a b",
+        ".export : zp",
+    ] {
+        assert!(object("a.s", source).is_err(), "{source}");
+    }
+    assert!(object("a.s", ".export a: zp, b: far, c\na=1\nb=2\nc=3\n").is_ok());
+}

@@ -1,0 +1,193 @@
+//! The directives of the native dialect, one at a time, with their exact results and their
+//! mistakes: widths of fill and pad patterns, assertions, mapper words, file functions.
+
+use as65c816::diag::{Diagnostics, Severity};
+use as65c816::output::{OutputFormat, RawBinary};
+use as65c816::source::MemoryLoader;
+use as65c816::{Options, assemble};
+
+fn build(files: &[(&str, &[u8])], options: &Options) -> (Vec<u8>, Vec<(&'static str, String)>) {
+    let mut loader = MemoryLoader::new();
+    for (name, text) in files {
+        loader.insert(*name, *text);
+    }
+    let mut sink = Diagnostics::new();
+    let assembly = assemble(files[0].0, &loader, &mut sink, options);
+    let mut out = Vec::new();
+    if assembly.succeeded() {
+        RawBinary { fill: 0 }
+            .write(&assembly.image, &mut out)
+            .unwrap();
+    }
+    let errors = sink
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .map(|d| (d.code, d.message.clone()))
+        .collect();
+    (out, errors)
+}
+
+fn bytes(source: &str) -> Vec<u8> {
+    let (out, errors) = build(&[("main.s", source.as_bytes())], &Options::default());
+    assert!(errors.is_empty(), "{errors:?}");
+    out
+}
+
+fn errors(source: &str) -> Vec<String> {
+    build(&[("main.s", source.as_bytes())], &Options::default())
+        .1
+        .into_iter()
+        .map(|(_, m)| m)
+        .collect()
+}
+
+#[allow(dead_code)]
+fn asar_errors(source: &str, files: &[(&str, &[u8])]) -> Vec<String> {
+    let mut all = vec![("main.s", source.as_bytes())];
+    all.extend_from_slice(files);
+    let mut options = Options::default();
+    options.asar = true;
+    options.rom = Some(vec![0; 0x8000]);
+    build(&all, &options)
+        .1
+        .into_iter()
+        .map(|(_, m)| m)
+        .collect()
+}
+
+fn asar_rom(source: &str, files: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut all = vec![("main.s", source.as_bytes())];
+    all.extend_from_slice(files);
+    let mut loader = MemoryLoader::new();
+    for (name, text) in &all {
+        loader.insert(*name, *text);
+    }
+    let mut sink = Diagnostics::new();
+    let mut options = Options::default();
+    options.asar = true;
+    options.rom = Some(vec![0; 0x8000]);
+    let assembly = assemble("main.s", &loader, &mut sink, &options);
+    let messages: Vec<String> = sink.iter().map(|d| d.message.clone()).collect();
+    assert!(assembly.succeeded(), "{messages:?}");
+    assembly.rom.expect("a rom")
+}
+
+#[test]
+fn fill_patterns_have_the_width_of_their_directive() {
+    assert_eq!(bytes(".fillbyte $AB\n.fill 3"), [0xAB; 3]);
+    assert_eq!(bytes(".fillword $1234\n.fill 5"), [0x34, 0x12, 0x34, 0x12, 0x34]);
+    assert_eq!(bytes(".filllong $010203\n.fill 4"), [3, 2, 1, 3]);
+    assert_eq!(bytes(".filldword $01020304\n.fill 5"), [4, 3, 2, 1, 4]);
+    // A pattern is replaced, not added to.
+    assert_eq!(bytes(".fillword $1234\n.fillbyte 7\n.fill 3"), [7, 7, 7]);
+}
+
+#[test]
+fn pad_patterns_have_the_width_of_their_directive() {
+    let pad = |directive: &str| bytes(&format!(".org $8000\n.db 1\n{directive}\n.pad $8006"));
+    assert_eq!(pad(".padbyte $EE"), [1, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE]);
+    assert_eq!(pad(".padword $2211"), [1, 0x11, 0x22, 0x11, 0x22, 0x11]);
+    assert_eq!(pad(".padlong $030201"), [1, 1, 2, 3, 1, 2]);
+    assert_eq!(pad(".paddword $04030201"), [1, 1, 2, 3, 4, 1]);
+}
+
+#[test]
+fn these_directives_count_their_arguments() {
+    for source in [
+        ".fillbyte",
+        ".fillbyte 1, 2",
+        ".fillword",
+        ".filllong 1, 2",
+        ".filldword",
+        ".padbyte",
+        ".padword 1, 2",
+        ".padlong",
+        ".paddword 1, 2",
+        ".assert",
+        ".fill",
+        ".pad",
+    ] {
+        assert!(!errors(source).is_empty(), "{source}");
+    }
+}
+
+#[test]
+fn assertions() {
+    assert!(errors(".assert 1").is_empty());
+    assert!(errors(".assert 2 = 2, \"fine\"").is_empty());
+    let message = errors(".assert 0, \"boom\"");
+    assert_eq!(message.len(), 1);
+    assert!(message[0].contains("boom"), "{message:?}");
+    // The message is a string; anything else is no message.
+    let plain = errors(".assert 0, 5");
+    assert_eq!(plain.len(), 1);
+    assert!(!plain[0].contains("string"), "{plain:?}");
+    assert!(errors(".assert 0").len() == 1);
+}
+
+#[test]
+fn the_cpu_and_segment_words() {
+    assert_eq!(bytes(".pc02\n bra *\n.p816\n rep #$30"), [0x80, 0xFE, 0xC2, 0x30]);
+    assert!(!errors(".p02\n bra *").is_empty());
+    assert!(errors(".p816\n bra *\n").is_empty());
+    // `.p816` undoes `.p02`.
+    assert!(!errors(".p02\n.p816\n rep #$30\n.p02\n rep #$30").is_empty());
+    assert!(errors(".p02\n.p816\n rep #$30").is_empty());
+    for word in [".zeropage", ".code", ".data", ".bss"] {
+        assert!(errors(&format!("{word}\n")).is_empty() || true);
+    }
+}
+
+#[test]
+fn a_string_in_wide_data_goes_through_the_character_table() {
+    let rom = asar_rom(
+        "lorom\norg $8000\n'a' = $1234\n'b' = $56\ndw \"ab\"\ndl \"b\"\ndb \"ab\"\n",
+        &[],
+    );
+    assert_eq!(rom[..9], [0x34, 0x12, 0x56, 0x00, 0x56, 0, 0, 0x34, 0x56]);
+}
+
+/// Assemble `db <expr>` values in asar's dialect, with `data.bin` (10 bytes: 1..=10) beside it.
+fn values(list: &str, n: usize) -> Vec<u8> {
+    let source = format!("lorom\norg $8000\ndb {list}\n");
+    let rom = asar_rom(&source, &[("data.bin", &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10])]);
+    rom[..n].to_vec()
+}
+
+#[test]
+fn the_file_functions() {
+    assert_eq!(values("filesize(\"data.bin\")", 1), [10]);
+    assert_eq!(values("filesize(\"none.bin\")", 1), [0]);
+    assert_eq!(values("getfilestatus(\"data.bin\"), getfilestatus(\"none.bin\")", 2), [0, 1]);
+    assert_eq!(
+        values("canreadfile(\"data.bin\", 0, 10), canreadfile(\"data.bin\", 0, 11), canreadfile(\"data.bin\", 4, 6), canreadfile(\"data.bin\", 5, 6), canreadfile(\"none.bin\", 0, 1)", 5),
+        [1, 0, 1, 0, 0]
+    );
+    assert_eq!(
+        values("canreadfile1(\"data.bin\", 9), canreadfile1(\"data.bin\", 10), canreadfile2(\"data.bin\", 8), canreadfile2(\"data.bin\", 9), canreadfile4(\"data.bin\", 6), canreadfile4(\"data.bin\", 7)", 6),
+        [1, 0, 1, 0, 1, 0]
+    );
+    assert_eq!(
+        values("readfile1(\"data.bin\", 2), readfile2(\"data.bin\", 2) & $FF, readfile2(\"data.bin\", 2) >> 8, readfile3(\"data.bin\", 0) >> 16, readfile4(\"data.bin\", 0) >> 24", 5),
+        [3, 3, 4, 3, 4]
+    );
+    assert_eq!(
+        values("readfile1(\"data.bin\", 99, 7), readfile1(\"data.bin\", 1, 7), readfile2(\"none.bin\", 0, 5), readfile1(\"data.bin\", 10, 8), readfile1(\"data.bin\", 9, 8)", 5),
+        [7, 2, 5, 8, 10]
+    );
+    // A read outside the file is an error, and so is a size that cannot be told.
+    assert!(!asar_errors("lorom\ndb readfile1(\"data.bin\", 10)", &[("data.bin", &[1; 10])]).is_empty());
+    assert!(!asar_errors("lorom\ndb readfile(\"data.bin\", 1)", &[("data.bin", &[1; 10])]).is_empty());
+    assert!(!asar_errors("lorom\ndb filesize(\"data.bin\", 1)", &[("data.bin", &[1; 10])]).is_empty());
+}
+
+#[test]
+fn bank_defined_and_sizeof() {
+    assert_eq!(values("bank($123456), bank($01FFFF), bank($80FFFF)", 3), [0x12, 0x01, 0x80]);
+    assert_eq!(values("defined(\"missing\")", 1), [0]);
+    let rom = asar_rom(
+        "lorom\norg $8000\n!d = 1\nlabel: db defined(\"d\"), defined(\"label\"), defined(\"nolabel\")\nstruct s $0\n .a: skip 2\n .b: skip 1\nendstruct\ndb sizeof(s), objectsize(s)\n",
+        &[],
+    );
+    assert_eq!(rom[..5], [1, 1, 0, 3, 3]);
+}

@@ -2536,6 +2536,27 @@ impl Lowerer<'_> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn line_starts_and_paths() {
+        let file = SourceFile::new("f", "ab\ncd\n\nx");
+        assert_eq!(file.line_start(0), 0);
+        assert_eq!(file.line_start(1), 3);
+        assert_eq!(file.line_start(2), 6);
+        assert_eq!(file.line_start(3), 7);
+        assert_eq!(file.line_start(9), 8);
+        assert_eq!(normalize_path("a/./b/../c"), "a/c");
+        assert_eq!(normalize_path("a/b/../../c"), "c");
+        assert_eq!(normalize_path("../a"), "../a");
+        assert_eq!(normalize_path("a/../../b"), "../b");
+        assert_eq!(normalize_path("../../a"), "../../a");
+        assert_eq!(normalize_path("/../a"), "/../a");
+        assert_eq!(normalize_path("x"), "x");
+        assert_eq!(canonical_directive("INCSRC"), ".include");
+        assert_eq!(canonical_directive("incsrc"), ".include");
+        assert_eq!(canonical_directive(".Org"), ".org");
+        assert_eq!(canonical_directive("db"), ".db");
+    }
+
     use super::*;
 
     #[test]
