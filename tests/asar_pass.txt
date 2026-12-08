@@ -3,6 +3,7 @@
 32bitvalues.asm
 advanced-prints.asm
 arch-65816.asm
+arch-spc700.asm
 assert-fail.asm
 assert-pass.asm
 autoclean.asm
@@ -18,6 +19,7 @@ builtindefinespass.asm
 commabrokenquotes.asm
 datasize.asm
 datasize_freespace.asm
+db-spc.asm
 dd.asm
 define-quotes.asm
 divbyforwardtable.asm
@@ -55,6 +57,7 @@ multiprot.asm
 namespaces.asm
 nesteddefines.asm
 nestedpushpcfreespace.asm
+opcodesize.asm
 optimization-warn.asm
 optimizer.asm
 prot.asm
@@ -69,6 +72,7 @@ sa1bankswitch.asm
 sa1freespace.asm
 setlabel.asm
 sfxfreespace.asm
+spcsynonyms.asm
 std.asm
 structs.asm
 tablefiles.asm

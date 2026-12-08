@@ -631,3 +631,36 @@ special cases (width tracking, `mvn`, asar pseudo-ops) that do not generalise. I
 - Estimate: 1,200 to 1,800 lines with tests, of which the seam is about 250. The risk is in step 1: if
   `lower.rs` and `asm.rs` assume `Item::Instr` more than this survey shows, that step grows. Steps 2 to 4
   are table work.
+
+### Decisions made while building (for review)
+
+Made without asking, while the work was unattended. Each is easy to change.
+
+1. **Seam, not a trait.** As designed above. `Item::Fields` is the only new item in `asm.rs`;
+   `src/arch.rs` holds `Arch`, `Template`/`Field` and the shared pattern matcher; each CPU is a
+   module. Phase 1 went straight to the full SPC700 table rather than a toy CPU, so the seam is
+   tested by something real.
+2. **Raw operands.** In non-65816 mode the parser keeps the operand as an `OperandRaw` node (the
+   rest of the line). The parser follows a `.arch` directive itself, because a native file is parsed
+   whole before it is lowered; the lowerer also tells the parse cache (`raw`) so that macro bodies
+   and asar's chunks are read as the CPU in force when they run. The cache keeps separate maps.
+3. **Operand syntax is asar's** (`mov a,($12)+y`, `(x+)` for `(X)+`, `set1 $12.3`, `bbs $12.3,label`,
+   `or1 c,!$12.3`), and `(x)+` is an error that says to write `(x+)`. Native files use the same
+   syntax; there is no second one.
+4. **Short or long.** In native mode the value decides (known and 0..255 is a direct page address; a
+   value not known yet is taken as short and grows if it must, the same floor mechanism the 65816
+   uses). In asar mode asar's rule: a number written with up to two digits is short, anything with a
+   name in it is long. `.b` / `.w` force either. In an object, an imported or section-relative
+   address is as wide as it was declared.
+5. **Out-of-range bytes.** A byte operand that does not fit is an error in native mode; asar only
+   warns and keeps the low byte, so asar mode does the same (and says nothing, since warnings are
+   not reported for it yet). A bit instruction's address must fit 13 bits (error in both).
+6. **Relative branches.** Native: the target minus the end of the instruction, -128..127, else
+   E0015. asar: a branch operand written as a number of up to two digits is the displacement itself
+   (asar's rule for these, but not for `bbs`/`bbc`, which always compute it). In an object, a branch
+   to another section or an import is left to the linker as a `Branch` relocation.
+7. **`tcall n` and bit numbers must be written out** (a number, not a name), because the number
+   chooses the opcode and is read before expressions are evaluated.
+8. **`arch spc700-raw`** (deprecated in asar) means `arch spc700` plus `norom`.
+9. **Found on the way: `adc.b #1` / `adc.w #1`** in asar mode fix the width of an immediate
+   (8 or 16 bits), which the 65816 path ignored. `opcodesize.asm` found it, and passes now.

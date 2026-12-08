@@ -66,6 +66,8 @@ pub enum SyntaxKind {
     OperandIndirectLong,
     /// `expr,expr` (MVN, MVP)
     OperandBlockMove,
+    /// The rest of the line, as written: an operand in the syntax of another CPU.
+    OperandRaw,
     /// A `<`, `!` or `>` that forces the operand size.
     SizePrefix,
     Literal,
@@ -83,7 +85,7 @@ pub enum SyntaxKind {
 
 impl SyntaxKind {
     /// Every kind, in declaration order (`ALL[k as usize] == k`).
-    pub const ALL: [SyntaxKind; 59] = {
+    pub const ALL: [SyntaxKind; 60] = {
         use SyntaxKind::*;
         [
             Whitespace,
@@ -136,6 +138,7 @@ impl SyntaxKind {
             OperandIndirect,
             OperandIndirectLong,
             OperandBlockMove,
+            OperandRaw,
             SizePrefix,
             Literal,
             NameRef,

@@ -1014,8 +1014,27 @@ impl Lowerer<'_> {
                 }
                 return;
             }
-            "warnings" | "check" | "asar" | "warn" | "print" | "arch" | "includeonce"
-            | "pushtable" | "pulltable" | "cleartable" => {
+            "arch" => {
+                let name = rest.trim();
+                let Some(arch) = crate::arch::Arch::parse(name) else {
+                    self.error(
+                        "E0003",
+                        format!("`arch {name}`: the CPUs are 65816, spc700 and superfx"),
+                        Some(loc),
+                    );
+                    return;
+                };
+                // What came before is read as the old CPU's.
+                self.flush(ctx, current);
+                self.set_arch(arch);
+                if name.eq_ignore_ascii_case("spc700-raw") {
+                    // The deprecated form: code that goes into the file as it is.
+                    self.asar_statement(ctx, "norom", line, current, depth + 1);
+                }
+                return;
+            }
+            "warnings" | "check" | "asar" | "warn" | "print" | "includeonce" | "pushtable"
+            | "pulltable" | "cleartable" => {
                 if matches!(word.as_str(), "pushtable" | "pulltable" | "cleartable") {
                     self.flush(ctx, current); // what came before used the old table
                 }

@@ -7,6 +7,7 @@ use std::rc::Rc;
 
 use rowan::{NodeOrToken, TextRange};
 
+use crate::arch::Arch;
 use crate::diag::{Diagnostic, DiagnosticSink, FileId, Span};
 use crate::expr::{BinOp, Env, Expr, UnOp, parse_number, unescape};
 use crate::lexer::lex;
@@ -28,6 +29,10 @@ mod asar;
 #[derive(Default)]
 pub(crate) struct ParseCache {
     parsed: HashMap<String, Parse>,
+    /// The same for text read as another CPU's (see `parser::parse_arch`).
+    parsed_raw: HashMap<String, Parse>,
+    /// Instructions' operands are kept as text: the CPU is not the 65816.
+    pub raw: bool,
     /// Read asar's dialect.
     pub asar: bool,
     /// asar: the ROM being patched, for `read1()` and the like while reading.
@@ -45,11 +50,17 @@ impl ParseCache {
     }
 
     fn parse(&mut self, text: &str) -> Parse {
-        if let Some(found) = self.parsed.get(text) {
+        let raw = self.raw;
+        let map = if raw {
+            &mut self.parsed_raw
+        } else {
+            &mut self.parsed
+        };
+        if let Some(found) = map.get(text) {
             return found.clone();
         }
-        let parsed = crate::parser::parse_with(text, self.asar);
-        self.parsed.insert(text.to_string(), parsed.clone());
+        let parsed = crate::parser::parse_arch(text, self.asar, raw);
+        map.insert(text.to_string(), parsed.clone());
         parsed
     }
 }
@@ -251,11 +262,27 @@ pub(crate) enum Item {
     Width(WidthChange),
     /// `.p02` / `.pc02` / `.p816`: the instruction set from here on.
     Cpu(CpuLevel),
+    /// An instruction of another CPU (`arch`): the ways it can be encoded, smallest first.
+    Fields(Vec<Candidate>),
     /// Where this is, for a read-time `.if` that asked for `*`: the assembler notes the address
     /// and the next round of reading uses it.
     Probe(usize),
     Bytes(Vec<u8>),
     Instr(Instr),
+}
+
+/// One encoding of an instruction of another CPU, with its operand expressions read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Candidate {
+    pub bytes: Vec<u8>,
+    pub fields: Vec<CandidateField>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CandidateField {
+    pub expr: Expr,
+    pub width: u8,
+    pub kind: crate::arch::FieldKind,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -279,7 +306,9 @@ pub(crate) fn lower(
     probes: &HashMap<usize, i64>,
     cache: &mut ParseCache,
 ) -> Lowered {
+    cache.raw = false;
     let mut lowerer = Lowerer {
+        arch: Arch::default(),
         loader,
         sink,
         files: Vec::new(),
@@ -492,6 +521,8 @@ struct Lowerer<'a> {
     eq_aliases: HashSet<String>,
     expansions: usize,
     expansion_depth: usize,
+    /// The CPU the instructions are for (`arch`).
+    arch: Arch,
     /// asar's `!defines` (text), `macro`s and `function`s.
     defines: HashMap<String, String>,
     asar_macros: HashMap<String, asar::AsarMacro>,
@@ -1414,6 +1445,79 @@ impl Lowerer<'_> {
 
     // --- instructions ---
 
+    /// From here on the instructions are for `arch`.
+    pub(super) fn set_arch(&mut self, arch: Arch) {
+        self.arch = arch;
+        self.cache.raw = arch != Arch::W65816;
+    }
+
+    /// An instruction of the SPC700 or the Super FX: its operand is text, which the CPU's module
+    /// reads; what comes back is the ways to encode it, with the expressions read here.
+    fn other_cpu(&mut self, node: &SyntaxNode, mnemonic: &str, loc: Loc) -> Option<Item> {
+        let suffix = match token_of(node, SyntaxKind::DotIdent) {
+            None => None,
+            Some(t) => match t.text().to_ascii_lowercase().as_str() {
+                ".b" => Some(1),
+                ".w" => Some(2),
+                other => {
+                    self.error(
+                        "E0003",
+                        format!("unknown size suffix `{other}` (use .b or .w)"),
+                        Some(loc),
+                    );
+                    return None;
+                }
+            },
+        };
+        let operand = node
+            .children()
+            .find(|c| c.kind() == SyntaxKind::OperandRaw)
+            .map(|c| c.text().to_string())
+            .unwrap_or_default();
+        let templates = match crate::arch::encode(self.arch, mnemonic, suffix, operand.trim()) {
+            Ok(templates) => templates,
+            Err(message) => {
+                self.error("E0014", message, Some(loc));
+                return None;
+            }
+        };
+        let mut candidates = Vec::new();
+        for template in templates {
+            let mut fields = Vec::new();
+            for field in template.fields {
+                fields.push(CandidateField {
+                    expr: self.expr_text(&field.src, loc)?,
+                    width: field.width,
+                    kind: field.kind,
+                });
+            }
+            candidates.push(Candidate {
+                bytes: template.bytes,
+                fields,
+            });
+        }
+        Some(Item::Fields(candidates))
+    }
+
+    /// An expression written as text (the part of an operand that a CPU module cut out).
+    fn expr_text(&mut self, text: &str, loc: Loc) -> Option<Expr> {
+        let saved = std::mem::replace(&mut self.cache.raw, false);
+        let dot = if self.cache.asar { "" } else { "." };
+        let parsed = self.cache.parse(&format!("{dot}db {text}\n"));
+        self.cache.raw = saved;
+        if !parsed.errors.is_empty() {
+            self.error("E0003", format!("`{text}` is not an expression"), Some(loc));
+            return None;
+        }
+        let syntax = parsed.syntax();
+        let expr = syntax
+            .descendants()
+            .find(|n| n.kind() == SyntaxKind::Directive)?
+            .children()
+            .next()?;
+        self.expr(&expr, loc)
+    }
+
     fn instruction(&mut self, node: &SyntaxNode, loc: Loc) -> Option<Item> {
         let name = first_significant(node)?;
         if self.macros.contains_key(&name.text().to_ascii_lowercase()) {
@@ -1421,6 +1525,9 @@ impl Lowerer<'_> {
             let args = operand.map_or_else(Vec::new, |o| Self::split_args(&o.text().to_string()));
             self.invoke(name.text(), args, loc);
             return None;
+        }
+        if self.arch != Arch::W65816 {
+            return self.other_cpu(node, name.text(), loc);
         }
         let Some(resolved) = names::lookup(name.text()) else {
             self.error(
@@ -1734,6 +1841,19 @@ impl Lowerer<'_> {
         let args: Vec<SyntaxNode> = node.children().collect();
         if name == ".define" {
             self.define(node, loc);
+            return None;
+        }
+        if name == ".arch" {
+            let text = node.text().to_string();
+            let wanted = text.trim_start().get(5..).unwrap_or("").trim();
+            match Arch::parse(wanted) {
+                Some(arch) => self.set_arch(arch),
+                None => self.error(
+                    "E0003",
+                    format!("`.arch {wanted}`: the CPUs are 65816, spc700 and superfx"),
+                    Some(loc),
+                ),
+            }
             return None;
         }
         // One file is one program, so there is nothing to link: these only say what other files

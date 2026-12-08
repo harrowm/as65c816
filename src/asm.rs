@@ -12,13 +12,14 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use m65c816_isa::level::CpuLevel;
 use m65c816_isa::opcodes::{Mnemonic, Mode, opcode_for};
 
+use crate::arch::FieldKind;
 use crate::diag::{Diagnostic, DiagnosticSink, Diagnostics, Severity};
 use crate::encode::encode;
 use crate::expr::{BinOp, Env, EvalError, Expr};
 use crate::layout::Layout;
 use crate::lower::{
-    DataItem, Index, IndirectKind, Instr, Item, LinkKind, Loc, Operand, ParseCache, SourceFile,
-    Stmt, WidthChange, lower,
+    Candidate, DataItem, Index, IndirectKind, Instr, Item, LinkKind, Loc, Operand, ParseCache,
+    SourceFile, Stmt, WidthChange, lower,
 };
 use crate::object::{AddrSize, Ex, Export, Import, Object, Reloc, RelocKind, Section};
 use crate::opcodes_ext::Force;
@@ -1223,7 +1224,159 @@ impl<'a> Pass<'a> {
             Item::Space { count, fill } => self.space(count, fill.as_ref(), loc),
             Item::Align { boundary, fill } => self.align(boundary, fill.as_ref(), loc),
             Item::Instr(instr) => self.instruction(index, instr, loc),
+            Item::Fields(candidates) => self.fields(index, candidates, loc),
         }
+    }
+
+    /// An expression's value without reporting anything: for choosing between encodings, before
+    /// the one chosen is evaluated (and any mistake in it reported) for real.
+    fn peek(&self, expr: &Expr) -> Option<(i64, bool)> {
+        let funcs = |name: &str, args: &[i64]| self.rom_function(name, args);
+        let env = Env {
+            symbols: &self.symbols,
+            pc: self.pc,
+            lenient: !self.last,
+            funcs: Some(&funcs),
+        };
+        let mut unresolved = false;
+        expr.eval(&env, &mut unresolved)
+            .ok()
+            .map(|value| (value, unresolved))
+    }
+
+    /// Is this operand a short one (a byte)? asar goes by how it is written: a number of up to
+    /// two digits, anything with a name in it being a long one. Otherwise the value decides, and a
+    /// value not known yet is taken to be short (it will grow if it must).
+    fn is_short(&self, expr: &Expr) -> bool {
+        // In an object an address is as wide as it was declared (`.importzp` is a byte).
+        if let Some(class) = self.hints(expr).fixed_class {
+            return class == 0;
+        }
+        let Some((value, unresolved)) = self.peek(expr) else {
+            return true;
+        };
+        if self.asar {
+            return !expr.any_name(&|_| true)
+                && (0..=0xFF).contains(&value)
+                && expr.literal_digits().is_none_or(|d| d <= 2);
+        }
+        unresolved || (0..=0xFF).contains(&value)
+    }
+
+    /// An instruction of another CPU: the first encoding whose byte operands are bytes (and not
+    /// before the one an earlier round needed), then its operands evaluated and written.
+    fn fields(&mut self, index: usize, candidates: &[Candidate], loc: Loc) {
+        let Some(last) = candidates.len().checked_sub(1) else {
+            return;
+        };
+        let mut pick = usize::from(self.floors[index]).min(last);
+        while pick < last
+            && !candidates[pick]
+                .fields
+                .iter()
+                .filter(|f| f.kind == FieldKind::Value && f.width == 1)
+                .all(|f| self.is_short(&f.expr))
+        {
+            pick += 1;
+        }
+        if pick as u8 > self.floors[index] {
+            self.floors[index] = pick as u8;
+            self.grew = true;
+        }
+        let cand = &candidates[pick];
+        let length: usize = cand.bytes.len()
+            + cand
+                .fields
+                .iter()
+                .map(|f| usize::from(f.width))
+                .sum::<usize>();
+        let next = self.pc + length as i64;
+        let mut bytes = cand.bytes.clone();
+        for field in &cand.fields {
+            let Some((value, unresolved)) = self.eval(&field.expr, loc) else {
+                self.pc += length as i64;
+                return;
+            };
+            let at = bytes.len();
+            let bits = 8 * u32::from(field.width);
+            let reloc = self.object && self.mentions_address(&field.expr);
+            let word = match field.kind {
+                FieldKind::Value => {
+                    let fits = (-(1i64 << (bits - 1))..(1i64 << bits)).contains(&value);
+                    // asar writes the low byte of one that is too big (and warns).
+                    if !fits && !unresolved && !(self.asar && field.width == 1) && !reloc {
+                        self.error(
+                            "E0012",
+                            format!("{value} does not fit in a {}-byte operand", field.width),
+                            loc,
+                        );
+                    }
+                    if reloc {
+                        let kind = if field.width == 2 {
+                            RelocKind::Address
+                        } else {
+                            RelocKind::Value
+                        };
+                        let ex = self.to_ex(&field.expr);
+                        self.relocate(at as i64, field.width, kind, ex, loc);
+                        0
+                    } else {
+                        value
+                    }
+                }
+                FieldKind::Rel { short_is_distance } => {
+                    let external = reloc && self.external(&field.expr);
+                    if external {
+                        let end = Ex::Section(self.cur as u32, next);
+                        let ex = Ex::Binary(
+                            BinOp::Sub,
+                            Box::new(self.to_ex(&field.expr)),
+                            Box::new(end),
+                        );
+                        self.relocate(at as i64, 1, RelocKind::Branch, ex, loc);
+                        0
+                    } else {
+                        let distance =
+                            if short_is_distance && self.asar && self.is_short(&field.expr) {
+                                value
+                            } else {
+                                value - next
+                            };
+                        if !unresolved && !(-128..=127).contains(&distance) {
+                            self.error(
+                                "E0015",
+                                format!(
+                                    "the branch target is {distance} bytes away but this reaches only -128..127"
+                                ),
+                                loc,
+                            );
+                        }
+                        distance
+                    }
+                }
+                FieldKind::MemBit(bit) => {
+                    if reloc {
+                        self.error(
+                            "E0003",
+                            "an address with a bit number must be a constant in an object file",
+                            loc,
+                        );
+                    }
+                    if !unresolved && !(0..0x2000).contains(&value) {
+                        self.error(
+                            "E0012",
+                            format!(
+                                "${value:X} is outside the 13 bits of address a bit instruction has"
+                            ),
+                            loc,
+                        );
+                    }
+                    (value & 0x1FFF) | i64::from(bit) << 13
+                }
+            };
+            bytes.extend((0..field.width).map(|i| (word >> (8 * i)) as u8));
+        }
+        self.emit(&bytes, loc);
     }
 
     fn data(&mut self, width: u8, items: &[DataItem], loc: Loc) {
@@ -1407,9 +1560,15 @@ impl<'a> Pass<'a> {
             && let Operand::Immediate(expr) = &instr.operand
         {
             // A number is as wide as it was written; anything with a name in it is 16 bits.
-            let wide = expr.literal_digits().is_some_and(|d| d > 2)
-                || !(-128..=255).contains(&chosen.operand)
-                || expr.any_name(&|_| true);
+            let wide = match instr.suffix {
+                // `adc.b #1` and `adc.w #1` say how wide the operand is.
+                Some(force) => force != Force::Direct,
+                None => {
+                    expr.literal_digits().is_some_and(|d| d > 2)
+                        || !(-128..=255).contains(&chosen.operand)
+                        || expr.any_name(&|_| true)
+                }
+            };
             match chosen.mode {
                 Mode::ImmediateM => m8 = !wide,
                 Mode::ImmediateX => x8 = !wide,
