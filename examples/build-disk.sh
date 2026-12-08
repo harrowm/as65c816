@@ -35,8 +35,8 @@ done
 
 asm=${AS65C816:-}
 if [ -z "$asm" ]; then
-  if [ -x "$root/target/release/as65c816" ]; then asm="$root/target/release/as65c816"
-  else (cd "$root" && cargo build --release -q) && asm="$root/target/release/as65c816"; fi
+  # Always build: an old binary would not know the layout options these examples use.
+  (cd "$root" && cargo build --release -q) && asm="$root/target/release/as65c816"
 fi
 
 work=$(mktemp -d)
