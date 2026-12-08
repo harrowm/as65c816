@@ -25,6 +25,10 @@ SHR_BASE    = $E12000       ; Bank $E1 Super Hi-Res Pixel Buffer (32,000 bytes)
 SHR_SCB     = $E19D00       ; Scanline Control Bytes (200 bytes)
 SHR_PAL     = $E19E00       ; Color Palettes (16 palettes * 32 bytes)
 
+CENTRE_X    = 160           ; The middle of the 320 x 200 screen
+CENTRE_Y    = 100
+HALF_SIZE   = 45            ; Half the width of the cube
+
 ; ----------------------------------------------------------------------------
 ; Zero Page / Direct Page Variables ($00 - $59)
 ; ----------------------------------------------------------------------------
@@ -103,6 +107,127 @@ old:        .res 2
         sta px
         lda ProjY,x
         sta py
+.endmacro
+
+; ----------------------------------------------------------------------------
+; Macros (all 16-bit unless it says otherwise)
+; ----------------------------------------------------------------------------
+.macro neg                          ; A = -A
+        eor #$FFFF
+        inc a
+.endmacro
+
+.macro asl_n count                  ; shift A left `count` times
+        .repeat count
+        asl a
+        .endrepeat
+.endmacro
+
+.macro asr                          ; shift A right, keeping the sign
+        cmp #$8000
+        ror a
+.endmacro
+
+.macro abs16 var                    ; var = |var|
+        lda var
+        bpl @positive
+        neg
+        sta var
+@positive:
+.endmacro
+
+.macro mul16 value, trig            ; A = value * trig / 256 (trig is 8.8 fixed point)
+        lda value
+        ldx trig
+        jsr Mul16
+.endmacro
+
+.macro product lhs, rhs             ; A = lhs * rhs (low 16 bits)
+        lda lhs
+        ldx rhs
+        jsr MulS
+.endmacro
+
+.macro minus lhs, rhs               ; A = lhs - rhs
+        lda lhs
+        sec
+        sbc rhs
+.endmacro
+
+.macro diff dest, lhs, rhs          ; dest = lhs - rhs
+        minus lhs, rhs
+        sta dest
+.endmacro
+
+.macro swap_words first, second     ; exchange two words of memory
+        ldx first
+        lda second
+        sta first
+        stx second
+.endmacro
+
+.macro clear_words dest, bytes      ; fill `bytes` bytes at dest (in bank $E1) with 0
+        ldx #$0000
+        lda #$0000
+@loop:  sta dest,x
+        inx
+        inx
+        cpx #bytes
+        bcc @loop
+.endmacro
+
+; Turn (u, v) by `angle`:  u' = u cos - v sin,  v' = u sin + v cos
+.macro rotate angle, u, v
+        lda angle
+        and #$00FF
+        jsr GetSinCos       ; sin_val and cos_val (8.8 fixed point)
+        mul16 u, cos_val
+        sta tmp_a
+        mul16 v, sin_val
+        sta tmp_b
+        diff tmp_a, tmp_a, tmp_b    ; tmp_a = the new u
+        mul16 u, sin_val
+        sta tmp_b
+        mul16 v, cos_val
+        clc
+        adc tmp_b
+        sta v               ; v = the new v
+        lda tmp_a
+        sta u
+.endmacro
+
+; Weak perspective: dest[Y] = centre + coord + (coord * cur_z) / 512
+.macro project coord, centre, dest
+        lda cur_z
+        asl a               ; Scale Z to 8.8 fraction for perspective factor
+        tax
+        lda coord
+        jsr Mul16           ; A = (coord * cur_z * 2) >> 8 = (coord * cur_z) / 128
+        asr                 ; Divide by 4 for subtle depth foreshortening
+        asr
+        clc
+        adc coord
+        clc
+        adc #centre
+        sta dest,y
+.endmacro
+
+; Add an angular velocity to an angle (8-bit)
+.macro advance angle, vel
+        lda angle
+        clc
+        adc vel
+        sta angle
+.endmacro
+
+; A new random angular velocity between -4 and +3 (8-bit)
+.macro new_velocity vel
+        jsr NextRand
+        sep #$20
+        and #$07
+        sec
+        sbc #$04
+        sta vel
 .endmacro
 
 ; ----------------------------------------------------------------------------
@@ -198,14 +323,7 @@ InitSHR:
         ; Set all 200 Scanline Control Bytes (SCB) to $00
         ; ($00 = 320 mode, 16 colors, palette 0, no fill, no interrupt)
         rep #$30
-        ldx #$0000
-        lda #$0000
-@ClearSCB:
-        sta SHR_SCB,x
-        inx
-        inx
-        cpx #200
-        bcc @ClearSCB
+        clear_words SHR_SCB, 200
 
         ; Set Palette 0 colors 0-6 (Format: $0RGB, 4 bits per channel)
         ldx #$0000
@@ -223,14 +341,7 @@ InitSHR:
 ; ============================================================================
 ClearScreen:
         rep #$30
-        ldx #$0000
-        lda #$0000
-@ClearVRAM:
-        sta SHR_BASE,x
-        inx
-        inx
-        cpx #32000
-        bcc @ClearVRAM
+        clear_words SHR_BASE, 32000
         rts
 
 ; ============================================================================
@@ -263,20 +374,9 @@ InitSpans:
 ; ============================================================================
 UpdateRotation:
         sep #$20
-        lda ang_x
-        clc
-        adc vel_x
-        sta ang_x
-
-        lda ang_y
-        clc
-        adc vel_y
-        sta ang_y
-
-        lda ang_z
-        clc
-        adc vel_z
-        sta ang_z
+        advance ang_x, vel_x
+        advance ang_y, vel_y
+        advance ang_z, vel_z
 
         rep #$20
         inc frame_cnt
@@ -285,26 +385,9 @@ UpdateRotation:
         bne @Done
 
         ; Pick new random angular velocities between -4 and +3
-        jsr NextRand
-        sep #$20
-        and #$07
-        sec
-        sbc #$04
-        sta vel_x
-
-        jsr NextRand
-        sep #$20
-        and #$07
-        sec
-        sbc #$04
-        sta vel_y
-
-        jsr NextRand
-        sep #$20
-        and #$07
-        sec
-        sbc #$04
-        sta vel_z
+        new_velocity vel_x
+        new_velocity vel_y
+        new_velocity vel_z
         rep #$20            ; 16-bit A on this path too, as on the branch to @Done
 
 @Done:
@@ -337,137 +420,20 @@ ProjectVertices:
         lda CubeZ,y
         sta cur_z
 
-        ; --- Rotate around X-axis ---
-        ; y' = y*cos(ax) - z*sin(ax)
-        ; z' = y*sin(ax) + z*cos(ax)
-        lda ang_x
-        and #$00FF
-        jsr GetSinCos       ; Sets sin_val and cos_val (8.8 fixed point)
+        ; --- Rotate around X-axis (y and z) ---
+        rotate ang_x, cur_y, cur_z
 
-        lda cur_y
-        ldx cos_val
-        jsr Mul16           ; A = y * cos(ax)
-        sta tmp_a
-        lda cur_z
-        ldx sin_val
-        jsr Mul16           ; A = z * sin(ax)
-        sta tmp_b
-        lda tmp_a
-        sec
-        sbc tmp_b
-        sta tmp_a           ; tmp_a = new Y
+        ; --- Rotate around Y-axis (z and x) ---
+        rotate ang_y, cur_z, cur_x
 
-        lda cur_y
-        ldx sin_val
-        jsr Mul16
-        sta tmp_b
-        lda cur_z
-        ldx cos_val
-        jsr Mul16
-        clc
-        adc tmp_b
-        sta cur_z           ; cur_z = new Z
-        lda tmp_a
-        sta cur_y           ; cur_y = new Y
-
-        ; --- Rotate around Y-axis (rotates Z and X) ---
-        ; z' = z*cos(ay) - x*sin(ay)
-        ; x' = z*sin(ay) + x*cos(ay)
-        lda ang_y
-        and #$00FF
-        jsr GetSinCos
-
-        lda cur_z
-        ldx cos_val
-        jsr Mul16
-        sta tmp_a
-        lda cur_x
-        ldx sin_val
-        jsr Mul16
-        sta tmp_b
-        lda tmp_a
-        sec
-        sbc tmp_b
-        sta tmp_a           ; tmp_a = new Z
-
-        lda cur_z
-        ldx sin_val
-        jsr Mul16
-        sta tmp_b
-        lda cur_x
-        ldx cos_val
-        jsr Mul16
-        clc
-        adc tmp_b
-        sta cur_x           ; cur_x = new X
-        lda tmp_a
-        sta cur_z           ; cur_z = new Z
-
-        ; --- Rotate around Z-axis ---
-        ; x' = x*cos(az) - y*sin(az)
-        ; y' = x*sin(az) + y*cos(az)
-        lda ang_z
-        and #$00FF
-        jsr GetSinCos
-
-        lda cur_x
-        ldx cos_val
-        jsr Mul16
-        sta tmp_a
-        lda cur_y
-        ldx sin_val
-        jsr Mul16
-        sta tmp_b
-        lda tmp_a
-        sec
-        sbc tmp_b
-        sta tmp_a           ; tmp_a = new X
-
-        lda cur_x
-        ldx sin_val
-        jsr Mul16
-        sta tmp_b
-        lda cur_y
-        ldx cos_val
-        jsr Mul16
-        clc
-        adc tmp_b
-        sta cur_y           ; cur_y = new Y
-        lda tmp_a
-        sta cur_x           ; cur_x = new X
+        ; --- Rotate around Z-axis (x and y) ---
+        rotate ang_z, cur_x, cur_y
 
         ; --- Weak Perspective Projection ---
         ; ScreenX = 160 + cur_x + (cur_x * cur_z) / 512
         ; ScreenY = 100 + cur_y + (cur_y * cur_z) / 512
-        lda cur_z
-        asl a               ; Scale Z to 8.8 fraction for perspective factor
-        tax
-        lda cur_x
-        jsr Mul16           ; A = (cur_x * cur_z * 2) >> 8 = (cur_x * cur_z) / 128
-        ; Divide by 4 (arithmetic shift right) for subtle depth foreshortening
-        cmp #$8000
-        ror a
-        cmp #$8000
-        ror a
-        clc
-        adc cur_x
-        clc
-        adc #160            ; Center X on 320-wide screen
-        sta ProjX,y
-        lda cur_z
-        asl a
-        tax
-        lda cur_y
-        jsr Mul16
-        cmp #$8000
-        ror a
-        cmp #$8000
-        ror a
-        clc
-        adc cur_y
-        clc
-        adc #100            ; Center Y on 200-high screen
-        sta ProjY,y
+        project cur_x, CENTRE_X, ProjX
+        project cur_y, CENTRE_Y, ProjY
         iny
         iny
         cpy #16
@@ -503,20 +469,8 @@ Mul16:
         ; Determine sign of result
         eor mul_b
         php                 ; Save N flag (sign of product)
-        ; Abs(A)
-        lda mul_a
-        bpl @PosA
-        eor #$FFFF
-        inc a
-        sta mul_a
-@PosA:
-        ; Abs(X)
-        lda mul_b
-        bpl @PosX
-        eor #$FFFF
-        inc a
-        sta mul_b
-@PosX:
+        abs16 mul_a
+        abs16 mul_b
         lda #$0000          ; Accumulator
         ldy #9              ; The multiplier has at most 9 bits (|X| <= 256)
 @MulLoop:
@@ -533,8 +487,7 @@ Mul16:
         ; Restore sign
         plp
         bpl @DoneMul
-        eor #$FFFF
-        inc a
+        neg
 @DoneMul:
         ply
         rts
@@ -561,34 +514,16 @@ DrawFaces:
         iny
         FetchPoint vc_x, vc_y
 
-        lda vb_x
-        sec
-        sbc va_x
-        sta e1x
-        lda vb_y
-        sec
-        sbc va_y
-        sta e1y
-        lda vc_x
-        sec
-        sbc vb_x
-        sta e2x
-        lda vc_y
-        sec
-        sbc vb_y
-        sta e2y
+        diff e1x, vb_x, va_x
+        diff e1y, vb_y, va_y
+        diff e2x, vc_x, vb_x
+        diff e2y, vc_y, vb_y
 
-        lda e1x
-        ldx e2y
-        jsr MulS
+        product e1x, e2y
         sta prod_a
-        lda e1y
-        ldx e2x
-        jsr MulS
+        product e1y, e2x
         sta tmp_a
-        lda prod_a
-        sec
-        sbc tmp_a           ; A = cross product (small enough not to overflow)
+        minus prod_a, tmp_a ; A = cross product (small enough not to overflow)
         beq @Hidden
         bmi @Hidden
 
@@ -598,10 +533,7 @@ DrawFaces:
         lsr a
         inc a
         sta draw_col
-        asl a
-        asl a
-        asl a
-        asl a
+        asl_n 4
         ora draw_col
         sta col_byte
 
@@ -671,14 +603,8 @@ AddEdge:
         lda line_y1
         cmp line_y0
         bcs @Ordered
-        ldx line_x0         ; Swap the ends so that the edge runs downwards
-        lda line_x1
-        sta line_x0
-        stx line_x1
-        ldx line_y0
-        lda line_y1
-        sta line_y0
-        stx line_y1
+        swap_words line_x0, line_x1     ; Swap the ends so that the edge runs downwards
+        swap_words line_y0, line_y1
 @Ordered:
         lda line_y0
         cmp ymin
@@ -797,14 +723,9 @@ FillSpans:
 PaintSpan:
         ; tmp_a = row * 160 = (row * 128) + (row * 32)
         lda row
-        asl a
-        asl a
-        asl a
-        asl a
-        asl a
+        asl_n 5
         sta tmp_a
-        asl a
-        asl a
+        asl_n 2
         clc
         adc tmp_a
         sta tmp_a
@@ -880,10 +801,20 @@ PaintByte:
 ; Data Tables (Cube Geometry, Faces, Palette, 256-entry Sine Table)
 ; ============================================================================
 .rodata
-; 8 Vertices of a cube centered at (0,0,0) with half-width = 45
-CubeX:  .word $FFD3,  45,  45, $FFD3, $FFD3,  45,  45, $FFD3
-CubeY:  .word $FFD3, $FFD3,  45,  45, $FFD3, $FFD3,  45,  45
-CubeZ:  .word $FFD3, $FFD3, $FFD3, $FFD3,  45,  45,  45,  45
+; The 8 corners of a cube centred on (0,0,0), numbered by their bits: bit 0 (shifted by one: corners
+; 1, 2, 5, 6 are right) is x, bit 1 is y, bit 2 is z. `-HALF_SIZE` for 0, `+HALF_SIZE` for 1.
+.define SIDE(n) (HALF_SIZE * (2 * ((n) .bitand 1) - 1))
+
+CubeX:  .repeat 8, i
+        .word SIDE((i + 1) .shr 1)
+        .endrepeat
+CubeY:  .repeat 8, i
+        .word SIDE(i .shr 1)
+        .endrepeat
+CubeZ:  .repeat 8, i
+        .word SIDE(i .shr 2)
+        .endrepeat
+
 ; 6 Faces: four vertex indices each, counter-clockwise seen from outside the cube
 FaceVerts:
         .byte 4, 5, 6, 7    ; front  (+Z)  red
@@ -892,43 +823,30 @@ FaceVerts:
         .byte 1, 2, 6, 5    ; right  (+X)  yellow
         .byte 0, 1, 5, 4    ; top    (-Y)  magenta
         .byte 3, 7, 6, 2    ; bottom (+Y)  cyan
+
 ; Palette 0, colours 0-6 ($0RGB): black, red, green, blue, yellow, magenta, cyan
+.define RGB(r, g, b) (((r) .shl 8) .bitor ((g) .shl 4) .bitor (b))
 PaletteData:
-        .word $0000, $0F00, $00F0, $000F, $0FF0, $0F0F, $00FF
-; 256-entry Signed 8.8 Fixed-Point Sine Table (sin(i * 2*pi / 256) * 256)
+        .word RGB(0, 0, 0), RGB(15, 0, 0), RGB(0, 15, 0), RGB(0, 0, 15)
+        .word RGB(15, 15, 0), RGB(15, 0, 15), RGB(0, 15, 15)
+
+; 256-entry Signed 8.8 Fixed-Point Sine Table (sin(i * 2*pi / 256) * 256): one quarter turn is
+; listed, and the rest of the turn is that quarter run backwards, then the same again negated.
+.define QUARTER 0, 6, 13, 19, 25, 31, 38, 44, 50, 56, 62, 68, 74, 80, 86, 92, 98, 104, 109, 115, 121, 126, 132, 137, 142, 147, 152, 157, 162, 167, 172, 177, 181, 185, 190, 194, 198, 202, 206, 209, 213, 216, 220, 223, 226, 229, 231, 234, 237, 239, 241, 243, 245, 247, 248, 250, 251, 252, 253, 254, 255, 255, 256, 256, 256
+.define ENTRY(k) .mid(2 * (k), 1, {QUARTER})   ; the k-th of those (the commas count as tokens)
+
 SinTable:
-.word    0,    6,   13,   19,   25,   31,   38,   44
-.word   50,   56,   62,   68,   74,   80,   86,   92
-.word   98,  104,  109,  115,  121,  126,  132,  137
-.word  142,  147,  152,  157,  162,  167,  172,  177
-.word  181,  185,  190,  194,  198,  202,  206,  209
-.word  213,  216,  220,  223,  226,  229,  231,  234
-.word  237,  239,  241,  243,  245,  247,  248,  250
-.word  251,  252,  253,  254,  255,  255,  256,  256
-.word  256,  256,  256,  255,  255,  254,  253,  252
-.word  251,  250,  248,  247,  245,  243,  241,  239
-.word  237,  234,  231,  229,  226,  223,  220,  216
-.word  213,  209,  206,  202,  198,  194,  190,  185
-.word  181,  177,  172,  167,  162,  157,  152,  147
-.word  142,  137,  132,  126,  121,  115,  109,  104
-.word   98,   92,   86,   80,   74,   68,   62,   56
-.word   50,   44,   38,   31,   25,   19,   13,    6
-.word    0,   $FFFA,  $FFF3,  $FFED,  $FFE7,  $FFE1,  $FFDA,  $FFD4
-.word  $FFCE,  $FFC8,  $FFC2,  $FFBC,  $FFB6,  $FFB0,  $FFAA,  $FFA4
-.word  $FF9E, $FF98, $FF93, $FF8D, $FF87, $FF82, $FF7C, $FF77
-.word $FF72, $FF6D, $FF68, $FF63, $FF5E, $FF59, $FF54, $FF4F
-.word $FF4B, $FF47, $FF42, $FF3E, $FF3A, $FF36, $FF32, $FF2F
-.word $FF2B, $FF28, $FF24, $FF21, $FF1E, $FF1B, $FF19, $FF16
-.word $FF13, $FF11, $FF0F, $FF0D, $FF0B, $FF09, $FF08, $FF06
-.word $FF05, $FF04, $FF03, $FF02, $FF01, $FF01, $FF00, $FF00
-.word $FF00, $FF00, $FF00, $FF01, $FF01, $FF02, $FF03, $FF04
-.word $FF05, $FF06, $FF08, $FF09, $FF0B, $FF0D, $FF0F, $FF11
-.word $FF13, $FF16, $FF19, $FF1B, $FF1E, $FF21, $FF24, $FF28
-.word $FF2B, $FF2F, $FF32, $FF36, $FF3A, $FF3E, $FF42, $FF47
-.word $FF4B, $FF4F, $FF54, $FF59, $FF5E, $FF63, $FF68, $FF6D
-.word $FF72, $FF77, $FF7C, $FF82, $FF87, $FF8D, $FF93, $FF98
-.word  $FF9E,  $FFA4,  $FFAA,  $FFB0,  $FFB6,  $FFBC,  $FFC2,  $FFC8
-.word  $FFCE,  $FFD4,  $FFDA,  $FFE1,  $FFE7,  $FFED,  $FFF3,   $FFFA
+        .repeat 256, i
+        .if i <= 64
+        .word ENTRY(i)
+        .elseif i <= 128
+        .word ENTRY(128 - i)
+        .elseif i <= 192
+        .word -ENTRY(i - 128)
+        .else
+        .word -ENTRY(256 - i)
+        .endif
+        .endrepeat
 .bss
 ProjX:  .res 16             ; Projected 2D X coordinates for 8 vertices
 ProjY:  .res 16             ; Projected 2D Y coordinates for 8 vertices
