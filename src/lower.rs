@@ -209,6 +209,8 @@ pub(crate) enum Item {
     /// `autoclean JML label` (opcode 0x5C), `JSL` (0x22) or `dl` (none): free the block the old
     /// ROM pointed to, and point at the new one.
     AutoClean(Option<u8>, Expr),
+    /// asar's `freespacebyte`: the byte that counts as empty, and that freed blocks are filled with.
+    FreeSpaceByte(u8),
     /// `prot a, b`: the blocks that go with this one.
     Prot(Vec<Expr>),
     /// `autoclean address`: free the block at that address.
@@ -1749,6 +1751,7 @@ impl Lowerer<'_> {
                 (0, usize::MAX)
             }
             ".prot" => (1, usize::MAX),
+            ".freespacebyte" => (1, 1),
             ".autoclean" | ".autoclean_jml" | ".autoclean_jsl" | ".autoclean_dl" => (1, 1),
             ".fillbyte" | ".fillword" | ".filllong" | ".filldword" | ".padbyte" | ".padword"
             | ".padlong" | ".paddword" => (1, 1),
@@ -1825,6 +1828,11 @@ impl Lowerer<'_> {
                     align: has("align"),
                     banks: true,
                 })
+            }
+            ".freespacebyte" => {
+                let value = self.expr(&args[0], loc)?;
+                let value = self.known_value(&value, loc)?;
+                Some(Item::FreeSpaceByte(value as u8))
             }
             ".prot" => {
                 let labels: Option<Vec<Expr>> = args.iter().map(|a| self.expr(a, loc)).collect();

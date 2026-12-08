@@ -181,3 +181,34 @@ fn a_rom_with_no_room_at_all() {
     let errors = patch("norom\nfreecode\n db 1\n", vec![1; 0x100]);
     assert!(errors.is_err() || errors.is_ok());
 }
+
+#[test]
+fn freespacebyte_is_what_a_freed_block_is_filled_with() {
+    let rom = patch(
+        "lorom\norg $008000\n autoclean jml code\nfreecode\ncode: lda #$11\n rtl\n",
+        rom_of(0x20_0000),
+    )
+    .unwrap();
+    let tag = tags(&rom)[0];
+    let data = tag + 8;
+    let snes = ((data / 0x8000) << 16) | 0x8000 | (data & 0x7FFF);
+    let free = |byte: &str| {
+        let source = format!("lorom\nfreespacebyte {byte}\nautoclean ${snes:06X}\n");
+        patch(&source, rom.clone()).unwrap()
+    };
+    // The old block, its tag and its data, is the byte; with none given it is zero.
+    let ff = free("$FF");
+    assert!(tags(&ff).is_empty());
+    assert!(ff[tag..tag + 8 + 3].iter().all(|&b| b == 0xFF));
+    let zero = patch(&format!("lorom\nautoclean ${snes:06X}\n"), rom.clone()).unwrap();
+    assert!(zero[tag..tag + 8 + 3].iter().all(|&b| b == 0));
+    // New blocks are put where that byte is: in a ROM of $FF, the free space is found.
+    let mut blank = vec![0xFF; 0x20_0000];
+    blank[..0x8000].fill(0xAA);
+    let placed = patch(
+        "lorom\nfreespacebyte $FF\norg $008000\n jml code\nfreecode\ncode: nop\n rtl\n",
+        blank,
+    )
+    .unwrap();
+    assert_eq!(tags(&placed).len(), 1);
+}

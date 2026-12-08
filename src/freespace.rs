@@ -371,17 +371,19 @@ impl Rom {
 /// Something a patch does to the ROM's free space, in the order it does it.
 #[derive(Clone, Debug)]
 pub enum Event {
-    /// `autoclean address`.
-    Remove(i64),
+    /// `autoclean address`; the old block is filled with `fill`.
+    Remove(i64, u8),
     /// A `freespace` block starts (its number is how many came before).
     Alloc {
         code: bool,
         align: bool,
         banks: bool,
+        /// asar's `freespacebyte`: the byte that counts as empty.
+        fill: u8,
     },
     /// `autoclean JML label` and friends, at this address; `op` is the opcode the old ROM must
     /// have there (none for `dl`).
-    Clean { at: i64, op: Option<u8> },
+    Clean { at: i64, op: Option<u8>, fill: u8 },
 }
 
 /// What the free space events come to.
@@ -405,17 +407,17 @@ pub fn plan(original: &[u8], events: &[(Mapper, Event)], lens: &[usize]) -> Plan
     };
     // The one-word `autoclean` is done before anything else.
     for (mapper, event) in events {
-        if let Event::Remove(at) = event {
+        if let Event::Remove(at, fill) = event {
             rom.mapper = *mapper;
-            rom.remove_rats(*at, 0);
+            rom.remove_rats(*at, *fill);
         }
     }
     let mut pos = Vec::new();
     for (mapper, event) in events {
         rom.mapper = *mapper;
         match event {
-            Event::Remove(_) => {}
-            Event::Clean { at, op } => {
+            Event::Remove(..) => {}
+            Event::Clean { at, op, fill } => {
                 let target = match op {
                     Some(op) => mapper
                         .to_pc(*at)
@@ -429,16 +431,21 @@ pub fn plan(original: &[u8], events: &[(Mapper, Event)], lens: &[usize]) -> Plan
                         .rats_start(target)
                         .is_some_and(|tag| pos.contains(&(tag + 8)));
                     if !reused {
-                        rom.remove_rats(target, 0);
+                        rom.remove_rats(target, *fill);
                     }
                 }
             }
-            Event::Alloc { code, align, banks } => {
+            Event::Alloc {
+                code,
+                align,
+                banks,
+                fill,
+            } => {
                 let len = lens.get(pos.len()).copied().unwrap_or(0);
                 pos.push(if len == 0 {
                     0x8000
                 } else {
-                    rom.get_snes_freespace(len, *code, *align, *banks, 0)
+                    rom.get_snes_freespace(len, *code, *align, *banks, *fill)
                         .unwrap_or(-1)
                 });
             }

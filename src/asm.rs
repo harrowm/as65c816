@@ -398,6 +398,8 @@ struct Pass<'a> {
     free_events: Vec<(Mapper, crate::freespace::Event)>,
     free_len: Vec<usize>,
     free_count: usize,
+    /// asar's `freespacebyte`.
+    free_byte: u8,
     /// asar: the memory map, and the ROM being patched.
     mapper: Mapper,
     /// The ROM file as patched so far (only in the last pass), and as it was.
@@ -543,6 +545,7 @@ impl<'a> Pass<'a> {
             free_events: Vec::new(),
             free_len: Vec::new(),
             free_count: 0,
+            free_byte: 0,
             mapper: Mapper::default(),
             rom: free
                 .rom
@@ -1083,6 +1086,7 @@ impl<'a> Pass<'a> {
                         code: *code,
                         align: *align,
                         banks: *banks,
+                        fill: self.free_byte,
                     },
                 ));
                 let pos = self.free_in.pos.get(id).copied().unwrap_or(0x8000);
@@ -1101,6 +1105,7 @@ impl<'a> Pass<'a> {
                 self.block_banks = *banks;
                 self.block_bytes = 0;
             }
+            Item::FreeSpaceByte(byte) => self.free_byte = *byte,
             Item::Prot(labels) => {
                 if self.prot_end == Some(self.pc) {
                     self.pc -= 5; // over the last one's STOP
@@ -1123,6 +1128,7 @@ impl<'a> Pass<'a> {
                     crate::freespace::Event::Clean {
                         at: self.pc - self.shift,
                         op: *op,
+                        fill: self.free_byte,
                     },
                 ));
                 if let Some(op) = op {
@@ -1133,7 +1139,7 @@ impl<'a> Pass<'a> {
             Item::FreeAt(address) => {
                 if let Some((value, _)) = self.eval(address, loc) {
                     self.free_events
-                        .push((self.mapper, crate::freespace::Event::Remove(value)));
+                        .push((self.mapper, crate::freespace::Event::Remove(value, self.free_byte)));
                 }
             }
             Item::PushBase => self.base_stack.push(self.pc),

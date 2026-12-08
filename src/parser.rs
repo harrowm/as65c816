@@ -91,6 +91,7 @@ const ASAR_DIRECTIVES: &[&str] = &[
     "freecode",
     "freedata",
     "prot",
+    "freespacebyte",
     "autoclean",
     "autoclean_jml",
     "autoclean_jsl",
