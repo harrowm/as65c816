@@ -1201,15 +1201,18 @@ impl<'a> Pass<'a> {
                         match piece {
                             MessagePiece::Text(t) => text.push_str(t),
                             MessagePiece::Number(expr, radix, digits) => {
-                                let Some((value, _)) = self.eval(expr, loc) else {
-                                    return;
+                                // A number that cannot be worked out here (a function this
+                                // assembler does not have) is shown as `?`, not an error.
+                                let Some((value, _)) = self.peek(expr) else {
+                                    text.push('?');
+                                    continue;
                                 };
-                                let shown = match radix {
-                                    16 => format!("{value:X}"),
-                                    2 => format!("{value:b}"),
-                                    _ => value.to_string(),
-                                };
-                                text.push_str(&format!("{shown:0>digits$}"));
+                                text.push_str(&match radix {
+                                    16 => format!("{value:0>digits$X}"),
+                                    2 => format!("{value:0>digits$b}"),
+                                    0 => format!("{:.digits$}", value as f64),
+                                    _ => format!("{value:0>digits$}"),
+                                });
                             }
                         }
                     }

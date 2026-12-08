@@ -452,3 +452,53 @@ fn custom_spcblocks_are_checked_as_asar_checks_them_and_then_refused() {
     // `nspc` can be named.
     assert!(asar("norom\nspcblock $5000 nspc\nnop\nendspcblock\n").is_ok());
 }
+
+#[test]
+fn labels_in_an_spcblock_are_in_a_namespace_of_their_own() {
+    let ok = |text: &str| asar(text).unwrap_or_else(|e| panic!("{text}: {e:?}"));
+    // The same name in the block and outside does not clash.
+    ok("norom\nlab: nop\nspcblock $5000\nlab: nop\nendspcblock\n");
+    // The block sees the program's labels, before and after it.
+    let bytes = ok(
+        "norom\norg 0\nbefore: nop\nspcblock $5000\n call before\n call after\nendspcblock\nafter: nop\n",
+    );
+    // nop, the block's length and address, then `call before` and `call after`.
+    assert_eq!(
+        bytes[..11],
+        [
+            0xEA, 0x06, 0x00, 0x00, 0x50, 0x3F, 0x00, 0x00, 0x3F, 0x0B, 0x00
+        ]
+    );
+    // `execute` names a label in the block.
+    ok("norom\nspcblock $5000\nstart: nop\nendspcblock execute start\n");
+    // The program does not see the block's labels.
+    let error = asar("norom\nspcblock $5000\ninner: nop\nendspcblock\n dw inner\n").unwrap_err();
+    assert!(error.iter().any(|e| e.contains("inner")), "{error:?}");
+    // Two blocks share one namespace, as in asar, so a label cannot be defined in both.
+    let error =
+        asar("norom\nspcblock $5000\nx: nop\nendspcblock\nspcblock $6000\nx: nop\nendspcblock\n")
+            .unwrap_err();
+    assert!(error.iter().any(|e| e.contains("x")), "{error:?}");
+    // Inside a `namespace` the block's labels are in that one, then in the block's.
+    ok("norom\nnamespace n\nspcblock $5000\nin: nop\nendspcblock execute in\nnamespace off\n");
+}
+
+#[test]
+fn some_directives_cannot_be_used_inside_an_spcblock() {
+    for line in [
+        "org $8000",
+        "freecode",
+        "namespace x",
+        "pushns",
+        "lorom",
+        "norom",
+    ] {
+        let error = asar(&format!("norom\nspcblock $5000\n{line}\nendspcblock\n")).unwrap_err();
+        assert!(
+            error
+                .iter()
+                .any(|e| e.contains("while an spcblock is open")),
+            "{line}: {error:?}"
+        );
+    }
+}

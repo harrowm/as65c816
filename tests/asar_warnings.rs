@@ -88,3 +88,21 @@ fn a_value_that_does_not_fit_is_cut_with_a_warning() {
         .is_empty()
     );
 }
+
+#[test]
+fn print_can_show_a_decimal_fraction() {
+    let notes = messages(
+        "print double(1.5), \" \", double(10.340173, 2), \" \", double(3, 1)",
+        Severity::Note,
+    );
+    assert_eq!(notes, ["1.50000 10.34 3.0"]);
+}
+
+#[test]
+fn a_number_that_cannot_be_worked_out_is_shown_as_a_question_mark() {
+    // Not an error: the message is information, and a function this assembler lacks must not stop
+    // a program that asar would assemble.
+    let source = "print \"v=\", nosuchfunction(1)";
+    assert_eq!(messages(source, Severity::Note), ["v=?"]);
+    assert!(messages(source, Severity::Error).is_empty());
+}

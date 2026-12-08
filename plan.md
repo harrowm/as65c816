@@ -736,3 +736,17 @@ Made without asking, while the work was unattended. Each is easy to change.
     argument on a non-custom block, macro missing, not variadic, not three arguments) and then
     refuses it the same way. `spcblock addr nspc` is accepted (it is the default). If asar ever builds
     custom blocks, the place for it is `asar_spcblock` in `src/lower/asar.rs`.
+
+### The namespace inside an `spcblock` (done)
+
+23. **Labels in an `spcblock` are in a namespace of their own**, as asar puts them (`:SPCBLOCK:_`
+    before whatever namespace was in force). The effects, which match asar's: a name defined in the block
+    does not clash with the same name outside; the program cannot see the block's labels (so the block
+    cannot be jumped into from 65816 code by name); a name the block does not define is looked for outside,
+    as in any namespace; `endspcblock execute label` reads its label inside the block; and two blocks
+    share the one namespace, so the same label in both is a redefinition. `org`, `freespace`/`freecode`/
+    `freedata`, `namespace`, `pushns`/`pullns` and the memory-map words are errors inside a block, as in
+    asar. The old namespace comes back at `endspcblock`.
+24. **`print` shows `?`** for a number it cannot work out here (a function this assembler lacks) rather than
+    giving an error: the message is information, and a program asar assembles must not stop because
+    of it. `double(x[,places])` is supported (five places by default); `pc` and `freespaceuse` are not.

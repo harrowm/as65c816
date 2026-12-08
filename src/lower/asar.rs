@@ -1052,6 +1052,18 @@ impl Lowerer<'_> {
                 }
                 return;
             }
+            "org" | "freespace" | "freecode" | "freedata" | "namespace" | "pushns" | "pullns"
+            | "lorom" | "hirom" | "exlorom" | "exhirom" | "sa1rom" | "fullsa1rom" | "sfxrom"
+            | "norom"
+                if !self.spc_blocks.is_empty() =>
+            {
+                self.error(
+                    "E0003",
+                    format!("`{word}` cannot be used while an spcblock is open"),
+                    Some(loc),
+                );
+                return;
+            }
             "spcblock" => {
                 self.flush(ctx, current);
                 return self.asar_spcblock(rest, loc);
@@ -1572,7 +1584,7 @@ impl Lowerer<'_> {
     }
 
     /// The arguments of `print` or `warn`: strings, and numbers (`hex(x)`, `hex(x,4)`, `dec(x)`,
-    /// `bin(x)`, or an expression, which is written in decimal).
+    /// `bin(x)`, `double(x[,places])`, or an expression, which is written in decimal).
     fn message_pieces(&mut self, rest: &str, loc: Loc) -> Option<Vec<MessagePiece>> {
         let mut pieces = Vec::new();
         for arg in Self::split_args(rest) {
@@ -1584,7 +1596,7 @@ impl Lowerer<'_> {
                 continue;
             }
             let lower = arg.to_ascii_lowercase();
-            let call = ["hex", "dec", "bin"].iter().find_map(|f| {
+            let call = ["hex", "dec", "bin", "double"].iter().find_map(|f| {
                 let inner = lower.strip_prefix(f)?.trim_start().strip_prefix('(')?;
                 let inner = inner.strip_suffix(')')?;
                 Some((
@@ -1595,15 +1607,23 @@ impl Lowerer<'_> {
             let (radix, inner) = match call {
                 Some(("hex", inner)) => (16, inner),
                 Some(("bin", inner)) => (2, inner),
+                Some(("double", inner)) => (0, inner),
                 Some((_, inner)) => (10, inner),
                 None => (10, arg.clone()),
             };
             let parts = Self::split_args(&inner);
-            let expr = self.expr_text(parts.first()?, loc)?;
             let digits = match parts.get(1) {
                 Some(d) => d.trim().parse::<usize>().ok()?,
+                None if radix == 0 => 5, // `double`: five places unless told
                 None => 0,
             };
+            if radix == 0
+                && let Ok(float) = parts.first()?.trim().parse::<f64>()
+            {
+                pieces.push(MessagePiece::Text(format!("{float:.digits$}")));
+                continue;
+            }
+            let expr = self.expr_text(parts.first()?, loc)?;
             pieces.push(MessagePiece::Number(expr, radix, digits));
         }
         Some(pieces)
@@ -1658,42 +1678,52 @@ impl Lowerer<'_> {
             return;
         };
         let end = self.spc_open(dest, loc);
-        self.spc_blocks.push((self.arch, end, loc));
+        // Labels in the block are in a namespace of their own (asar: `:SPCBLOCK:_` before the
+        // namespace there was): they do not clash with the program's, and the program does not see
+        // them. Names that are not found in it are looked for outside, as in any namespace.
+        let outer = (self.ns_list.clone(), self.ns_nested);
+        let inner = format!(":SPCBLOCK:_{}", self.asar_prefix());
+        self.ns_list = vec![inner.strip_suffix('_').unwrap_or(&inner).to_string()];
+        self.ns_nested = false;
+        self.spc_blocks.push((self.arch, end, loc, outer));
         self.set_arch(Arch::Spc700);
     }
 
     /// `endspcblock [execute address]`
     fn asar_endspcblock(&mut self, rest: &str, loc: Loc) {
-        let Some((back, end, _)) = self.spc_blocks.pop() else {
+        let Some((back, end, _, outer)) = self.spc_blocks.pop() else {
             self.error("E0003", "`endspcblock` without an `spcblock`", Some(loc));
             return;
         };
         self.spc_close(end, loc);
-        self.set_arch(back);
         let words: Vec<&str> = rest.split_whitespace().collect();
-        match words.as_slice() {
-            [] => {}
-            ["execute", address] => {
-                // The end of the data: a zero length, then where to start.
-                let Some(address) = self.expr_text(address, loc) else {
-                    return;
-                };
-                let word = |e| Item::Data {
-                    width: 2,
-                    items: vec![DataItem::Value(e)],
-                };
-                let zero = Expr::Num {
-                    value: 0,
-                    digits: None,
-                };
-                self.spc_push(loc, word(zero));
-                self.spc_push(loc, word(address));
+        // The address to execute is read inside the block, where its labels are visible.
+        let execute = match words.as_slice() {
+            [] => Some(None),
+            ["execute", address] => self.expr_text(address, loc).map(Some),
+            _ => {
+                self.error(
+                    "E0003",
+                    "`endspcblock` is `endspcblock` or `endspcblock execute address`",
+                    Some(loc),
+                );
+                Some(None)
             }
-            _ => self.error(
-                "E0003",
-                "`endspcblock` is `endspcblock` or `endspcblock execute address`",
-                Some(loc),
-            ),
+        };
+        (self.ns_list, self.ns_nested) = outer;
+        self.set_arch(back);
+        if let Some(Some(address)) = execute {
+            // The end of the data: a zero length, then where to start.
+            let word = |e| Item::Data {
+                width: 2,
+                items: vec![DataItem::Value(e)],
+            };
+            let zero = Expr::Num {
+                value: 0,
+                digits: None,
+            };
+            self.spc_push(loc, word(zero));
+            self.spc_push(loc, word(address));
         }
     }
 
@@ -1757,7 +1787,7 @@ impl Lowerer<'_> {
     /// mistake.
     pub(super) fn asar_spc_finish(&mut self) {
         self.asar_spc_leave_inline();
-        if let Some(&(_, _, loc)) = self.spc_blocks.last() {
+        if let Some(&(_, _, loc, _)) = self.spc_blocks.last() {
             self.error("E0003", "`spcblock` without an `endspcblock`", Some(loc));
         }
     }

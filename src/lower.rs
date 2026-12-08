@@ -546,7 +546,7 @@ struct Lowerer<'a> {
     /// The CPU the instructions are for (`arch`).
     arch: Arch,
     /// asar's `spcblock`s that are open: the CPU to go back to, and the label at the end.
-    spc_blocks: Vec<(Arch, String, Loc)>,
+    spc_blocks: Vec<SpcBlock>,
     /// asar's `arch spc700-inline`, if that is the arch: the label at the end of the block now
     /// open, and the `startpos` to finish with.
     spc_inline: Option<SpcInline>,
@@ -590,11 +590,16 @@ struct Lowerer<'a> {
     struct_pos: i64,
 }
 
+/// An `spcblock` that is open: the CPU to go back to, the label at its end, where it began, and the
+/// namespaces that were in force.
+type SpcBlock = (Arch, String, Loc, (Vec<String>, bool));
+
 /// One part of a `print` or `warn`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MessagePiece {
     Text(String),
-    /// A number: in this radix (2, 10 or 16), at least this many digits.
+    /// A number: in this radix (2, 10 or 16; 0 is a decimal fraction), at least this many digits
+    /// (or this many places).
     Number(Expr, u32, usize),
 }
 
