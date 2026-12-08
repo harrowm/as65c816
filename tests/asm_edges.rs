@@ -6,10 +6,10 @@ use as65c816::output::{OutputFormat, RawBinary};
 use as65c816::source::MemoryLoader;
 use as65c816::{Options, assemble};
 
-fn run(
-    source: &str,
-    options: &Options,
-) -> (Vec<u8>, Vec<(&'static str, String)>, Option<Vec<u32>>) {
+/// The bytes, the errors (code and message), and the alignment of each object section.
+type Run = (Vec<u8>, Vec<(&'static str, String)>, Option<Vec<u32>>);
+
+fn run(source: &str, options: &Options) -> Run {
     let mut loader = MemoryLoader::new();
     loader.insert("main.s", source.as_bytes());
     let mut sink = Diagnostics::new();
