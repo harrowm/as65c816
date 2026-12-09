@@ -477,18 +477,12 @@ RenderFrame:
 
 ; ---- tables, made while assembling ---------------------------------------------------
 
-; sin(i * 2pi/256) * 256, as Bhaskara's integer approximation (within one step): the half turn
-; is 4096 p / (81920 - 4 p), where p = i (128 - i).
-function bhaskara(i) = 4096*(i*(128-i))/(81920-4*(i*(128-i)))
-
+; sin(i * 2pi/256) * 256, rounded. asar works this out itself, in floating point.
+!pi = 3.14159265358979
 SinTable:
-        for i = 0..256
-                if !i < 128
-                        dw bhaskara(!i)
-                else
-                        dw -bhaskara(!i-128)
-                endif
-        endfor
+for i = 0..256
+        dw round(sin(!i*2*!pi/256)*256, 0)
+endfor
 
 ; A colour wheel of 32 steps ($0RGB): each channel is a ramp up, a plateau and a ramp down.
 function channel(phase) = clamp((abs(phase % 192 - 96)-32)*15/32, 0, 15)

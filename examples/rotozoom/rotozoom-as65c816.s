@@ -463,17 +463,11 @@ RenderFrame:
 ; ---- tables, made while assembling ---------------------------------------------------
 rodata
 
-; sin(i * 2pi/256) * 256, as Bhaskara's integer approximation (within one step): the half turn
-; is 4096 p / (81920 - 4 p), where p = i (128 - i).
-define BHASKARA(i) (4096 * ((i) * (128 - (i))) / (81920 - 4 * ((i) * (128 - (i)))))
-
+; sin(i * 2pi/256) * 256, worked out by the assembler's own sin(). `round` goes to the nearest whole
+; number (the ca65 and asar versions of this program hold the same values).
 SinTable:
     repeat 256, i
-        if i < 128
-            word BHASKARA(i)
-        else
-            word -BHASKARA(i - 128)
-        endif
+        word round(sin(i * 2 * 3.14159265358979 / 256) * 256)
     endrepeat
 
 ; A colour wheel of 32 steps ($0RGB): each channel is a ramp up, a plateau and a ramp down.

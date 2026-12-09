@@ -386,10 +386,9 @@ fn rotozoom_screens(program: &[u8], frames: u32) -> (Vec<Vec<u8>>, Vec<u8>) {
     (screens, bus.ram.memory[0x4000..0x5000].to_vec())
 }
 
-/// Bhaskara's approximation, as the programs make their sine table: sin(i * 2pi / 256) * 256.
+/// The sine table the programs make: sin(i * 2pi / 256) * 256, to the nearest whole number.
 fn sine(i: i64) -> i64 {
-    let half = |i: i64| 4096 * (i * (128 - i)) / (81920 - 4 * (i * (128 - i)));
-    if i < 128 { half(i) } else { -half(i - 128) }
+    ((i as f64 * std::f64::consts::TAU / 256.0).sin() * 256.0).round() as i64
 }
 
 /// What the program should draw in frame `n` (the angle is `n`, the zoom position `2n`), worked out
@@ -732,4 +731,15 @@ fn the_native_examples_are_as_the_formatter_writes_them() {
             panic!("{name}:{line} is not as the formatter writes it: run `fmt --dotless --write`");
         }
     }
+}
+
+#[test]
+fn the_native_rotozoomer_works_its_sine_table_out_with_sin() {
+    // The ca65 version lists the same 256 values, and asar's rounds its own sin(): the bytes of
+    // the three programs are compared by the tests above.
+    let source = read("rotozoom", "rotozoom-as65c816.s");
+    assert!(
+        source.contains("round(sin("),
+        "the table is no longer worked out by sin()"
+    );
 }
