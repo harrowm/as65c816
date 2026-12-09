@@ -22,6 +22,7 @@
 
 use rowan::{Checkpoint, GreenNode, GreenNodeBuilder, TextRange, TextSize};
 
+use crate::dialects::Dialect;
 use crate::lexer::{Token, lex};
 use crate::syntax::{SyntaxKind, SyntaxNode};
 
@@ -45,7 +46,7 @@ impl Parse {
 }
 
 pub fn parse(source: &str) -> Parse {
-    parse_with(source, false)
+    parse_with(source, Dialect::Native)
 }
 
 /// The directives asar writes without a dot.
@@ -128,16 +129,16 @@ const ASAR_DIRECTIVES: &[&str] = &[
 
 /// `asar` is the dialect of the asar assembler: a label needs its colon, so an instruction may
 /// start in column 0, and directives have no leading dot.
-pub fn parse_with(source: &str, asar: bool) -> Parse {
-    parse_arch(source, asar, false)
+pub fn parse_with(source: &str, dialect: Dialect) -> Parse {
+    parse_arch(source, dialect, false)
 }
 
 /// As `parse_with`; `raw` is set when the code is for a CPU other than the 65816 (see `arch`): an
 /// instruction's operand is then kept as the text of the line, for that CPU's own reading of it.
 /// (A `.arch` directive in the text changes this as it goes.)
-pub fn parse_arch(source: &str, asar: bool, raw: bool) -> Parse {
+pub fn parse_arch(source: &str, dialect: Dialect, raw: bool) -> Parse {
     let mut parser = Parser {
-        asar,
+        dialect,
         raw,
         tokens: lex(source),
         pos: 0,
@@ -153,7 +154,7 @@ pub fn parse_arch(source: &str, asar: bool, raw: bool) -> Parse {
 }
 
 struct Parser<'a> {
-    asar: bool,
+    dialect: Dialect,
     /// Operands are the rest of the line (another CPU's syntax).
     raw: bool,
     tokens: Vec<Token<'a>>,
@@ -258,7 +259,7 @@ impl<'a> Parser<'a> {
         self.start(Line);
         let column_zero = self.at(Ident);
         self.skip_ws();
-        if self.asar && self.anonymous_run() {
+        if self.dialect.is_asar() && self.anonymous_run() {
             // `+` or `--` alone on a line: an anonymous label.
             self.start(Label);
             while matches!(self.peek(), Some(Plus | Minus)) {
@@ -270,11 +271,11 @@ impl<'a> Parser<'a> {
             self.finish();
             self.skip_ws();
         }
-        if self.asar && self.at(DotIdent) {
+        if self.dialect.is_asar() && self.at(DotIdent) {
             // `.sub` and `..deeper`: labels, with or without a colon.
             self.label();
             self.skip_ws();
-        } else if self.asar
+        } else if self.dialect.is_asar()
             && self.at(Ident)
             && self.tokens[self.pos].text.eq_ignore_ascii_case("global")
             && matches!(self.peek_second_non_ws(), Some(Ident | Hash))
@@ -293,7 +294,7 @@ impl<'a> Parser<'a> {
             }
             self.finish();
             self.skip_ws();
-        } else if self.asar && self.at(Hash) {
+        } else if self.dialect.is_asar() && self.at(Hash) {
             // `#name:` is a label that does not become the parent of the `.sub` labels after it.
             self.start(Label);
             self.bump();
@@ -308,19 +309,20 @@ impl<'a> Parser<'a> {
         } else if self.at(Ident) {
             match self.peek_second_non_ws() {
                 Some(Colon) => self.label(),
-                Some(Eq | ColonEq) if column_zero || !self.asar => self.assign(),
+                Some(Eq | ColonEq) if column_zero || !self.dialect.is_asar() => self.assign(),
                 Some(DotIdent)
-                    if (column_zero || !self.asar) && self.second_is_assignment_word() =>
+                    if (column_zero || !self.dialect.is_asar())
+                        && self.second_is_assignment_word() =>
                 {
                     self.assign();
                 }
-                _ if column_zero && !self.asar => self.label(),
+                _ if column_zero && !self.dialect.is_asar() => self.label(),
                 _ => {}
             }
             self.skip_ws();
         }
         match self.peek() {
-            Some(Ident) if self.asar && self.at_asar_directive() => self.directive(),
+            Some(Ident) if self.dialect.is_asar() && self.at_asar_directive() => self.directive(),
             Some(Ident) => self.instruction(),
             Some(DotIdent) => self.directive(),
             _ => {}
@@ -439,7 +441,7 @@ impl<'a> Parser<'a> {
         self.start(Directive);
         let is_macro = self.tokens[self.pos].text.eq_ignore_ascii_case(".macro");
         let is_define = self.tokens[self.pos].text.eq_ignore_ascii_case(".define");
-        let is_raw = self.asar
+        let is_raw = self.dialect.is_asar()
             && [
                 "namespace",
                 "struct",
@@ -674,7 +676,7 @@ impl<'a> Parser<'a> {
         let checkpoint = self.builder.checkpoint();
         self.skip_ws();
         match self.peek() {
-            Some(Minus | Plus) if self.asar && self.anonymous_run() => {
+            Some(Minus | Plus) if self.dialect.is_asar() && self.anonymous_run() => {
                 self.start_at(checkpoint, NameRef);
                 let first = self.peek();
                 while self.peek() == first {
@@ -694,7 +696,8 @@ impl<'a> Parser<'a> {
                 self.finish();
             }
             Some(Ident)
-                if (self.asar || crate::expr::is_native_call(self.tokens[self.pos].text))
+                if (self.dialect.is_asar()
+                    || crate::expr::is_native_call(self.tokens[self.pos].text))
                     && self
                         .tokens
                         .get(self.pos + 1)
@@ -720,7 +723,7 @@ impl<'a> Parser<'a> {
                 self.expect(RParen, "expected `)`");
                 self.finish();
             }
-            Some(Colon) if self.asar => {
+            Some(Colon) if self.dialect.is_asar() => {
                 // asar's `:label` is the bank of the label.
                 self.start_at(checkpoint, Unary);
                 self.bump();
@@ -731,7 +734,7 @@ impl<'a> Parser<'a> {
                 self.start_at(checkpoint, NameRef);
                 self.bump();
                 // asar: `a.b.c` is one name (a struct member, say).
-                while self.asar && self.at(DotIdent) {
+                while self.dialect.is_asar() && self.at(DotIdent) {
                     self.bump();
                 }
                 self.finish();
@@ -766,7 +769,8 @@ impl<'a> Parser<'a> {
         }
         loop {
             self.skip_ws();
-            let Some((left_bp, right_bp)) = self.peek().and_then(|k| binding_power(k, self.asar))
+            let Some((left_bp, right_bp)) =
+                self.peek().and_then(|k| binding_power(k, self.dialect))
             else {
                 break;
             };
@@ -786,8 +790,8 @@ impl<'a> Parser<'a> {
 const PREFIX_BP: u8 = 22;
 
 /// Left and right binding power of a binary operator (all left-associative).
-fn binding_power(kind: SyntaxKind, asar: bool) -> Option<(u8, u8)> {
-    if !asar {
+fn binding_power(kind: SyntaxKind, dialect: Dialect) -> Option<(u8, u8)> {
+    if !dialect.is_asar() {
         // ca65's levels: `+ - |` bind looser than `* / % & ^ << >>`, and comparisons looser still.
         let level = match kind {
             OrOr => 1,

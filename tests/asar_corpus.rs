@@ -79,7 +79,7 @@ fn run(path: &Path, dummy: &[u8]) -> Result<(), String> {
     let expect = header(&text);
     let mut sink = Diagnostics::new();
     let mut options = Options::default();
-    options.asar = true;
+    options.dialect = as65c816::Dialect::Asar;
     // What asar's own runner gives every test: defines, and a directory of standard includes.
     for (name, value) in [
         ("stddefined", "1"),

@@ -23,6 +23,7 @@ pub mod config;
 pub mod cycles;
 pub mod diag;
 pub mod dialect;
+pub mod dialects;
 pub mod disasm;
 pub mod encode;
 pub mod expr;
@@ -54,3 +55,4 @@ mod unused;
 pub(crate) mod widths;
 
 pub use asm::{Assembly, Options, assemble};
+pub use dialects::Dialect;

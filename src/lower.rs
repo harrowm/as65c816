@@ -9,6 +9,7 @@ use rowan::{NodeOrToken, TextRange};
 
 use crate::arch::Arch;
 use crate::diag::{Diagnostic, DiagnosticSink, FileId, Span};
+use crate::dialects::Dialect;
 use crate::expr::{BinOp, Env, Expr, UnOp, parse_number, unescape};
 use crate::lexer::lex;
 use crate::opcodes_ext::Force;
@@ -36,8 +37,8 @@ pub(crate) struct ParseCache {
     pub raw: bool,
     /// The CPU a program starts as (`Options::arch`).
     pub arch: Arch,
-    /// Read asar's dialect.
-    pub asar: bool,
+    /// The language being read.
+    pub dialect: Dialect,
     /// Native syntax with the dots left off (see `dialect`).
     pub dotless: bool,
     /// asar: the ROM being patched, for `read1()` and the like while reading.
@@ -49,9 +50,9 @@ pub(crate) struct ParseCache {
 }
 
 impl ParseCache {
-    pub(crate) fn new(asar: bool) -> Self {
+    pub(crate) fn new(dialect: Dialect) -> Self {
         ParseCache {
-            asar,
+            dialect,
             ..ParseCache::default()
         }
     }
@@ -66,7 +67,7 @@ impl ParseCache {
         if let Some(found) = map.get(text) {
             return found.clone();
         }
-        let parsed = crate::parser::parse_arch(text, self.asar, raw);
+        let parsed = crate::parser::parse_arch(text, self.dialect, raw);
         map.insert(text.to_string(), parsed.clone());
         parsed
     }
@@ -413,7 +414,7 @@ pub(crate) fn lower(
         spc_inline: None,
         spc_count: 0,
     };
-    if lowerer.cache.asar {
+    if lowerer.cache.dialect.is_asar() {
         // What asar defines for every program.
         lowerer.defines.insert("assembler".into(), "asar".into());
         lowerer
@@ -839,7 +840,7 @@ impl Lowerer<'_> {
         if self.cache.dotless {
             text = crate::dialect::dotless_to_dotted(&text);
         }
-        if !self.cache.asar && text.contains("/*") {
+        if !self.cache.dialect.is_asar() && text.contains("/*") {
             // (ca65 needs `.feature c_comments` for this; without it `/*` is never valid anyway,
             // and the feature is switched on in the middle of a file, after its first comment.)
             text = ca65::strip_c_comments(&text);
@@ -848,7 +849,7 @@ impl Lowerer<'_> {
         self.files.push(SourceFile::new(loaded.name.clone(), text));
         self.stack.push(loaded.name.clone());
 
-        if self.cache.asar {
+        if self.cache.dialect.is_asar() {
             self.asar_file(id, &loaded.name);
         } else {
             let text = self.files[id.0 as usize].text.clone();
@@ -878,7 +879,7 @@ impl Lowerer<'_> {
                 self.known.insert(name.clone());
                 Some(Item::Label(name))
             }
-            SyntaxKind::Label if self.cache.asar => {
+            SyntaxKind::Label if self.cache.dialect.is_asar() => {
                 let words: Vec<String> = node
                     .children_with_tokens()
                     .filter_map(|e| e.into_token())
@@ -911,7 +912,7 @@ impl Lowerer<'_> {
                     .filter_map(|e| e.into_token())
                     .filter(|t| t.kind() != SyntaxKind::Whitespace);
                 let first = words.next()?;
-                let name = if self.cache.asar {
+                let name = if self.cache.dialect.is_asar() {
                     self.asar_define_label(first.text(), false, false)
                 } else {
                     let scoped = self.scoped(first.text());
@@ -1107,7 +1108,7 @@ impl Lowerer<'_> {
                         .conds
                         .last()
                         .is_some_and(|c| c.parent_active && !c.taken));
-            if !self.cache.asar && collect.is_none() && eligible {
+            if !self.cache.dialect.is_asar() && collect.is_none() && eligible {
                 let name = directive_name.as_deref();
                 match name {
                     Some(d @ (".define" | ".undef" | ".undefine")) => {
@@ -1154,7 +1155,7 @@ impl Lowerer<'_> {
             let at = |range: TextRange| if rw { orig_range } else { range };
             // (ca65: a macro body is text until it is called, and may use `{}` and the like.)
             let in_body = collect.as_ref().is_some_and(|c| c.block.is_none())
-                && !self.cache.asar
+                && !self.cache.dialect.is_asar()
                 && (ca65::is_text_level(&line.text().to_string())
                     || self.ca_uses_define(&line.text().to_string()));
             if self.active() && !in_body {
@@ -1877,7 +1878,7 @@ impl Lowerer<'_> {
         let mut args = args;
         let given = args.len();
         // ca65 lets a call leave out the last arguments.
-        if !self.cache.asar && args.len() < def.params.len() {
+        if !self.cache.dialect.is_asar() && args.len() < def.params.len() {
             args.resize(def.params.len(), String::new());
         }
         if args.len() != def.params.len() {
@@ -1893,7 +1894,7 @@ impl Lowerer<'_> {
             return;
         }
         // A `@local` name in an argument means the caller's, not one inside the macro.
-        if !self.cache.asar && args.iter().any(|a| a.contains('@')) {
+        if !self.cache.dialect.is_asar() && args.iter().any(|a| a.contains('@')) {
             let k = self.outer_scopes.len();
             self.outer_scopes.push(self.scope.clone());
             for arg in &mut args {
@@ -1926,7 +1927,7 @@ impl Lowerer<'_> {
                 }
             }
         }
-        if !self.cache.asar && text.to_ascii_lowercase().contains(".paramcount") {
+        if !self.cache.dialect.is_asar() && text.to_ascii_lowercase().contains(".paramcount") {
             text = replace_paramcount(&text, given);
         }
         self.expand(name, text, loc);
@@ -2014,7 +2015,11 @@ impl Lowerer<'_> {
     /// An expression written as text (the part of an operand that a CPU module cut out).
     fn expr_text(&mut self, text: &str, loc: Loc) -> Option<Expr> {
         let saved = std::mem::replace(&mut self.cache.raw, false);
-        let dot = if self.cache.asar { "" } else { "." };
+        let dot = if self.cache.dialect.is_asar() {
+            ""
+        } else {
+            "."
+        };
         let parsed = self.cache.parse(&format!("{dot}db {text}\n"));
         self.cache.raw = saved;
         if !parsed.errors.is_empty() {
@@ -2121,7 +2126,7 @@ impl Lowerer<'_> {
             }
             // asar gives them the signature byte 0 when none is written.
             Operand::None
-                if self.cache.asar
+                if self.cache.dialect.is_asar()
                     && matches!(
                         resolved.mnemonic,
                         Mnemonic::BRK | Mnemonic::COP | Mnemonic::WDM
@@ -2135,7 +2140,7 @@ impl Lowerer<'_> {
             other => other,
         };
         // asar's pseudo-opcodes: `inx #3` is three `inx`.
-        if self.cache.asar
+        if self.cache.dialect.is_asar()
             && let Operand::Immediate(count) = &operand
             && matches!(
                 resolved.mnemonic,
@@ -3006,7 +3011,8 @@ impl Lowerer<'_> {
                 let mut items = Vec::new();
                 for arg in &args {
                     if arg.kind() == SyntaxKind::StringLit
-                        && ((self.cache.asar && width != 1) || !self.char_table.is_empty())
+                        && ((self.cache.dialect.is_asar() && width != 1)
+                            || !self.char_table.is_empty())
                     {
                         // Each character is a value (through the table), as wide as the data.
                         for c in self.string(arg)?.chars() {
@@ -3164,7 +3170,7 @@ impl Lowerer<'_> {
             ("defined", 1) => {
                 let wanted = text_of(self, &args[0])?;
                 let truth = self.known.contains(&self.scoped(&wanted))
-                    || (self.cache.asar
+                    || (self.cache.dialect.is_asar()
                         && self
                             .defines
                             .contains_key(wanted.trim().trim_start_matches('!')));
@@ -3184,7 +3190,7 @@ impl Lowerer<'_> {
                 | "canreadfile2" | "canreadfile3" | "canreadfile4" | "canreadfile" | "filesize"
                 | "getfilestatus",
                 1..=3,
-            ) if self.cache.asar => {
+            ) if self.cache.dialect.is_asar() => {
                 let file = text_of(self, &args[0])?;
                 let mut numbers = Vec::new();
                 for a in &args[1..] {
@@ -3303,7 +3309,7 @@ impl Lowerer<'_> {
     /// native syntax the operators have their usual priority, and a name that is a constant known
     /// by now (a `.repeat` counter, an `=` equate) has its value.
     pub(super) fn float_math(&self, text: &str) -> Option<f64> {
-        if !self.cache.asar {
+        if !self.cache.dialect.is_asar() {
             if !(has_decimal_point(text) || crate::expr::calls_native_math(text)) {
                 return None;
             }
@@ -3337,7 +3343,7 @@ impl Lowerer<'_> {
                 // function, or a division of whole numbers, gives is cut off like a C cast,
                 // which is what a table of them wants.)
                 let near = f.round();
-                let value = if !self.cache.asar {
+                let value = if !self.cache.dialect.is_asar() {
                     // A result that is a whole number give or take rounding (`sin(pi/2) * 256`) is
                     // that number; any other is cut off toward zero (`round()` is there for more).
                     if (f - near).abs() < 1e-9 {
@@ -3405,7 +3411,7 @@ impl Lowerer<'_> {
                 };
                 Some(Expr::Name(format!("\u{1}{text}{n}")))
             }
-            NameRef if self.cache.asar => {
+            NameRef if self.cache.dialect.is_asar() => {
                 let text: String = node
                     .children_with_tokens()
                     .filter_map(|e| e.into_token())

@@ -22,7 +22,7 @@ fn build(files: &[(&str, &str)], options: &Options) -> Result<Vec<u8>, Vec<Strin
     }
     let mut sink = Diagnostics::new();
     let assembly = assemble(files[0].0, &loader, &mut sink, options);
-    if options.asar {
+    if options.dialect.is_asar() {
         return match assembly.rom {
             Some(rom) if assembly.succeeded() => Ok(rom),
             _ => Err(sink
@@ -149,7 +149,7 @@ fn the_mistakes() {
 #[test]
 fn asar_reads_arch_and_its_own_rules_for_size() {
     let mut options = Options::default();
-    options.asar = true;
+    options.dialect = as65c816::Dialect::Asar;
     let asm = |text: &str| build(&[("m.asm", text)], &options);
     // `$12` is one byte, `$0012` two, a label two whatever its value.
     assert_eq!(
@@ -239,7 +239,7 @@ table: .db 1, 2
 
 fn asar(text: &str) -> Result<Vec<u8>, Vec<String>> {
     let mut options = Options::default();
-    options.asar = true;
+    options.dialect = as65c816::Dialect::Asar;
     build(&[("m.asm", text)], &options)
 }
 
@@ -390,7 +390,7 @@ fn super_fx_mistakes() {
 #[test]
 fn super_fx_in_asar_and_in_objects() {
     let mut options = Options::default();
-    options.asar = true;
+    options.dialect = as65c816::Dialect::Asar;
     let rom = build(
         &[(
             "m.asm",

@@ -45,7 +45,7 @@ fn build_with(
         .map(|d| d.message.clone())
         .collect();
     assert!(assembly.succeeded(), "{name}: {messages:?}");
-    if options.asar {
+    if options.dialect.is_asar() {
         return (assembly.rom.unwrap()[0x2000..].to_vec(), messages);
     }
     let mut out = Vec::new();
@@ -97,7 +97,7 @@ fn ca65_options() -> Options {
 
 fn asar_options() -> Options {
     let mut asar = Options::default();
-    asar.asar = true;
+    asar.dialect = as65c816::Dialect::Asar;
     asar.rom = Some(Vec::new());
     asar
 }

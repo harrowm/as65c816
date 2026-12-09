@@ -11,7 +11,7 @@ fn reports(source: &str) -> Vec<(Severity, String)> {
     loader.insert("t.asm", source.as_bytes());
     let mut sink = Diagnostics::new();
     let mut options = Options::default();
-    options.asar = true;
+    options.dialect = as65c816::Dialect::Asar;
     options.rom = Some(vec![0; 0x8000]);
     let _ = assemble("t.asm", &loader, &mut sink, &options);
     sink.iter()

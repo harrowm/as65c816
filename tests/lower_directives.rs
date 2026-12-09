@@ -46,7 +46,7 @@ fn asar_errors(source: &str, files: &[(&str, &[u8])]) -> Vec<String> {
     let mut all = vec![("main.s", source.as_bytes())];
     all.extend_from_slice(files);
     let mut options = Options::default();
-    options.asar = true;
+    options.dialect = as65c816::Dialect::Asar;
     options.rom = Some(vec![0; 0x8000]);
     build(&all, &options)
         .1
@@ -64,7 +64,7 @@ fn asar_rom(source: &str, files: &[(&str, &[u8])]) -> Vec<u8> {
     }
     let mut sink = Diagnostics::new();
     let mut options = Options::default();
-    options.asar = true;
+    options.dialect = as65c816::Dialect::Asar;
     options.rom = Some(vec![0; 0x8000]);
     let assembly = assemble("main.s", &loader, &mut sink, &options);
     let messages: Vec<String> = sink.iter().map(|d| d.message.clone()).collect();
@@ -269,7 +269,7 @@ fn data(source: &str) -> Vec<u8> {
     loader.insert("main.s", source.as_bytes());
     let mut sink = Diagnostics::new();
     let mut options = Options::default();
-    options.asar = true;
+    options.dialect = as65c816::Dialect::Asar;
     options.rom = Some((0..0x10_0000).map(|i| (i % 251) as u8).collect());
     let assembly = assemble("main.s", &loader, &mut sink, &options);
     let messages: Vec<String> = sink.iter().map(|d| d.message.clone()).collect();

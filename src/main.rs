@@ -659,7 +659,11 @@ fn assemble_args(args: &BuildArgs) -> Result<as65c816::asm::Assembly, ExitCode> 
         options.linear_widths = true;
     }
     options.warn_unused |= args.warn_unused;
-    options.asar = args.asar;
+    options.dialect = if args.asar {
+        as65c816::Dialect::Asar
+    } else {
+        as65c816::Dialect::Native
+    };
     if args.no_dotless {
         options.dotless = false;
     }
