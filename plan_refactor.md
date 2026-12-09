@@ -229,3 +229,10 @@ independent of each other and are done only if wanted.
   with `tests/golden/examples.txt` (`GOLDEN_UPDATE=1` regenerates). The directive inventory test is
   done as part of phase 2, where the groups are defined, because it needs the group table to
   check against (decision: not worth a throwaway version first).
+* **Phase 1 done.** No `is_asar()` is left outside `dialects.rs`. Decisions: lower.rs checks became
+  named methods by *feature* (`has_text_defines`, `has_asar_name_scoping`, `has_ca65_macro_rules`,
+  `has_pseudo_opcodes`, `strings_have_widths_and_tables`, `ifdef_sees_text_defines`,
+  `has_asar_functions`, `has_ca65_float_math`, `directive_prefix`), not by dialect, so a future
+  dialect can pick features independently. The parser's 14 checks became one `ParserRules` struct
+  (`Dialect::parser_rules()`), built once per parse instead of asking per token. The surviving
+  `is_asar()`/`==` tests live only inside `dialects.rs`.
