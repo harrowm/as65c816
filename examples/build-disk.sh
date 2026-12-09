@@ -5,6 +5,8 @@
 #
 # Each subfolder of examples/ may hold, for a program NAME:
 #   NAME-as65c816.s  with NAME.toml   built by this assembler (native syntax)
+#   FOLDER-VARIANT-as65c816.s          a variant of the native program (3dcube-sin: its sine table by
+#                                      sin()), built with FOLDER.toml, and called CUBE.SIN.SYSTEM
 #   NAME-asar.asm                      built by this assembler in asar's dialect (`--asar`)
 #   NAME-ca65.s      with NAME.cfg     built by ca65 + ld65, if they are installed
 # (The three dialects of an example assemble to the same bytes, so any of them runs the same;
@@ -44,10 +46,15 @@ trap 'rm -rf "$work"' EXIT
 files=()
 
 # ProDOS names are 15 characters at most: `3dcube`, native, is CUBE.N.SYSTEM (`3d` dropped, 6 letters).
+# A variant of a program (`3dcube-sin`) is named for the variant instead of the dialect: CUBE.SIN.SYSTEM.
 prodos_name() {
   local dir=$1 variant=$2 stem
   stem=$(sed -E 's/^[0-9]+d?//' <<<"$dir" | tr '[:lower:]' '[:upper:]' | tr -c 'A-Z0-9\n' '.' | cut -c1-6)
   printf '%s.%s.SYSTEM' "$stem" "$variant"
+}
+variant_of() { # FOLDER NAME -> N for the program itself, or the upper-case tail (SIN) for a variant
+  local tail=${2#"$1"}
+  if [ -z "$tail" ]; then echo N; else tr '[:lower:]' '[:upper:]' <<<"${tail#-}" | tr -c 'A-Z0-9\n' '.' | cut -c1-8; fi
 }
 
 # Our assemblers write the image from address 0, and a BIN file must start at its load address.
@@ -70,9 +77,13 @@ for dir in "$here"/*/; do
   shopt -s nullglob
   for src in "$dir"/*-as65c816.s; do
     name=$(basename "$src" -as65c816.s)
-    args=(); [ -f "$dir/$name.toml" ] && args=(--config "$dir/$name.toml")
-    if "$asm" build "$src" --no-project ${args[@]+"${args[@]}"} -o "$work/$folder-nat.bin" 2>"$work/err"; then
-      from_2000 "$work/$folder-nat.bin"; add "$folder" N "$work/$folder-nat.bin"
+    variant=$(variant_of "$folder" "$name")
+    # (A variant uses the layout of its program: 3dcube-sin.s is built with 3dcube.toml.)
+    args=()
+    if [ -f "$dir/$name.toml" ]; then args=(--config "$dir/$name.toml")
+    elif [ -f "$dir/$folder.toml" ]; then args=(--config "$dir/$folder.toml"); fi
+    if "$asm" build "$src" --no-project ${args[@]+"${args[@]}"} -o "$work/$name-nat.bin" 2>"$work/err"; then
+      from_2000 "$work/$name-nat.bin"; add "$folder" "$variant" "$work/$name-nat.bin"
     else echo "  FAILED: $(basename "$src")"; head -5 "$work/err" | sed 's/^/    /'; fi
   done
   for src in "$dir"/*-asar.asm; do
