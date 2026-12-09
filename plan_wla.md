@@ -273,3 +273,17 @@ independent and can be done in either order.
   (2) `:value` is the *bank number*: the value divided by the ROM bank size (`:$021234` is 4 with
   `$8000`-byte banks), not the high byte of the address. It needs the memory map (W6).
   (3) `0x1F` and `1Fh` are accepted hex forms, `'a'` is a character.
+* **W2 done (with two deviations).** `src/placement.rs`: `MemoryMap` (slots, ROM bank sizes,
+  bank/file-offset conversion) and `place()`, a packer for `Force`, `Free`, `SemiFree`,
+  `SemiSubFree`, `SuperFree`, `SemiSuperFree(banks)` and `Overwrite` with priority, alignment +
+  offset (by CPU address), per-section errors (`NoRoom`, `Overlap`, `NoSuchBank`, `NoSuchSlot`,
+  `TooBig`). Seven unit tests, no syntax involved; the numbers (FREE at the lowest room, forced
+  sections avoided, SUPERFREE into the first bank with room, bank lists, bigger-first order) were
+  taken from probe programs run through the real `wla-65816`/`wlalink`. **Deviation 1:** one
+  module (`placement.rs`), not `memory.rs` + `placement.rs`: the map is 40 lines and only the
+  placer uses it. **Deviation 2:** `link.rs` was *not* changed to call the placer. Section
+  placement for WLA-DX happens inside the assembler's passes (W3), because multi-object linking
+  is out of scope, so a second consumer in `link.rs` would be unused code. `Layout` stays as it
+  is. **Decisions on unverified details:** sections are processed by priority, then size
+  (biggest first), then source order, whatever their kind (matches the manual and every probe);
+  `SEMISUBFREE` means "ends by the org". `ALIGN`/`OFFSET` are measured on the CPU address.
