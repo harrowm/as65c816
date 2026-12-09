@@ -833,30 +833,39 @@ impl Lowerer<'_> {
             self.error("E0005", format!("`{}` includes itself", loaded.name), at);
             return;
         }
-        let Ok(mut text) = String::from_utf8(loaded.bytes) else {
+        let Ok(text) = String::from_utf8(loaded.bytes) else {
             self.error("E0004", format!("`{}` is not valid UTF-8", loaded.name), at);
             return;
         };
+        let id = FileId(u32::try_from(self.files.len()).unwrap_or(u32::MAX));
+        self.stack.push(loaded.name.clone());
+        // The one place a dialect takes over reading a file: it gets the text, and gives back
+        // statements for `Lowerer::statement` (directly, or by parsing).
+        match self.cache.dialect {
+            Dialect::Asar => {
+                self.files.push(SourceFile::new(loaded.name.clone(), text));
+                self.asar_file(id, &loaded.name);
+            }
+            Dialect::Native => self.native_file(id, text, &loaded.name),
+        }
+        self.stack.pop();
+    }
+
+    /// Native (ca65-style) syntax: the dotless spelling and C comments are put right as text, and
+    /// the file is parsed whole.
+    fn native_file(&mut self, id: FileId, mut text: String, name: &str) {
         if self.cache.dotless {
             text = crate::dialect::dotless_to_dotted(&text);
         }
-        if !self.cache.dialect.is_asar() && text.contains("/*") {
+        if text.contains("/*") {
             // (ca65 needs `.feature c_comments` for this; without it `/*` is never valid anyway,
             // and the feature is switched on in the middle of a file, after its first comment.)
             text = ca65::strip_c_comments(&text);
         }
-        let id = FileId(u32::try_from(self.files.len()).unwrap_or(u32::MAX));
-        self.files.push(SourceFile::new(loaded.name.clone(), text));
-        self.stack.push(loaded.name.clone());
-
-        if self.cache.dialect.is_asar() {
-            self.asar_file(id, &loaded.name);
-        } else {
-            let text = self.files[id.0 as usize].text.clone();
-            let parsed = self.cache.parse(&text);
-            self.run(id, parsed.syntax(), parsed.errors, &loaded.name);
-        }
-        self.stack.pop();
+        self.files
+            .push(SourceFile::new(name.to_string(), text.clone()));
+        let parsed = self.cache.parse(&text);
+        self.run(id, parsed.syntax(), parsed.errors, name);
     }
 
     fn statement(&mut self, node: &SyntaxNode, loc: Loc, current: &str) -> Option<Item> {
