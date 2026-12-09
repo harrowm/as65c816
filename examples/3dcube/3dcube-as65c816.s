@@ -16,15 +16,8 @@
 ; ----------------------------------------------------------------------------
 ; Hardware Registers & Memory Map
 ; ----------------------------------------------------------------------------
-NEWVIDEO    = $E0C029       ; SHR Video Control Register
-SHADOW      = $E0C035       ; Memory Shadowing Control
-RDVBLBAR    = $E0C019       ; Vertical Blank Status (Bit 7: 1 = VBL)
-KBD         = $E0C000       ; Keyboard Data
-KBDSTRB     = $E0C010       ; Keyboard Strobe
+        macpack iigs                ; names for the hardware (NEWVIDEO, SHADOW, SHR_SCB, ...)
 
-SHR_BASE    = $E12000       ; Bank $E1 Super Hi-Res Pixel Buffer (32,000 bytes)
-SHR_SCB     = $E19D00       ; Scanline Control Bytes (200 bytes)
-SHR_PAL     = $E19E00       ; Color Palettes (16 palettes * 32 bytes)
 
 CENTRE_X    = 160           ; The middle of the 320 x 200 screen
 CENTRE_Y    = 100

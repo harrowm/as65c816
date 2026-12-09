@@ -7,15 +7,10 @@
 ; can be worked out while assembling is: the sine table, the rainbow, the font's byte order.
 ; ============================================================================
 
+        macpack iigs                ; names for the hardware (NEWVIDEO, SHADOW, SHR_SCB, ...)
+
 TEXTURE     = $4000                 ; 64x64 bytes, one palette index (0..15) each
-SHR_PIXELS  = $2000                 ; offset in bank $E1
-NEWVIDEO    = $E0C029
-SHADOW      = $E0C035
-RDVBLBAR    = $E0C019
-KBD         = $E0C000
-KBDSTRB     = $E0C010
-SHR_SCB     = $E19D00
-SHR_PAL     = $E19E00
+SHR_OFFSET  = $2000                 ; offset in bank $E1
 
 ; ---- direct page: a struct whose offsets are the addresses -----------------
 struct DP
@@ -127,7 +122,7 @@ macro pixel n
         xba
         ora DP::acc2
         ora DP::acc
-        sta SHR_PIXELS,y
+        sta SHR_OFFSET,y
         endif
         step
 endmacro

@@ -704,3 +704,21 @@ fn the_iigs_package_has_the_common_toolbox_and_gsos_calls() {
         ]
     );
 }
+
+#[test]
+fn the_iigs_package_names_the_hardware_the_examples_use() {
+    let source = ".setcpu \"65816\"\n.macpack iigs\n.dword NEWVIDEO, SHADOW, RDVBLBAR, KBD, KBDSTRB, SHR_BASE, SHR_SCB, SHR_PAL, SPKR\n";
+    let longs = [
+        0xE0C029u32,
+        0xE0C035,
+        0xE0C019,
+        0xE0C000,
+        0xE0C010,
+        0xE12000,
+        0xE19D00,
+        0xE19E00,
+        0xE0C030,
+    ];
+    let expected: Vec<u8> = longs.iter().flat_map(|v| v.to_le_bytes()).collect();
+    assert_eq!(bytes(source), expected);
+}

@@ -2,18 +2,50 @@
 ; Call numbers are written as in the toolbox references: the function number in the high byte, the
 ; tool set number in the low byte.
 
-; Soft switches
-KBD       = $E0C000
-KBDSTRB   = $E0C010
-NEWVIDEO  = $E0C029
-BORDERCOL = $E0C034
-SHADOW    = $E0C035
-SPEED     = $E0C036
-STATEREG  = $E0C068
+; Soft switches and hardware registers (bank $E0). Many have two names in use; both are here.
+KBD         = $E0C000       ; keyboard data (bit 7: a key is waiting)
+KBDSTRB     = $E0C010       ; keyboard strobe: any access clears the key
+RDVBLBAR    = $E0C019       ; bit 7 is 0 during the vertical blank
+MONOCOLOR   = $E0C021       ; monochrome or colour
+TBCOLOR     = $E0C022       ; text and background colour
+VGCINT      = $E0C023       ; video interrupt register
+MOUSEDATA   = $E0C024       ; mouse data
+KEYMODREG   = $E0C025       ; keyboard modifiers
+DATAREG     = $E0C026       ; ADB data register
+KMSTATUS    = $E0C027       ; keyboard and mouse status
+ROMBANK     = $E0C028
+NEWVIDEO    = $E0C029       ; video mode: bit 7 super hi-res on, bit 6 linearise
+LANGSEL     = $E0C02B       ; language, 50/60 Hz
+VERTCNT     = $E0C02E
+HORIZCNT    = $E0C02F
+SPKR        = $E0C030       ; click the speaker
+DISKREG     = $E0C031
+SCANINT     = $E0C032       ; scan-line interrupt
+CLOCKDATA   = $E0C033
+BORDERCOL   = $E0C034       ; border colour (low nibble); also the clock control register
+CLOCKCTL    = $E0C034
+SHADOW      = $E0C035       ; which memory is shadowed into the screen
+SPEED       = $E0C036       ; bit 7 fast speed
+CYAREG      = $E0C036
+DMAREG      = $E0C037
+SCCBREG     = $E0C038
+SCCAREG     = $E0C039
+SOUNDCTL    = $E0C03C       ; sound GLU control
+SOUNDDATA   = $E0C03D
+SOUNDADRL   = $E0C03E
+SOUNDADRH   = $E0C03F
+INTEN       = $E0C041
+MMDELTAX    = $E0C044
+MMDELTAY    = $E0C045
+CLRVBLINT   = $E0C047       ; acknowledge the vertical-blank interrupt
+CLRXYINT    = $E0C048
+STATEREG    = $E0C068
 ; Super hi-res screen memory
-SHR_PIXELS = $E12000
-SHR_SCB    = $E19D00
-SHR_PALETTE = $E19E00
+SHR_PIXELS  = $E12000       ; 200 lines of 160 bytes
+SHR_BASE    = $E12000
+SHR_SCB     = $E19D00       ; one scan-line control byte per line (200)
+SHR_PALETTE = $E19E00       ; 16 palettes of 16 colours, $0RGB words
+SHR_PAL     = $E19E00
 
 ; Entry points
 TOOLBOX   = $E10000

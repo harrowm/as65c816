@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `.macpack iigs`: the soft switches and hardware registers (`KBD`, `RDVBLBAR`, `NEWVIDEO`, `SHADOW`,
+  `SPKR`, the sound and clock registers...) and the super hi-res memory (`SHR_BASE`/`SHR_PIXELS`,
+  `SHR_SCB`, `SHR_PAL`/`SHR_PALETTE`). The native examples use them instead of their own copies.
+
 - `W0042` works routine by routine: what a routine does to the stack (its return's net bytes) is applied
   at each call, so a caller that pushes an argument its routine pulls is balanced.
 
