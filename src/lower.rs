@@ -26,6 +26,7 @@ use m65c816_isa::opcodes::{Mnemonic, Mode};
 mod asar;
 pub(crate) mod ca65;
 mod frontend;
+mod text;
 
 /// Text that has been parsed, so that reading it again (the next round, or the same macro text
 /// again) does not repeat the work.

@@ -303,3 +303,14 @@ independent and can be done in either order.
   are errors. (7) `assemble_once` split into `lower` + `lay_out` so a hand-built `Item` list can be
   assembled (8 tests in `sections.rs`). `SectionItem`/`Item::Section` carry `allow(dead_code)`
   until W6 constructs them.
+* **W4 done (narrowed; deviation).** `src/lower/text.rs`: `TextSyntax` (block comments, ` : `
+  separator, backslash join, comma continuation, `;@xkas` commands) and `logical_lines()`, with
+  `code_of`/`statements_of` moved out of `asar.rs`; asar reads its lines through it with its own
+  `SYNTAX` (asar corpus 94/94, golden hashes and the suite unchanged; 4 new unit tests, incl.
+  block comments, which only WLA-DX uses). **Decision:** the plan's full extraction of
+  control flow, defines and macros into shared code is *not* done. Those parts of `asar.rs` are
+  ~1,500 lines whose every rule differs from WLA-DX's (`\1`/`\@`/`ARGS`/`.SHIFT` vs `<p>`/`%call`,
+  `.IF` forms, `.DEFINE` data strings vs `!name`), so sharing them means a flag per difference and
+  a real risk to a working 94/94 dialect for no gain in WLA's behaviour. The WLA front end (W5)
+  gets its own small `exec` on the shared line reader; anything found to be common after that is
+  lifted then, with the corpus as the guard.

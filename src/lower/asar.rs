@@ -170,7 +170,16 @@ impl MacroLabels {
 }
 
 /// A statement and the line it was on.
-type Line = (usize, String);
+use super::text::{Line, TextSyntax, logical_lines, statements_of};
+
+/// asar's lines: `;` comments, ` : ` between statements, `\\` and `,` continue a statement.
+const SYNTAX: TextSyntax = TextSyntax {
+    block_comments: false,
+    colon_separator: true,
+    backslash_continues: true,
+    comma_continues: true,
+    comment_commands: true,
+};
 
 /// The struct being defined.
 pub(super) struct AsarStruct {
@@ -197,63 +206,6 @@ impl Ctx {
     fn active(&self) -> bool {
         self.conds.last().is_none_or(|c| c.active)
     }
-}
-
-/// A line without its comment: `;` outside quotes starts one.
-pub(super) fn code_of(line: &str) -> &str {
-    let mut quote = false;
-    let mut chars = line.char_indices().peekable();
-    while let Some((i, c)) = chars.next() {
-        match c {
-            '"' => quote = !quote,
-            '\\' if quote => {
-                chars.next();
-            }
-            '\'' if !quote => {
-                // A character constant: `';'` has no comment in it.
-                let mut ahead = line[i + 1..].chars();
-                match (ahead.next(), ahead.next(), ahead.next()) {
-                    (Some('\\'), Some(_), Some('\'')) => {
-                        chars.nth(2);
-                    }
-                    (Some(c), Some('\''), _) if c != '\\' => {
-                        chars.nth(1);
-                    }
-                    _ => {}
-                }
-            }
-            ';' if !quote => return &line[..i],
-            _ => {}
-        }
-    }
-    line
-}
-
-/// Split a line at ` : ` (a colon with a blank, or the end of the line, on each side).
-fn statements_of(code: &str) -> Vec<String> {
-    let bytes = code.as_bytes();
-    let mut out = Vec::new();
-    let (mut start, mut quote) = (0, false);
-    let mut i = 0;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'"' => quote = !quote,
-            b'\\' if quote => i += 1,
-            b':' if !quote => {
-                let before = i == 0 || bytes[i - 1].is_ascii_whitespace();
-                let after = i + 1 >= bytes.len() || bytes[i + 1].is_ascii_whitespace();
-                if before && after {
-                    out.push(code[start..i].trim().to_string());
-                    start = i + 1;
-                }
-            }
-            _ => {}
-        }
-        i += 1;
-    }
-    out.push(code[start..].trim().to_string());
-    out.retain(|s| !s.is_empty());
-    out
 }
 
 /// `!name`, `!{name}` at the start of `text`: the name and what follows it.
@@ -576,54 +528,7 @@ impl Lowerer<'_> {
     /// Read the file `id` (already loaded) in asar's dialect.
     pub(super) fn asar_file(&mut self, id: FileId, current: &str) {
         let text = self.files[id.0 as usize].text.clone();
-        let mut stmts: Vec<Line> = Vec::new();
-        let mut pending: Option<Line> = None;
-        let mut joined: Option<(usize, String)> = None;
-        for (n, raw) in text.lines().enumerate() {
-            let code = match raw.trim_start().strip_prefix(";@") {
-                // `;@xkas` is a statement written as a comment.
-                Some(command) if command.trim().eq_ignore_ascii_case("xkas") => command.trim(),
-                _ => code_of(raw),
-            };
-            // A line that ends in a backslash goes on with the next (the backslash is not kept).
-            let owned;
-            let mut code = code;
-            let start = joined.as_ref().map_or(n, |(s, _)| *s);
-            if let Some((_, head)) = joined.take() {
-                owned = format!("{head}{code}");
-                code = &owned;
-            }
-            if let Some(stem) = code.trim_end().strip_suffix('\\') {
-                joined = Some((start, stem.to_string()));
-                continue;
-            }
-            let n = start;
-            let mut parts = statements_of(code);
-            if let Some((line, mut head)) = pending.take() {
-                // A line that ended in a comma goes on with this one.
-                head.push(' ');
-                head.push_str(parts.first().map_or("", String::as_str));
-                if !parts.is_empty() {
-                    parts.remove(0);
-                }
-                parts.insert(0, head);
-                if let Some(last) = parts.first().cloned()
-                    && last.ends_with(',')
-                    && parts.len() == 1
-                {
-                    pending = Some((line, last));
-                    continue;
-                }
-                stmts.push((line, parts.remove(0)));
-            } else if parts.len() == 1 && parts[0].ends_with(',') {
-                pending = Some((n, parts.remove(0)));
-                continue;
-            }
-            stmts.extend(parts.into_iter().map(|p| (n, p)));
-        }
-        if let Some(last) = pending {
-            stmts.push(last);
-        }
+        let stmts = logical_lines(&text, &SYNTAX);
         let mut ctx = Ctx {
             name: self.files[id.0 as usize].name.clone(),
             id,
