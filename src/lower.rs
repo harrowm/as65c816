@@ -29,6 +29,9 @@ mod frontend;
 mod text;
 mod wla;
 mod wla_ascii;
+mod wla_data;
+mod wla_define;
+mod wla_macro;
 mod wla_types;
 
 /// Text that has been parsed, so that reading it again (the next round, or the same macro text

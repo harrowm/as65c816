@@ -480,3 +480,10 @@ Goal: every WLA-DX corpus program builds to the real ROM. Left: `operand_hint_te
   the size is known before the work starts.
 * X5 may show the single-file `Item` list has per-file state I have not seen (local labels, `.INCLUDE` scope).
   If so, the fix is a file scope in the lowerer, not changes in the passes.
+
+* **X0 done.** `wla.rs` (1400 lines) split mechanically: `wla_macro.rs` (macro and function
+  expansion), `wla_define.rs` (defines and text substitution), `wla_data.rs` (`.INCBIN`, data lists,
+  RAM reservations); `wla.rs` is now the dispatcher (970 lines). No behaviour change: same 733 tests,
+  same 19 matching programs. The "3 missing" directories: `include` has no linkfile, and
+  `global_size_hints` and `linker_test` are refused by the real tools (written to fail), so 28
+  programs are comparable, 19 match, 9 listed.

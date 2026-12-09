@@ -4,6 +4,8 @@
 //! The passes see `Item::Section` items for the memory side (see `crate::asm::sections`).
 
 use super::text::{Line, TextSyntax, logical_lines};
+use super::wla_data::{ram_reservation, space_separated};
+use super::wla_macro::split_arguments;
 use super::*;
 use crate::placement::{Kind, MemoryMap, Slot};
 
@@ -21,44 +23,44 @@ const SYNTAX: TextSyntax = TextSyntax {
 #[derive(Default)]
 pub(super) struct WlaState {
     /// `.MEMORYMAP`: `SLOTSIZE`, `DEFAULTSLOT` and the slots seen so far.
-    slot_size: u32,
-    default_slot: u32,
-    slots: Vec<Slot>,
-    in_memory_map: bool,
+    pub(super) slot_size: u32,
+    pub(super) default_slot: u32,
+    pub(super) slots: Vec<Slot>,
+    pub(super) in_memory_map: bool,
     /// `.ROMBANKMAP`: the size of each bank, in order (when given instead of `.ROMBANKSIZE`).
-    bank_list: Vec<u32>,
-    in_bank_map: bool,
+    pub(super) bank_list: Vec<u32>,
+    pub(super) in_bank_map: bool,
     /// `.ASCIITABLE`: the mapping now in force, and whether its lines are being read.
-    ascii: super::wla_ascii::AsciiTable,
-    in_ascii: bool,
+    pub(super) ascii: super::wla_ascii::AsciiTable,
+    pub(super) in_ascii: bool,
     /// The size of the group of banks being described in `.ROMBANKMAP`.
-    group_size: u32,
+    pub(super) group_size: u32,
     /// `.ROMBANKSIZE` and `.ROMBANKS`.
-    bank_size: u32,
-    banks: u32,
+    pub(super) bank_size: u32,
+    pub(super) banks: u32,
     /// The map has been given to the passes.
-    map_sent: bool,
+    pub(super) map_sent: bool,
     /// `.BASE` given before the map was complete.
-    pending_base: Option<u32>,
+    pub(super) pending_base: Option<u32>,
     /// Defines whose value is text (`.DEFINE NAME "abc"`), replaced where they appear.
-    text_defines: HashMap<String, String>,
+    pub(super) text_defines: HashMap<String, String>,
     /// Macros: name to parameter names and body. They are expanded as text where they are called.
-    macros: HashMap<String, (Vec<String>, Vec<Line>)>,
+    pub(super) macros: HashMap<String, (Vec<String>, Vec<Line>)>,
     /// How many times each macro has been called (the value of `\\@`), and how deep the expansion is.
-    macro_calls: HashMap<String, usize>,
-    macro_depth: usize,
+    pub(super) macro_calls: HashMap<String, usize>,
+    pub(super) macro_depth: usize,
     /// `.FUNCTION name(params) body`: expanded where it is called.
-    functions: HashMap<String, (Vec<String>, String)>,
+    pub(super) functions: HashMap<String, (Vec<String>, String)>,
     /// The SNES header being collected: map mode, speed, patches by file offset (text bytes).
-    snes: Snes,
+    pub(super) snes: Snes,
     /// Which block (`.SNESHEADER`, `.SNESNATIVEVECTOR`...) is being read.
-    block: Option<Block>,
+    pub(super) block: Option<Block>,
     /// `.STRUCT`, `.ENUM` and `.DSTRUCT`.
     pub(super) types: super::wla_types::Types,
     /// Inside a `.RAMSECTION`: data directives reserve space.
-    in_ram: bool,
+    pub(super) in_ram: bool,
     /// The macro being read: its native name, its parameter names and the body so far.
-    open_macro: Option<(String, Vec<String>, Vec<Line>)>,
+    pub(super) open_macro: Option<(String, Vec<String>, Vec<Line>)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -130,7 +132,7 @@ impl Lowerer<'_> {
         }
     }
 
-    fn wla_loc(&self, id: FileId, line: usize) -> Loc {
+    pub(super) fn wla_loc(&self, id: FileId, line: usize) -> Loc {
         let file = &self.files[id.0 as usize];
         let start = file.line_start(line);
         let end = file.line_start(line + 1).max(start);
@@ -143,7 +145,7 @@ impl Lowerer<'_> {
         }
     }
 
-    fn wla_flush(&mut self, plain: &mut Plain, current: &str) {
+    pub(super) fn wla_flush(&mut self, plain: &mut Plain, current: &str) {
         if plain.buf.is_empty() {
             return;
         }
@@ -205,7 +207,7 @@ impl Lowerer<'_> {
     }
 
     /// The memory map, given to the passes before the first thing that needs it.
-    fn wla_ensure_map(&mut self, plain: &mut Plain, line: usize, current: &str) {
+    pub(super) fn wla_ensure_map(&mut self, plain: &mut Plain, line: usize, current: &str) {
         if self.wla.map_sent || self.wla.slots.is_empty() {
             return;
         }
@@ -234,128 +236,13 @@ impl Lowerer<'_> {
         }
     }
 
-    /// Expand calls of `.FUNCTION`s in a statement (a call may use another function).
-    fn wla_expand_functions(&self, stmt: &str) -> String {
-        let mut text = self.wla.ascii.replace_calls(&replace_bank_calls(stmt));
-        for _ in 0..16 {
-            let Some(next) = self.wla_expand_once(&text) else {
-                break;
-            };
-            text = next;
-        }
-        text
-    }
-
-    fn wla_expand_once(&self, text: &str) -> Option<String> {
-        let bytes = text.as_bytes();
-        let mut i = 0;
-        let mut quote = false;
-        while i < bytes.len() {
-            let c = bytes[i];
-            if c == b'"' {
-                quote = !quote;
-            }
-            if !quote
-                && (c.is_ascii_alphabetic() || c == b'_')
-                && (i == 0 || !is_word(bytes[i - 1]))
-            {
-                let end = text[i..]
-                    .find(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
-                    .map_or(text.len(), |n| i + n);
-                if bytes.get(end) == Some(&b'(')
-                    && let Some((params, body)) = self.wla.functions.get(&text[i..end])
-                {
-                    // The arguments, split at the commas that are not inside parentheses.
-                    let mut depth = 0;
-                    let mut args = Vec::new();
-                    let mut from = end + 1;
-                    let mut close = None;
-                    for (j, b) in text[end..].bytes().enumerate() {
-                        let j = end + j;
-                        match b {
-                            b'(' => depth += 1,
-                            b')' => {
-                                depth -= 1;
-                                if depth == 0 {
-                                    args.push(text[from..j].trim().to_string());
-                                    close = Some(j);
-                                    break;
-                                }
-                            }
-                            b',' if depth == 1 => {
-                                args.push(text[from..j].trim().to_string());
-                                from = j + 1;
-                            }
-                            _ => {}
-                        }
-                    }
-                    if let Some(close) = close {
-                        if params.is_empty() && args == [String::new()] {
-                            args.clear();
-                        }
-                        if args.len() == params.len() {
-                            let mut body = body.clone();
-                            // Whole words only, so that a parameter `n` leaves `name` alone.
-                            body = replace_words(&body, params, &args);
-                            return Some(format!("{}({body}){}", &text[..i], &text[close + 1..]));
-                        }
-                    }
-                }
-                i = end;
-                continue;
-            }
-            i += 1;
-        }
-        None
-    }
-
-    /// Replace the names of text defines (`.DEFINE NAME "abc"`) where they appear as words.
-    fn wla_substitute(&self, stmt: &str) -> String {
-        let mut out = String::new();
-        let mut word = String::new();
-        let mut quote = false;
-        let dotted = &self.wla.types.dotted;
-        let flush = |word: &mut String, out: &mut String, defs: &HashMap<String, String>| {
-            match defs.get(word.as_str()) {
-                Some(value) => out.push_str(value),
-                None if dotted.contains(word.as_str()) => out.push_str(&word.replace('.', "__")),
-                // A size suffix after a dotted name: `a.b.w`.
-                None if word.len() > 2
-                    && word.as_bytes()[word.len() - 2] == b'.'
-                    && matches!(
-                        word.as_bytes()[word.len() - 1].to_ascii_lowercase(),
-                        b'b' | b'w' | b'l'
-                    )
-                    && dotted.contains(&word[..word.len() - 2]) =>
-                {
-                    out.push_str(&word[..word.len() - 2].replace('.', "__"));
-                    out.push_str(&word[word.len() - 2..]);
-                }
-                // `CADDR` is the address of the statement, as `*` is in native syntax.
-                None if word.eq_ignore_ascii_case("caddr") => out.push('*'),
-                None => out.push_str(word),
-            }
-            word.clear();
-        };
-        for c in stmt.chars() {
-            if c == '"' {
-                flush(&mut word, &mut out, &self.wla.text_defines);
-                quote = !quote;
-                out.push(c);
-            } else if quote {
-                out.push(c);
-            } else if c.is_ascii_alphanumeric() || c == '_' || (c == '.' && !word.is_empty()) {
-                word.push(c);
-            } else {
-                flush(&mut word, &mut out, &self.wla.text_defines);
-                out.push(c);
-            }
-        }
-        flush(&mut word, &mut out, &self.wla.text_defines);
-        out
-    }
-
-    fn wla_statement(&mut self, plain: &mut Plain, line: usize, raw: &str, current: &str) {
+    pub(super) fn wla_statement(
+        &mut self,
+        plain: &mut Plain,
+        line: usize,
+        raw: &str,
+        current: &str,
+    ) {
         let id = plain.id;
         let at_margin = !raw.starts_with(char::is_whitespace);
         let raw = raw.trim();
@@ -491,7 +378,7 @@ impl Lowerer<'_> {
     }
 
     /// A line inside `.SNESHEADER` and the other blocks: a field and its value.
-    fn wla_block_line(&mut self, id: FileId, line: usize, raw: &str, block: Block) {
+    pub(super) fn wla_block_line(&mut self, id: FileId, line: usize, raw: &str, block: Block) {
         let (word, args) = split_word(raw);
         let key = word.to_ascii_lowercase();
         if key.starts_with(".end") {
@@ -564,7 +451,7 @@ impl Lowerer<'_> {
     }
 
     /// At the end of the program: the header fields as patches of the finished ROM.
-    fn wla_finish_header(&mut self, plain: &mut Plain, line: usize, current: &str) {
+    pub(super) fn wla_finish_header(&mut self, plain: &mut Plain, line: usize, current: &str) {
         let snes = std::mem::take(&mut self.wla.snes);
         let base = snes.base();
         let mut patches = snes.patches.clone();
@@ -597,7 +484,7 @@ impl Lowerer<'_> {
         }
     }
 
-    fn wla_memory_map_line(&mut self, id: FileId, line: usize, raw: &str) {
+    pub(super) fn wla_memory_map_line(&mut self, id: FileId, line: usize, raw: &str) {
         let (word, args) = split_word(raw);
         let words: Vec<&str> = args.split_whitespace().collect();
         let value = |this: &mut Self, w: Option<&&str>| {
@@ -644,53 +531,7 @@ impl Lowerer<'_> {
         }
     }
 
-    /// A macro call: the body, with `\1`... (or the `ARGS` names) and `\@` replaced, read as if it
-    /// were written here.
-    fn wla_call_macro(
-        &mut self,
-        plain: &mut Plain,
-        line: usize,
-        name: &str,
-        args: &str,
-        current: &str,
-    ) {
-        let Some((params, body)) = self.wla.macros.get(name).cloned() else {
-            return;
-        };
-        if self.wla.macro_depth >= 32 {
-            self.wla_error(
-                plain.id,
-                line,
-                format!("macro `{name}` calls itself too deeply"),
-            );
-            return;
-        }
-        let values = split_arguments(args);
-        // `\@` is how many times *this* macro has been called before.
-        let counter = self.wla.macro_calls.entry(name.to_string()).or_default();
-        let call = *counter;
-        *counter += 1;
-        self.wla.macro_depth += 1;
-        for (_, text) in &body {
-            let mut text = text.replace("\\@", &call.to_string());
-            for k in (1..=values.len().min(9)).rev() {
-                text = text.replace(&format!("\\{k}"), &values[k - 1]);
-            }
-            if !params.is_empty() {
-                let from: Vec<String> = params.clone();
-                text = replace_plain_words(&text, &from, &values);
-            }
-            self.wla_statement(plain, line, &text, current);
-        }
-        self.wla.macro_depth -= 1;
-    }
-
-    /// A line of a macro's body: read like any other, but the macro is open in the native text.
-    pub(super) fn wla_statement_text(&mut self, plain: &mut Plain, line: usize, text: &str) {
-        self.wla_statement(plain, line, text, "");
-    }
-
-    fn wla_directive(
+    pub(super) fn wla_directive(
         &mut self,
         plain: &mut Plain,
         line: usize,
@@ -899,7 +740,14 @@ impl Lowerer<'_> {
     }
 
     /// `.ACCU n`, `.INDEX n`, `.8BIT`, `.16BIT`, `.24BIT`: widths and operand sizes.
-    fn wla_width(&mut self, plain: &mut Plain, line: usize, word: &str, args: &str, current: &str) {
+    pub(super) fn wla_width(
+        &mut self,
+        plain: &mut Plain,
+        line: usize,
+        word: &str,
+        args: &str,
+        current: &str,
+    ) {
         let id = plain.id;
         match word {
             "accu" | "index" => {
@@ -915,44 +763,7 @@ impl Lowerer<'_> {
         }
     }
 
-    fn wla_define(
-        &mut self,
-        plain: &mut Plain,
-        line: usize,
-        args: &str,
-        current: &str,
-        redefine: bool,
-    ) {
-        let (name, value) = split_word(args);
-        let value = value.strip_prefix('=').unwrap_or(value).trim();
-        if value.starts_with('"') {
-            // A string: replaced where its name is used.
-            self.wla
-                .text_defines
-                .insert(name.to_string(), value.to_string());
-            return;
-        }
-        let value = if value.is_empty() { "0" } else { value };
-        if redefine {
-            // A symbol that may be given a new value: each use sees the latest one.
-            self.wla_plain(plain, line, &format!("{name} := {value}"));
-        } else {
-            self.wla_item_assign(plain, line, name, value, current);
-        }
-    }
-
-    fn wla_item_assign(
-        &mut self,
-        plain: &mut Plain,
-        line: usize,
-        name: &str,
-        value: &str,
-        _current: &str,
-    ) {
-        self.wla_plain(plain, line, &format!("{name} = {value}"));
-    }
-
-    fn wla_section(
+    pub(super) fn wla_section(
         &mut self,
         plain: &mut Plain,
         line: usize,
@@ -1055,7 +866,7 @@ impl Lowerer<'_> {
 }
 
 /// The index of the colon that ends a leading label, if the statement starts with one.
-fn label_end(stmt: &str) -> Option<usize> {
+pub(super) fn label_end(stmt: &str) -> Option<usize> {
     let end = stmt
         .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '@'))
         .unwrap_or(stmt.len());
@@ -1064,7 +875,7 @@ fn label_end(stmt: &str) -> Option<usize> {
 }
 
 /// A label as the native parser reads it: WLA-DX's `_name` is local to the label above.
-fn wla_label(name: &str) -> String {
+pub(super) fn wla_label(name: &str) -> String {
     match name.strip_prefix('_') {
         Some(rest) if !rest.starts_with('_') && !rest.is_empty() => format!("@{rest}"),
         _ => name.to_string(),
@@ -1072,7 +883,7 @@ fn wla_label(name: &str) -> String {
 }
 
 /// The first word of a statement and the rest.
-fn split_word(text: &str) -> (&str, &str) {
+pub(super) fn split_word(text: &str) -> (&str, &str) {
     let end = text.find(|c: char| c.is_whitespace()).unwrap_or(text.len());
     (&text[..end], text[end..].trim())
 }
@@ -1110,63 +921,8 @@ fn wla_instruction(stmt: &str) -> String {
     stmt.to_string()
 }
 
-fn is_word(b: u8) -> bool {
+pub(super) fn is_word(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_'
-}
-
-/// `text` with each whole word that is one of `from` replaced by the matching `to`, in
-/// parentheses.
-fn replace_words(text: &str, from: &[String], to: &[String]) -> String {
-    let mut out = String::new();
-    let mut word = String::new();
-    let flush = |word: &mut String, out: &mut String| {
-        match from.iter().position(|f| f == word) {
-            Some(i) => out.push_str(&format!("({})", to[i])),
-            None => out.push_str(word),
-        }
-        word.clear();
-    };
-    for c in text.chars() {
-        if c.is_ascii_alphanumeric() || c == '_' {
-            word.push(c);
-        } else {
-            flush(&mut word, &mut out);
-            out.push(c);
-        }
-    }
-    flush(&mut word, &mut out);
-    out
-}
-
-/// In a `.RAMSECTION` a data directive (with or without its dot) reserves space instead of
-/// writing it: `db` one byte, `dw` two, `dl` three, `dd` four, `dsb n`, `dsw n`.
-fn ram_reservation(stmt: &str) -> Option<String> {
-    let (word, args) = split_word(stmt);
-    let word = word.trim_start_matches('.').to_ascii_lowercase();
-    let bytes = match word.as_str() {
-        "db" | "byte" => "1".to_string(),
-        "dw" | "word" | "addr" => "2".to_string(),
-        "dl" | "long" => "3".to_string(),
-        "dd" | "dword" => "4".to_string(),
-        "dsb" | "ds" => args
-            .split(|c: char| c == ',' || c.is_whitespace())
-            .next()?
-            .to_string(),
-        "dsw" => format!(
-            "2*({})",
-            args.split(|c: char| c == ',' || c.is_whitespace()).next()?
-        ),
-        "dsl" => format!(
-            "3*({})",
-            args.split(|c: char| c == ',' || c.is_whitespace()).next()?
-        ),
-        "dsd" => format!(
-            "4*({})",
-            args.split(|c: char| c == ',' || c.is_whitespace()).next()?
-        ),
-        _ => return None,
-    };
-    Some(format!(".res {bytes}"))
 }
 
 /// The words of a section's parameters; a quoted name stays one word.
@@ -1194,123 +950,6 @@ fn section_words(text: &str) -> Vec<String> {
     words
 }
 
-/// `bank(x)` and `bankbyte(x)` are the bank (byte) of `x`: the same as `:(x)`.
-fn replace_bank_calls(text: &str) -> String {
-    let lower = text.to_ascii_lowercase();
-    let mut out = String::new();
-    let mut i = 0;
-    while i < text.len() {
-        let rest = &lower[i..];
-        let name = ["bankbyte(", "bank("]
-            .into_iter()
-            .find(|n| rest.starts_with(n));
-        match name {
-            Some(n) if i == 0 || !is_word(text.as_bytes()[i - 1]) => {
-                out.push_str(":(");
-                i += n.len();
-            }
-            _ => {
-                let ch = text[i..].chars().next().expect("in range");
-                out.push(ch);
-                i += ch.len_utf8();
-            }
-        }
-    }
-    out
-}
-
-/// The arguments of a macro call: split at the commas that are not inside quotes or parentheses.
-fn split_arguments(args: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let (mut depth, mut quote, mut current) = (0i32, false, String::new());
-    for c in args.chars() {
-        match c {
-            '"' => {
-                quote = !quote;
-                current.push(c);
-            }
-            '(' if !quote => {
-                depth += 1;
-                current.push(c);
-            }
-            ')' if !quote => {
-                depth -= 1;
-                current.push(c);
-            }
-            ',' if !quote && depth == 0 => {
-                out.push(std::mem::take(&mut current).trim().to_string())
-            }
-            c => current.push(c),
-        }
-    }
-    if !current.trim().is_empty() || !out.is_empty() {
-        out.push(current.trim().to_string());
-    }
-    out
-}
-
-/// `replace_words` without the parentheses.
-fn replace_plain_words(text: &str, from: &[String], to: &[String]) -> String {
-    let mut out = String::new();
-    let mut word = String::new();
-    let flush = |word: &mut String, out: &mut String| {
-        match from.iter().position(|f| f == word).and_then(|i| to.get(i)) {
-            Some(value) => out.push_str(value),
-            None => out.push_str(word),
-        }
-        word.clear();
-    };
-    for c in text.chars() {
-        if c.is_ascii_alphanumeric() || c == '_' {
-            word.push(c);
-        } else {
-            flush(&mut word, &mut out);
-            out.push(c);
-        }
-    }
-    flush(&mut word, &mut out);
-    out
-}
-
-/// `$00 $01 $02` as `$00, $01, $02`: items with no comma between them. Pieces that are joined by
-/// an operator (`1 + 2`) stay one item.
-fn space_separated(args: &str) -> String {
-    let is_operator = |c: char| "+-*/#^~|&<>(,:=!%".contains(c);
-    let mut items: Vec<String> = Vec::new();
-    let mut quote = false;
-    let mut piece = String::new();
-    let mut pieces: Vec<String> = Vec::new();
-    for c in args.chars() {
-        if c == '"' {
-            quote = !quote;
-        }
-        if c.is_whitespace() && !quote {
-            if !piece.is_empty() {
-                pieces.push(std::mem::take(&mut piece));
-            }
-        } else {
-            piece.push(c);
-        }
-    }
-    if !piece.is_empty() {
-        pieces.push(piece);
-    }
-    for p in pieces {
-        let joins = items.last().is_some_and(|last| {
-            last.ends_with(is_operator) && !last.ends_with(')')
-                || p.starts_with(is_operator) && !p.starts_with('$') && !p.starts_with('%')
-        });
-        match items.last_mut() {
-            Some(last) if joins => {
-                last.push(' ');
-                last.push_str(&p);
-            }
-            _ => items.push(p),
-        }
-    }
-    items.join(", ")
-}
-
 /// Whether the `)` at the end of `text` closes the `(` it starts with.
 fn closes_first_paren(text: &str) -> bool {
     let mut depth = 0;
@@ -1329,68 +968,4 @@ fn closes_first_paren(text: &str) -> bool {
     false
 }
 
-impl Lowerer<'_> {
-    /// `.INCBIN "file" [SKIP n] [READ n] [SWAP] [FSIZE name]`: the file's bytes, here.
-    fn wla_incbin(&mut self, plain: &mut Plain, line: usize, args: &str, current: &str) {
-        let id = plain.id;
-        let args = args.trim();
-        let Some(rest) = args.strip_prefix('"') else {
-            self.wla_error(id, line, ".INCBIN needs a file name in quotes");
-            return;
-        };
-        let (file, rest) = rest.split_once('"').unwrap_or((rest, ""));
-        let (mut skip, mut read, mut swap, mut fsize) = (0usize, None, false, None);
-        let mut words = rest.split_whitespace();
-        while let Some(word) = words.next() {
-            match word.to_ascii_lowercase().as_str() {
-                "skip" | "read" => {
-                    let value = words.next().unwrap_or("0");
-                    let Some(n) = self.wla_value(id, line, value) else {
-                        return;
-                    };
-                    if word.eq_ignore_ascii_case("skip") {
-                        skip = n.max(0) as usize;
-                    } else {
-                        read = Some(n.max(0) as usize);
-                    }
-                }
-                "swap" => swap = true,
-                "fsize" => fsize = words.next().map(str::to_string),
-                // `FILTER` and `TRIM`... are not read: said, not guessed.
-                other => {
-                    self.wla_error(id, line, format!(".INCBIN does not take `{other}` here"));
-                    return;
-                }
-            }
-        }
-        let loaded = match self.loader.load(file, Some(current)) {
-            Ok(loaded) => loaded,
-            Err(e) => {
-                let loc = self.wla_loc(id, line);
-                self.error("E0004", e.to_string(), Some(loc));
-                return;
-            }
-        };
-        let bytes = loaded.bytes;
-        if let Some(name) = fsize {
-            // The size of the file itself, before SKIP and READ.
-            self.wla_plain(plain, line, &format!("{name} = {}", bytes.len()));
-        }
-        let end = read.map_or(bytes.len(), |r| skip.saturating_add(r));
-        if skip > bytes.len() || end > bytes.len() {
-            self.wla_error(
-                id,
-                line,
-                format!("`{}` has only {} byte(s)", loaded.name, bytes.len()),
-            );
-            return;
-        }
-        let mut data = bytes[skip..end].to_vec();
-        if swap {
-            for pair in data.as_chunks_mut::<2>().0 {
-                pair.swap(0, 1);
-            }
-        }
-        self.wla_item(plain, line, Item::Bytes(data), current);
-    }
-}
+impl Lowerer<'_> {}
