@@ -321,7 +321,6 @@ pub fn is_native_call(name: &str) -> bool {
 }
 
 fn calls_any(text: &str, names: &[&str]) -> bool {
-    let names = names;
     let b = text.as_bytes();
     let mut i = 0;
     while i < b.len() {

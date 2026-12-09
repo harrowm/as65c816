@@ -329,6 +329,12 @@ Table:  .byte  1,  2,  3
 ; fmt: on
 ```
 
+`fmt` never runs by itself, and keeps no backup copy: keep your files in version control. `fmt --diff
+FILE` shows what would change and writes nothing; `fmt --check` is for CI (exit 1 if a file would
+change, and it says what share of the lines). `fmt --write` refuses a file of 20 lines or more when
+more than 30% of its lines would change, which is what the first format of an old file does: look at
+`--diff`, then use `--force` (or `--max-change PERCENT`).
+
 ## Cycle counts
 
 `cycles(from, to)` is the fewest cycles the code between two labels takes, and `cycles_max(from, to)`

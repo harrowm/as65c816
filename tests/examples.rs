@@ -707,3 +707,29 @@ fn the_native_3d_cube_works_its_sine_table_out_with_sin() {
     );
     assert_eq!(native, from_ca65);
 }
+
+#[test]
+fn the_native_examples_are_as_the_formatter_writes_them() {
+    // `as65c816 fmt --dotless --write FILE` fixes a failure here. (CI also runs `fmt --check`.)
+    for (dir, name) in [
+        ("banner", "banner-as65c816.s"),
+        ("rotozoom", "rotozoom-as65c816.s"),
+        ("3dcube", "3dcube-as65c816.s"),
+        ("3dsolid", "3dsolid-as65c816.s"),
+        ("toolbox", "toolbox-as65c816.s"),
+    ] {
+        let text = read(dir, name);
+        let formatted = as65c816::dialect::dotted_to_dotless_aligned(
+            &as65c816::format::format_source(&as65c816::dialect::dotless_to_dotted(&text)),
+            as65c816::format::COMMENT_COLUMN,
+        );
+        if formatted != text {
+            let line = text
+                .lines()
+                .zip(formatted.lines())
+                .position(|(a, b)| a != b)
+                .map_or(0, |i| i + 1);
+            panic!("{name}:{line} is not as the formatter writes it: run `fmt --dotless --write`");
+        }
+    }
+}

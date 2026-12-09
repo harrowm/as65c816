@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `fmt --diff` shows what would change (and exits 1 if anything would); `--check` and `--write` say what
+  share of the lines change; `--write` refuses a file of 20 lines or more when more than 30% would
+  change (`--max-change PERCENT`, or `--force`), since the first format of an old file may touch most
+  of it. The native examples are now formatted, with a test and a CI check that they stay so.
+
 - `fmt`: a `name = value` or `name .set value` inside a block or a macro is indented with the code
   around it, not left at the left edge.
 

@@ -1798,7 +1798,6 @@ impl<'a> Pass<'a> {
                     self.constant(e).map(|v| v & 0xFFFF)
                 };
                 self.known_a8 = m8.then(|| self.constant(e).map(|v| v & 0xFF)).flatten();
-                return;
             }
             (Mnemonic::TCD, _) => {
                 if let (Some(a), Some(dp)) = (self.known_a, self.assume_dp)
@@ -1811,11 +1810,9 @@ impl<'a> Pass<'a> {
                         loc,
                     );
                 }
-                return;
             }
             (Mnemonic::PHA, _) => {
                 self.known_push = if m8 { self.known_a8 } else { None };
-                return;
             }
             (Mnemonic::PLB, _) => {
                 if let (Some(v), Some(bank)) = (push, self.assume_dbr)
@@ -1828,7 +1825,6 @@ impl<'a> Pass<'a> {
                         loc,
                     );
                 }
-                return;
             }
             // These leave the accumulator alone.
             (

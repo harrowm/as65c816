@@ -28,6 +28,8 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --all-targets --all-features -- -D warnings
       - run: cargo build --no-default-features # the library alone, without clap
+      - name: The native examples are formatted
+        run: cargo run -q -- fmt --dotless --check examples/*/*-as65c816.s
 
   test:
     name: Tests (${{ matrix.os }})
