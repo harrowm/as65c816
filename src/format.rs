@@ -1,9 +1,9 @@
 //! A source formatter: one style, applied to the syntax tree, never changing what the code means.
 //!
 //! * labels and `name = value` start in column 0; instructions and directives are indented 4,
-//!   and 4 more for each `repeat`, `if`, `struct`, `union`, `enum` or `while` they are inside
-//!   (`else` and `elseif` are level with their `if`); a macro definition starts in column 0 with
-//!   its body indented 4;
+//!   and 4 more for each `repeat`, `if` or `while` they are inside (`else` and `elseif` are level
+//!   with their `if`); a `macro`, `struct`, `union` or `enum` starts in column 0 with its body
+//!   (the members, for the last three) indented 4;
 //! * mnemonics and directives in lower case (names the assembler does not know, such as macros,
 //!   keep their case);
 //! * no spaces inside an operand around `,` `(` `)` `[` `]`; directive arguments are
@@ -75,12 +75,13 @@ pub fn format_source(text: &str) -> String {
         };
         if !had_error {
             let (before, after) = block_change(&formatted);
-            for _ in 0..before {
+            if ends_data_block(&formatted) {
                 data_block.pop();
             }
             depth = depth.saturating_sub(before);
             let member = data_block.last() == Some(&true)
                 && (before, after) == (0, 0)
+                && !is_macro_edge(&formatted)
                 && !formatted.is_empty()
                 && !formatted.starts_with(char::is_whitespace)
                 && line.children().any(|c| c.kind() == SyntaxKind::Label);
@@ -109,8 +110,8 @@ pub fn format_source(text: &str) -> String {
                 formatted = format!("{label}\n{}{body}", INDENT.repeat(depth));
             }
             depth += after;
-            for _ in 0..after {
-                data_block.push(opens_data_block(&formatted));
+            if opens_data_block(&formatted) {
+                data_block.push(true);
             }
         }
         if formatted.is_empty() {
@@ -157,8 +158,8 @@ fn format_switch(line: &SyntaxNode) -> Option<bool> {
     }
 }
 
-/// Is the line the `macro` or the `endmacro` of a macro definition? Those are written at the left
-/// edge, with the body one indent in, like a definition and not like a nested block.
+/// Is the line the start or the end of a definition (a `macro`, `struct`, `union` or `enum`)? Those
+/// are written at the left edge, with the body one indent in, and are not nested blocks.
 fn is_macro_edge(line: &str) -> bool {
     let line = line.trim_start();
     let line = match line.split_once(':') {
@@ -172,7 +173,31 @@ fn is_macro_edge(line: &str) -> bool {
         .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
         .collect::<String>()
         .to_ascii_lowercase();
-    matches!(word.as_str(), "macro" | "mac" | "endmacro" | "endmac")
+    matches!(
+        word.as_str(),
+        "macro"
+            | "mac"
+            | "endmacro"
+            | "endmac"
+            | "struct"
+            | "union"
+            | "enum"
+            | "endstruct"
+            | "endunion"
+            | "endenum"
+    )
+}
+
+/// Does the line end a `struct`, `union` or `enum`?
+fn ends_data_block(line: &str) -> bool {
+    let word: String = line
+        .trim_start()
+        .trim_start_matches('.')
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .collect::<String>()
+        .to_ascii_lowercase();
+    matches!(word.as_str(), "endstruct" | "endunion" | "endenum")
 }
 
 /// Does the line open a `struct`, `union` or `enum`?
@@ -216,10 +241,9 @@ fn block_change(line: &str) -> (usize, usize) {
         .collect::<String>()
         .to_ascii_lowercase();
     match word.as_str() {
-        "endif" | "endrepeat" | "endrep" | "endstruct" | "endunion" | "endenum" | "endwhile"
-        | "endrept" => (1, 0),
+        "endif" | "endrepeat" | "endrep" | "endwhile" | "endrept" => (1, 0),
         "else" | "elseif" | "elif" => (1, 1),
-        "repeat" | "rept" | "struct" | "union" | "enum" | "while" => (0, 1),
+        "repeat" | "rept" | "while" => (0, 1),
         "if" | "ifdef" | "ifndef" | "ifblank" | "ifnblank" | "ifconst" | "ifnconst" | "ifref"
         | "ifnref" | "ifp02" | "ifp816" | "ifpc02" | "ifpsc02" | "ifp4510" => (0, 1),
         _ => (0, 0),
@@ -560,7 +584,7 @@ mod tests {
     fn the_members_of_a_struct_are_indented() {
         assert_eq!(
             fmt(" struct Point\nx: word\ny:   word\n endstruct\nafter: nop\n"),
-            "    struct Point\n        x:  word\n        y:  word\n    endstruct\nafter: nop\n"
+            "struct Point\n    x:  word\n    y:  word\nendstruct\nafter: nop\n"
         );
     }
 

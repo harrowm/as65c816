@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `fmt` writes `struct`, `union` and `enum` at the left edge too, with their members one indent in.
+
 - `fmt` writes a macro definition at the left edge with its body one indent in, and a dotless file's
   comments stay lined up at the comment column when the dots come off.
 
