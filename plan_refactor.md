@@ -249,3 +249,13 @@ independent of each other and are done only if wanted.
   move would be a 1000-line diff for no new guarantee now that the registry enforces the
   families; the arms for the Rom family are reached through the asar front end and
   `rom_item`, which is where phase 4 puts them.
+* **Phase 3 done.** `dialects::Profile` (`patch_rom`, `track_widths`, `size_by_spelling`,
+  `oversize_is_error`, `per_literal_is_operand`, `default_origin`) replaces the five `Dialect`
+  questions `asm.rs` asked; `Dialect::profile()` gives it and `Options::profile` (an `Option`)
+  overrides it, read with `Options::profile()`. `Pass` and `Config` hold a `Profile`; `widths.rs`,
+  `layout.rs` and `link.rs` never saw a dialect, and now `asm.rs` sees only `Options::dialect`
+  to build the parse cache and the profile. `tests/profile.rs`: each of three switches is flipped
+  on a native program and its effect shown (oversize field, immediate sizing, origin).
+  Finding: `oversize_is_error` governs only instruction *fields* (other CPUs: SPC700, SuperFX);
+  `.byte` overflow is its own rule. Kept as is (documented on the field's test), not widened,
+  to avoid a behaviour change in a refactor.

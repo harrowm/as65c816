@@ -20,47 +20,9 @@ impl Dialect {
         self == Dialect::Asar
     }
 
-    /// Where an address counts from before any `org`: asar's ROM starts at bank 0 `$8000`, an
-    /// object or flat image at 0.
-    pub fn default_origin(self) -> u32 {
-        match self {
-            Dialect::Native => 0,
-            Dialect::Asar => 0x8000,
-        }
-    }
-
     /// The `dotless` spelling of directives is on offer (native syntax only).
     pub fn has_dotless_spelling(self) -> bool {
         self == Dialect::Native
-    }
-
-    /// The program is patched into an existing ROM file through its memory map, with free space
-    /// and bank checks, rather than laid out as an image or an object.
-    pub fn patches_rom(self) -> bool {
-        self == Dialect::Asar
-    }
-
-    /// The assembler works out the M and X widths from the flow of the program. (Where it does
-    /// not, an immediate is as wide as it is written: see `sizes_by_spelling`.)
-    pub fn tracks_register_widths(self) -> bool {
-        self == Dialect::Native
-    }
-
-    /// How an operand is sized follows how it is written: `$12` is a byte and `$0012` a word, a
-    /// name is a word or more, and an immediate is as wide as its digits, whatever M and X say.
-    pub fn sizes_by_spelling(self) -> bool {
-        self == Dialect::Asar
-    }
-
-    /// A value too big for its field is an error (otherwise its low bytes are kept, with a
-    /// warning).
-    pub fn errors_on_oversize_values(self) -> bool {
-        self == Dialect::Native
-    }
-
-    /// `per $1234` takes the number as the operand itself, not as a place to go to.
-    pub fn per_takes_a_number_as_the_operand(self) -> bool {
-        self == Dialect::Asar
     }
 
     /// asar's `!defines` exist from the start (`!assembler`, `-D name=text`).
@@ -338,6 +300,52 @@ impl Dialect {
                 DirectiveGroup::Ours,
                 DirectiveGroup::Rom,
             ],
+        }
+    }
+}
+
+/// What the back end (passes, widths, layout, output) does differently. A dialect supplies one with
+/// [`Dialect::profile`], and `Options::profile` can replace it, so a test or a user can switch one
+/// behaviour without taking on a whole dialect. Nothing below the lowerer sees a `Dialect`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Profile {
+    /// The program is patched into an existing ROM file through its memory map, with free space and
+    /// bank checks, rather than laid out as an image or an object.
+    pub patch_rom: bool,
+    /// The M and X widths are worked out from the flow of the program. (Where they are not, an
+    /// immediate is as wide as it is written: see `size_by_spelling`.)
+    pub track_widths: bool,
+    /// How an operand is sized follows how it is written: `$12` is a byte and `$0012` a word, a name
+    /// is a word or more, and an immediate is as wide as its digits, whatever M and X say.
+    pub size_by_spelling: bool,
+    /// A value too big for its field is an error (otherwise its low bytes are kept, with a warning).
+    pub oversize_is_error: bool,
+    /// `per $1234` takes the number as the operand itself, not as a place to go to.
+    pub per_literal_is_operand: bool,
+    /// Where an address counts from before any `org`.
+    pub default_origin: u32,
+}
+
+impl Dialect {
+    /// The back end's behaviour for this dialect.
+    pub fn profile(self) -> Profile {
+        match self {
+            Dialect::Native => Profile {
+                patch_rom: false,
+                track_widths: true,
+                size_by_spelling: false,
+                oversize_is_error: true,
+                per_literal_is_operand: false,
+                default_origin: 0,
+            },
+            Dialect::Asar => Profile {
+                patch_rom: true,
+                track_widths: false,
+                size_by_spelling: true,
+                oversize_is_error: false,
+                per_literal_is_operand: true,
+                default_origin: 0x8000,
+            },
         }
     }
 }

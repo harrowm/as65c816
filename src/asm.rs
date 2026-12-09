@@ -14,7 +14,7 @@ use m65c816_isa::opcodes::{Mnemonic, Mode, opcode_for};
 
 use crate::arch::{Arch, FieldKind};
 use crate::diag::{Diagnostic, DiagnosticSink, Diagnostics, Severity};
-use crate::dialects::Dialect;
+use crate::dialects::{Dialect, Profile};
 use crate::encode::encode;
 use crate::expr::{BinOp, Env, EvalError, Expr};
 use crate::layout::Layout;
@@ -56,7 +56,7 @@ struct Config {
     linear_widths: bool,
     warn_unused: bool,
     object: bool,
-    dialect: Dialect,
+    profile: Profile,
     /// Segments whose bytes stay out of the image (see `Layout::uninitialised`).
     uninitialised: std::rc::Rc<HashSet<String>>,
 }
@@ -101,6 +101,8 @@ pub struct Options {
     pub rom_directives: bool,
     /// The language the source is written in (see [`Dialect`]). Default native.
     pub dialect: Dialect,
+    /// Replaces the back end's behaviour switches that the dialect would give (see [`Profile`]).
+    pub profile: Option<Profile>,
     /// The dotless spelling of the native syntax (see [`crate::dialect`]): `if` and `strlen(s)` as
     /// well as `.if` and `.strlen(s)`. Default on; off makes a reserved word a plain name again.
     pub dotless: bool,
@@ -125,6 +127,7 @@ impl Default for Options {
             auto_import: false,
             rom_directives: false,
             dialect: Dialect::Native,
+            profile: None,
             dotless: true,
             arch: Arch::default(),
             rom: None,
@@ -193,6 +196,13 @@ impl Assembly {
 
 /// How many times to read the program again because a `.if` asked where it is.
 const MAX_ROUNDS: usize = 8;
+
+impl Options {
+    /// The back end's behaviour: what `profile` says, or else the dialect's own.
+    pub fn profile(&self) -> Profile {
+        self.profile.unwrap_or_else(|| self.dialect.profile())
+    }
+}
 
 /// Assemble `entry` (and whatever it includes) read through `loader`, reporting to `sink`.
 ///
@@ -283,7 +293,7 @@ fn assemble_once(
         linear_widths: options.linear_widths,
         warn_unused: options.warn_unused,
         object: options.object,
-        dialect: options.dialect,
+        profile: options.profile(),
         rom: options.rom.as_deref().map(Into::into),
         free: FreeState::default(),
         uninitialised: std::rc::Rc::new(
@@ -311,7 +321,7 @@ fn assemble_once(
             label_block: pass.label_block.clone(),
         };
         free.len.resize(pass.free_count, 0);
-        if pass.dialect.patches_rom() && pass.free_count + pass.free_events.len() > 0 {
+        if pass.profile.patch_rom && pass.free_count + pass.free_events.len() > 0 {
             let original = options.rom.as_deref().unwrap_or(&[]);
             let plan = crate::freespace::plan(original, &pass.free_events, &free.len);
             free.pos = plan.pos;
@@ -369,7 +379,7 @@ fn assemble_once(
         }
         result.object = Some(object);
     }
-    if options.dialect.patches_rom() {
+    if options.profile().patch_rom {
         result.rom = Some(std::mem::take(&mut last.rom));
     }
     // (The running cycle totals kept at each label are for `cycles()` only.)
@@ -453,9 +463,8 @@ struct Pass<'a> {
     /// Making an object: the sections (in order of first use), the one in use, and what is known
     /// about names before the code is laid out.
     object: bool,
-    /// The language read (asar's: an immediate is as wide as it was written, not as wide as M/X
-    /// says).
-    dialect: Dialect,
+    /// What the back end does differently for the language that was read.
+    profile: Profile,
     /// asar's `base`: how far the addresses the program sees are from where the bytes go. And
     /// the positions `pushpc` saved.
     shift: i64,
@@ -572,7 +581,7 @@ impl<'a> Pass<'a> {
             linear_widths,
             warn_unused,
             object,
-            dialect,
+            profile,
             rom,
             free,
             uninitialised,
@@ -601,7 +610,7 @@ impl<'a> Pass<'a> {
             grew: false,
             diags: Vec::new(),
             image: Image::new(),
-            pc: i64::from(dialect.default_origin()),
+            pc: i64::from(profile.default_origin),
             widths: Vec::new(),
             labels: BTreeSet::new(),
             listing: Vec::new(),
@@ -612,7 +621,7 @@ impl<'a> Pass<'a> {
             absolute: None,
             probes: HashMap::new(),
             object,
-            dialect,
+            profile,
             shift: 0,
             pc_stack: Vec::new(),
             free_in: free.clone(),
@@ -629,7 +638,7 @@ impl<'a> Pass<'a> {
             block_banks: true,
             block_bytes: 0,
             label_block: HashMap::new(),
-            region_start: i64::from(dialect.default_origin()),
+            region_start: i64::from(profile.default_origin),
             free_events: Vec::new(),
             free_len: Vec::new(),
             free_count: 0,
@@ -651,7 +660,7 @@ impl<'a> Pass<'a> {
             reloc_sites: Vec::new(),
         };
         pass.widths = vec![(true, true); stmts.len()];
-        if dialect.tracks_register_widths() {
+        if profile.track_widths {
             let found = crate::widths::analyse(stmts, symbols_in, !linear_widths, cpu);
             pass.widths = found.before;
             if last {
@@ -1009,7 +1018,7 @@ impl<'a> Pass<'a> {
         self.counters[0] += bytes.len() as i64;
         if self.object {
             self.secs[self.cur].bytes.extend_from_slice(bytes);
-        } else if self.dialect.patches_rom() {
+        } else if self.profile.patch_rom {
             // asar patches a ROM file: each byte goes where the memory map says. (Where a bank of
             // a LoROM-like map ends, the next one starts at its $8000.)
             let mut hop = 0;
@@ -1088,7 +1097,7 @@ impl<'a> Pass<'a> {
             });
         }
         self.pc += advance;
-        if self.dialect.patches_rom() && self.bank_check.is_none() {
+        if self.profile.patch_rom && self.bank_check.is_none() {
             self.region_start = self.pc; // nothing to cross while the check is off
         }
     }
@@ -1289,7 +1298,7 @@ impl<'a> Pass<'a> {
         let Some((value, unresolved)) = self.peek(expr) else {
             return true;
         };
-        if self.dialect.sizes_by_spelling() {
+        if self.profile.size_by_spelling {
             return !expr.any_name(&|_| true)
                 && (0..=0xFF).contains(&value)
                 && expr.literal_digits().is_none_or(|d| d <= 2);
@@ -1347,7 +1356,7 @@ impl<'a> Pass<'a> {
                 FieldKind::Value => {
                     let fits = (-(1i64 << (bits - 1))..(1i64 << bits)).contains(&value);
                     // asar writes the low bytes of a value that is too big (and warns).
-                    if !fits && !unresolved && self.dialect.errors_on_oversize_values() && !reloc {
+                    if !fits && !unresolved && self.profile.oversize_is_error && !reloc {
                         self.error(
                             "E0012",
                             format!("{value} does not fit in a {}-byte operand", field.width),
@@ -1395,7 +1404,7 @@ impl<'a> Pass<'a> {
                         0
                     } else {
                         let distance = if short_is_distance
-                            && self.dialect.sizes_by_spelling()
+                            && self.profile.size_by_spelling
                             && self.is_short(&field.expr)
                         {
                             value
@@ -1739,7 +1748,7 @@ impl<'a> Pass<'a> {
 
     /// asar: the size class a name in an operand gives it.
     fn label_class(&self, expr: &Expr) -> Option<u8> {
-        if !self.dialect.sizes_by_spelling() || expr.literal_digits().is_some() {
+        if !self.profile.size_by_spelling || expr.literal_digits().is_some() {
             return None;
         }
         let mut names = Vec::new();
@@ -1761,10 +1770,10 @@ impl<'a> Pass<'a> {
             digits: expr.literal_digits().filter(|_| self.width_hints),
             bank_relative: self.bank_relative && expr.any_name(&|n| self.relocatable.contains(n)),
             fixed_class: self.address_class(expr).or(label_class),
-            prefer_abs: self.dialect.sizes_by_spelling()
+            prefer_abs: self.profile.size_by_spelling
                 && expr.literal_digits().is_none()
                 && label_class.is_none(),
-            code_bank: self.dialect.sizes_by_spelling().then_some(self.pc >> 16),
+            code_bank: self.profile.size_by_spelling.then_some(self.pc >> 16),
         }
     }
 
@@ -1772,7 +1781,7 @@ impl<'a> Pass<'a> {
     /// written with more than two digits, or is over 255, is 16 bits whatever M and X say.
     fn immediate_widths(&self, index: usize, instr: &Instr, chosen: &Chosen) -> (bool, bool) {
         let (mut m8, mut x8) = self.widths[index];
-        if self.dialect.sizes_by_spelling()
+        if self.profile.size_by_spelling
             && let Operand::Immediate(expr) = &instr.operand
         {
             // A number is as wide as it was written; anything with a name in it is 16 bits.
@@ -1928,7 +1937,7 @@ impl<'a> Pass<'a> {
             );
             return;
         }
-        if self.dialect.sizes_by_spelling()
+        if self.profile.size_by_spelling
             && chosen.mode == Mode::Immediate8
             && let Operand::Immediate(expr) = &instr.operand
             && expr.literal_digits().is_some_and(|d| d > 2)
@@ -1947,7 +1956,7 @@ impl<'a> Pass<'a> {
             chosen.mode,
             if reloc.is_some() {
                 0
-            } else if self.dialect.sizes_by_spelling()
+            } else if self.profile.size_by_spelling
                 && matches!(chosen.mode, Mode::ImmediateM | Mode::ImmediateX)
                 && let Operand::Immediate(expr) = &instr.operand
                 && expr.any_name(&|_| true)
@@ -2127,7 +2136,7 @@ impl<'a> Pass<'a> {
                     }
                     if has(mn, Mode::Relative) || has(mn, Mode::RelativeLong) {
                         let (target, unresolved) = value_of(self, expr)?;
-                        if self.dialect.per_takes_a_number_as_the_operand()
+                        if self.profile.per_literal_is_operand
                             && mn == Mnemonic::PER
                             && expr.literal_digits().is_some()
                         {
