@@ -741,6 +741,16 @@ fn expressions_that_cannot_be_relocated_are_refused() {
         ),
     );
     refused(1, bin(BinOp::Shr, sec.clone(), Ex::Num(25)));
+    refused(1, bin(BinOp::Shl, sec.clone(), Ex::Num(25)));
+    refused(2, bin(BinOp::Shl, sec.clone(), Ex::Num(-1)));
+    refused(2, bin(BinOp::Shr, sec.clone(), Ex::Num(-1)));
+    // A number shifted by an address, and a low byte shifted again.
+    refused(2, bin(BinOp::Shl, Ex::Num(1), sec.clone()));
+    refused(2, bin(BinOp::Shr, Ex::Num(1), sec.clone()));
+    refused(2, bin(BinOp::Shl, un(UnOp::Low, sec.clone()), Ex::Num(1)));
+    refused(2, bin(BinOp::Shr, un(UnOp::Low, sec.clone()), Ex::Num(1)));
+    // A number minus an address that is far enough in not to go below the start.
+    refused(2, bin(BinOp::Sub, Ex::Num(2), here(10)));
     // A low byte is not two bytes.
     refused(2, un(UnOp::Low, sec.clone()));
     // Before the start of the segment.

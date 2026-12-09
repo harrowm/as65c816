@@ -413,3 +413,28 @@ fn a_block_move_in_an_object_needs_constant_banks() {
     );
     assert_eq!(error.unwrap_err(), ["E0003"]);
 }
+
+#[test]
+fn sections_of_two_alignments_need_their_least_common_multiple() {
+    // 4 and 6 are both met by 12 and by nothing smaller that is a multiple of each.
+    let a = ".segment \"CODE\"\n .db 1\n .align 4\n .db 2\n";
+    let b = ".segment \"CODE\"\n .db 1\n .align 6\n .db 2\n";
+    let at = |start| {
+        let mut layout = rom();
+        layout.placements.insert(
+            "CODE".into(),
+            as65c816::layout::Placement {
+                start: Some(start),
+                align: None,
+            },
+        );
+        link(&objects(&[("a.s", a), ("b.s", b)]), &layout)
+    };
+    // $800A is a multiple of 6 but not of 12: refused. $8004 is a multiple of 12: fine.
+    let errors = at(0x800A).unwrap_err();
+    assert!(
+        errors.iter().any(|e| e.contains("multiple of 12")),
+        "{errors:?}"
+    );
+    assert!(at(0x8004).is_ok());
+}
