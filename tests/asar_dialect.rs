@@ -357,3 +357,59 @@ fn the_counters_count_and_reset() {
     refused("reset nothing", "unknown variable");
     refused("print bytes\nreset freespaceuse\nreset", "unknown variable");
 }
+
+#[test]
+fn a_define_can_hold_another_define() {
+    // The text of a define is expanded again, so `!a` is 3 through `!b`.
+    assert_eq!(bytes("!b = 3\n!a = !b\ndb !a", 1), [3]);
+    assert_eq!(bytes("!c = 1\n!b = !c+1\n!a = !b+1\ndb !a", 1), [3]);
+}
+
+#[test]
+fn a_define_that_names_itself_stops_instead_of_looping() {
+    // (The depth is limited; what is left is an error, not a crash.)
+    let errors = asar("lorom\norg $008000\n!a = !a\ndb !a\n").unwrap_err();
+    assert!(!errors.is_empty());
+}
+
+#[test]
+fn an_exclamation_mark_can_be_escaped_and_an_undefined_name_stays() {
+    // `\!` is a plain `!`: the name after it is not expanded.
+    assert_eq!(bytes("!x = 65\ndb \"\\!x\"", 3), *b"!x\0");
+    // Two backslashes are a backslash, and then the define does expand.
+    assert_eq!(bytes("!x = \"A\"\ndb \"\\\\!x\"", 2), *b"\\A");
+    // A name that is not defined is left as it is.
+    assert_eq!(bytes("db \"a!nope\"", 7), *b"a!nope\0");
+}
+
+#[test]
+fn reset_takes_bytes_or_freespaceuse() {
+    assert_eq!(bytes("db 1\nreset bytes\ndb 2", 2), [1, 2]);
+    assert_eq!(bytes("db 1\nreset freespaceuse\ndb 2", 2), [1, 2]);
+    refused("reset nothing", "unknown variable");
+}
+
+#[test]
+fn math_takes_exactly_a_setting_and_on_or_off() {
+    assert_eq!(bytes("math pri on\ndb 1+2*3", 1), [7]);
+    refused("math pri on extra", "then `on` or `off`");
+    refused("math round off extra", "then `on` or `off`");
+    refused("math pri", "takes `on` or `off`");
+    refused("math sideways on", "then `on` or `off`");
+}
+
+#[test]
+fn asar_1_9_and_later_turn_on_priority_math() {
+    // From 1.9.0 (and 1.90): `*` before `+`, as everywhere else. Before it: left to right.
+    assert_eq!(bytes("asar 1.9.0\ndb 1+2*3", 1), [7]);
+    assert_eq!(bytes("asar 1.90\ndb 1+2*3", 1), [7]);
+    assert_eq!(bytes("asar 1.8.0\ndb 1+2*3", 1), [9]);
+    assert_eq!(bytes("asar 1.8\ndb 1+2*3", 1), [9]);
+}
+
+#[test]
+fn warnpc_and_autoclear_are_spellings_of_assert_and_autoclean() {
+    assert_eq!(bytes("db 1\nwarnpc $009000", 1), [1]);
+    refused("db 1,2,3\nwarnpc $008001", "");
+    assert_eq!(bytes("autoclear $00A000\ndb 4", 1), [4]);
+}
