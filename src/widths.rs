@@ -691,6 +691,12 @@ impl Analysis<'_> {
             fn pull(&mut self, mut bytes: i32) {
                 while bytes > 0 {
                     match self.pushes.pop() {
+                        Some(mut p) if p.bytes > bytes => {
+                            // Part of a wider push is pulled: what is left stays.
+                            p.bytes -= bytes;
+                            self.pushes.push(p);
+                            return;
+                        }
                         Some(p) => bytes -= p.bytes,
                         None => {
                             self.below += bytes;
