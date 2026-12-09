@@ -23,6 +23,8 @@ pub(super) struct SectionState {
     bank: u32,
     slot: u32,
     base: u32,
+    /// `BASE` given to a section: the base to go back to when it ends.
+    saved_base: Option<u32>,
     /// Where the last pass put each section, in the order they appear.
     placed: Rc<Vec<Placed>>,
     found: Vec<Found>,
@@ -45,6 +47,7 @@ impl SectionState {
             bank: 0,
             slot: 0,
             base: 0,
+            saved_base: None,
             placed,
             found: Vec::new(),
             open: None,
@@ -220,6 +223,9 @@ impl Pass<'_> {
                     return;
                 }
                 self.close_section();
+                if let Some(base) = self.sec.saved_base.take() {
+                    self.sec.base = base;
+                }
                 if let Some((bank, slot, org)) = self.sec.returning.take() {
                     self.sec.bank = bank;
                     self.sec.slot = slot;
@@ -252,6 +258,7 @@ impl Pass<'_> {
         section.align = decl.align;
         section.offset = decl.offset;
         section.priority = decl.priority;
+        section.follows.clone_from(&decl.follows);
         if let Some(org) = &decl.org {
             let Some((value, _)) = self.eval(org, loc) else {
                 return;
@@ -272,6 +279,10 @@ impl Pass<'_> {
             section.org = offset as u32;
         }
         self.sec.returning = if decl.return_org { resume } else { None };
+        if let Some(base) = decl.base {
+            self.sec.saved_base = Some(self.sec.base);
+            self.sec.base = base;
+        }
         self.open_section(section, decl.ram);
     }
 
@@ -361,9 +372,11 @@ mod tests {
             slot: None,
             org: None,
             org_is_address: false,
+            base: None,
             align: 0,
             offset: 0,
             priority: 0,
+            follows: None,
             ram: false,
             return_org: false,
         }

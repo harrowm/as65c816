@@ -110,7 +110,7 @@ impl Dialect {
     pub fn parser_rules(self) -> ParserRules {
         let asar = self == Dialect::Asar;
         ParserRules {
-            anonymous_labels: asar,
+            anonymous_labels: asar || self == Dialect::Wla,
             sub_labels: asar,
             bare_directives: asar,
             hash_labels: asar,

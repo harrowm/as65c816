@@ -30,10 +30,16 @@ pub(super) struct WlaState {
     banks: u32,
     /// The map has been given to the passes.
     map_sent: bool,
+    /// `.BASE` given before the map was complete.
+    pending_base: Option<u32>,
     /// Defines whose value is text (`.DEFINE NAME "abc"`), replaced where they appear.
     text_defines: HashMap<String, String>,
     /// Names of macros, mapped to the native names they were given.
     macros: HashMap<String, String>,
+    /// `.FUNCTION name(params) body`: expanded where it is called.
+    functions: HashMap<String, (Vec<String>, String)>,
+    /// Inside a `.RAMSECTION`: data directives reserve space.
+    in_ram: bool,
     /// The macro being read: its native name, its parameter names and the body so far.
     open_macro: Option<(String, Vec<String>, Vec<Line>)>,
 }
@@ -158,19 +164,96 @@ impl Lowerer<'_> {
             map.default_slot = map.slots[0].id;
         }
         self.wla_item(plain, line, Item::Section(SectionItem::Map(map)), current);
+        if let Some(base) = self.wla.pending_base.take() {
+            self.wla_item(plain, line, Item::Section(SectionItem::Base(base)), current);
+        }
+    }
+
+    /// Expand calls of `.FUNCTION`s in a statement (a call may use another function).
+    fn wla_expand_functions(&self, stmt: &str) -> String {
+        let mut text = stmt.to_string();
+        for _ in 0..16 {
+            let Some(next) = self.wla_expand_once(&text) else {
+                break;
+            };
+            text = next;
+        }
+        text
+    }
+
+    fn wla_expand_once(&self, text: &str) -> Option<String> {
+        let bytes = text.as_bytes();
+        let mut i = 0;
+        let mut quote = false;
+        while i < bytes.len() {
+            let c = bytes[i];
+            if c == b'"' {
+                quote = !quote;
+            }
+            if !quote
+                && (c.is_ascii_alphabetic() || c == b'_')
+                && (i == 0 || !is_word(bytes[i - 1]))
+            {
+                let end = text[i..]
+                    .find(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
+                    .map_or(text.len(), |n| i + n);
+                if bytes.get(end) == Some(&b'(')
+                    && let Some((params, body)) = self.wla.functions.get(&text[i..end])
+                {
+                    // The arguments, split at the commas that are not inside parentheses.
+                    let mut depth = 0;
+                    let mut args = Vec::new();
+                    let mut from = end + 1;
+                    let mut close = None;
+                    for (j, b) in text[end..].bytes().enumerate() {
+                        let j = end + j;
+                        match b {
+                            b'(' => depth += 1,
+                            b')' => {
+                                depth -= 1;
+                                if depth == 0 {
+                                    args.push(text[from..j].trim().to_string());
+                                    close = Some(j);
+                                    break;
+                                }
+                            }
+                            b',' if depth == 1 => {
+                                args.push(text[from..j].trim().to_string());
+                                from = j + 1;
+                            }
+                            _ => {}
+                        }
+                    }
+                    if let Some(close) = close {
+                        if params.is_empty() && args == [String::new()] {
+                            args.clear();
+                        }
+                        if args.len() == params.len() {
+                            let mut body = body.clone();
+                            // Whole words only, so that a parameter `n` leaves `name` alone.
+                            body = replace_words(&body, params, &args);
+                            return Some(format!("{}({body}){}", &text[..i], &text[close + 1..]));
+                        }
+                    }
+                }
+                i = end;
+                continue;
+            }
+            i += 1;
+        }
+        None
     }
 
     /// Replace the names of text defines (`.DEFINE NAME "abc"`) where they appear as words.
     fn wla_substitute(&self, stmt: &str) -> String {
-        if self.wla.text_defines.is_empty() {
-            return stmt.to_string();
-        }
         let mut out = String::new();
         let mut word = String::new();
         let mut quote = false;
         let flush = |word: &mut String, out: &mut String, defs: &HashMap<String, String>| {
             match defs.get(word.as_str()) {
                 Some(value) => out.push_str(value),
+                // `CADDR` is the address of the statement, as `*` is in native syntax.
+                None if word.eq_ignore_ascii_case("caddr") => out.push('*'),
                 None => out.push_str(word),
             }
             word.clear();
@@ -210,7 +293,7 @@ impl Lowerer<'_> {
             self.wla_memory_map_line(id, line, raw);
             return;
         }
-        let substituted = self.wla_substitute(raw);
+        let substituted = self.wla_expand_functions(&self.wla_substitute(raw));
         let mut stmt = substituted.trim();
         // A label in front: `name:`.
         if let Some(colon) = label_end(stmt) {
@@ -221,9 +304,20 @@ impl Lowerer<'_> {
         if stmt.is_empty() {
             return;
         }
+        if self.wla.in_ram
+            && let Some(reserve) = ram_reservation(stmt)
+        {
+            self.wla_plain(plain, line, &reserve);
+            return;
+        }
         if let Some(rest) = stmt.strip_prefix('.') {
             let (word, args) = split_word(rest);
             self.wla_directive(plain, line, &word.to_ascii_lowercase(), args, stmt, current);
+            return;
+        }
+        if stmt.chars().all(|c| c == '+') || stmt.chars().all(|c| c == '-') {
+            // An anonymous label: `+`, `-`, `++`...
+            self.wla_plain(plain, line, stmt);
             return;
         }
         let (word, args) = split_word(stmt);
@@ -353,13 +447,16 @@ impl Lowerer<'_> {
                 }
             }
             "base" => {
+                if self.wla.banks > 0 {
+                    self.wla_ensure_map(plain, line, current);
+                }
                 if let Some(base) = self.wla_value(id, line, args) {
-                    self.wla_item(
-                        plain,
-                        line,
-                        Item::Section(SectionItem::Base(base as u32)),
-                        current,
-                    );
+                    if self.wla.map_sent {
+                        let item = Item::Section(SectionItem::Base(base as u32));
+                        self.wla_item(plain, line, item, current);
+                    } else {
+                        self.wla.pending_base = Some(base as u32);
+                    }
                 }
             }
             "org" | "orga" => {
@@ -377,9 +474,31 @@ impl Lowerer<'_> {
             "section" | "ramsection" => {
                 self.wla_section(plain, line, args, word == "ramsection", current)
             }
-            "ends" => self.wla_item(plain, line, Item::Section(SectionItem::End), current),
+            "ends" => {
+                self.wla.in_ram = false;
+                self.wla_item(plain, line, Item::Section(SectionItem::End), current);
+            }
             "define" | "def" | "equ" | "redefine" | "redef" => {
                 self.wla_define(plain, line, args, current)
+            }
+            "function" => {
+                let (name_args, body) = match args.find(')') {
+                    Some(close) => (&args[..=close], args[close + 1..].trim()),
+                    None => (args, ""),
+                };
+                if let Some(open) = name_args.find('(') {
+                    let params = name_args[open + 1..name_args.len() - 1]
+                        .split(',')
+                        .map(|p| p.trim().to_string())
+                        .filter(|p| !p.is_empty())
+                        .collect();
+                    self.wla.functions.insert(
+                        name_args[..open].trim().to_string(),
+                        (params, body.to_string()),
+                    );
+                } else {
+                    self.wla_error(id, line, "`.FUNCTION` needs `name(parameters) body`");
+                }
             }
             "macro" => {
                 let (name, rest) = split_word(args);
@@ -444,7 +563,7 @@ impl Lowerer<'_> {
 
     fn wla_define(&mut self, plain: &mut Plain, line: usize, args: &str, current: &str) {
         let (name, value) = split_word(args);
-        let value = value.trim();
+        let value = value.strip_prefix('=').unwrap_or(value).trim();
         if value.starts_with('"') {
             // A string: replaced where its name is used.
             self.wla
@@ -487,7 +606,8 @@ impl Lowerer<'_> {
             return;
         };
         let name = rest[..end].to_string();
-        let words: Vec<&str> = rest[end + 1..].split_whitespace().collect();
+        let words = section_words(&rest[end + 1..]);
+        let words: Vec<&str> = words.iter().map(String::as_str).collect();
         let mut decl = SectionDecl {
             name,
             kind: Kind::Free,
@@ -495,9 +615,11 @@ impl Lowerer<'_> {
             slot: None,
             org: None,
             org_is_address: false,
+            base: None,
             align: 0,
             offset: 0,
             priority: 0,
+            follows: None,
             ram,
             return_org: false,
         };
@@ -520,6 +642,7 @@ impl Lowerer<'_> {
                 "returnorg" => decl.return_org = true,
                 "bank" => decl.bank = value(self).map(|v| v as u32),
                 "slot" => decl.slot = value(self).map(|v| v as u32),
+                "base" => decl.base = value(self).map(|v| v as u32),
                 "align" => decl.align = value(self).unwrap_or(0) as u32,
                 "offset" => decl.offset = value(self).unwrap_or(0) as u32,
                 "priority" => decl.priority = value(self).unwrap_or(0) as i32,
@@ -538,7 +661,11 @@ impl Lowerer<'_> {
                             .collect()
                     });
                 }
-                "keep" | "size" | "namespace" | "span" | "after" | "appendto" => {
+                "after" | "appendto" => {
+                    i += 1;
+                    decl.follows = words.get(i).map(|n| n.trim_matches('"').to_string());
+                }
+                "keep" | "size" | "namespace" | "span" => {
                     // Recognised; not acted on yet.
                     if w != "keep" {
                         i += 1;
@@ -551,6 +678,7 @@ impl Lowerer<'_> {
         if let (Kind::SemiSuperFree(list), Some(banks)) = (&mut decl.kind, banks) {
             *list = banks;
         }
+        self.wla.in_ram = ram;
         self.wla_item(
             plain,
             line,
@@ -610,4 +738,88 @@ fn wla_instruction(stmt: &str) -> String {
         }
     }
     stmt.to_string()
+}
+
+fn is_word(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
+/// `text` with each whole word that is one of `from` replaced by the matching `to`, in
+/// parentheses.
+fn replace_words(text: &str, from: &[String], to: &[String]) -> String {
+    let mut out = String::new();
+    let mut word = String::new();
+    let flush = |word: &mut String, out: &mut String| {
+        match from.iter().position(|f| f == word) {
+            Some(i) => out.push_str(&format!("({})", to[i])),
+            None => out.push_str(word),
+        }
+        word.clear();
+    };
+    for c in text.chars() {
+        if c.is_ascii_alphanumeric() || c == '_' {
+            word.push(c);
+        } else {
+            flush(&mut word, &mut out);
+            out.push(c);
+        }
+    }
+    flush(&mut word, &mut out);
+    out
+}
+
+/// In a `.RAMSECTION` a data directive (with or without its dot) reserves space instead of
+/// writing it: `db` one byte, `dw` two, `dl` three, `dd` four, `dsb n`, `dsw n`.
+fn ram_reservation(stmt: &str) -> Option<String> {
+    let (word, args) = split_word(stmt);
+    let word = word.trim_start_matches('.').to_ascii_lowercase();
+    let bytes = match word.as_str() {
+        "db" | "byte" => "1".to_string(),
+        "dw" | "word" | "addr" => "2".to_string(),
+        "dl" | "long" => "3".to_string(),
+        "dd" | "dword" => "4".to_string(),
+        "dsb" | "ds" => args
+            .split(|c: char| c == ',' || c.is_whitespace())
+            .next()?
+            .to_string(),
+        "dsw" => format!(
+            "2*({})",
+            args.split(|c: char| c == ',' || c.is_whitespace()).next()?
+        ),
+        "dsl" => format!(
+            "3*({})",
+            args.split(|c: char| c == ',' || c.is_whitespace()).next()?
+        ),
+        "dsd" => format!(
+            "4*({})",
+            args.split(|c: char| c == ',' || c.is_whitespace()).next()?
+        ),
+        _ => return None,
+    };
+    Some(format!(".res {bytes}"))
+}
+
+/// The words of a section's parameters; a quoted name stays one word.
+fn section_words(text: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut current = String::new();
+    let mut quote = false;
+    for c in text.chars() {
+        match c {
+            '"' => {
+                quote = !quote;
+                current.push(c);
+            }
+            c if c.is_whitespace() && !quote => {
+                if !current.is_empty() {
+                    words.push(std::mem::take(&mut current));
+                }
+            }
+            c => current.push(c),
+        }
+    }
+    if !current.is_empty() {
+        words.push(current);
+    }
+    words
 }

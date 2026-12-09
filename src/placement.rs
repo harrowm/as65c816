@@ -102,6 +102,9 @@ pub struct Section {
     pub offset: u32,
     /// Higher goes first.
     pub priority: i32,
+    /// `AFTER` / `APPENDTO`: the name of a section this one follows: it is put right after it, in
+    /// its bank, whatever bank and offset it asks for.
+    pub follows: Option<String>,
 }
 
 impl Section {
@@ -116,6 +119,7 @@ impl Section {
             align: 0,
             offset: 0,
             priority: 0,
+            follows: None,
         }
     }
 }
@@ -137,6 +141,8 @@ pub enum PlaceError {
     Overlap(String, String),
     NoSuchBank(String, u32),
     NoSuchSlot(String, u32),
+    /// A section follows one that does not exist (the names: the section, the one it follows).
+    NoSuchSection(String, String),
     TooBig(String),
 }
 
@@ -150,6 +156,9 @@ impl fmt::Display for PlaceError {
             }
             PlaceError::NoSuchSlot(n, s) => {
                 write!(f, "section \"{n}\" is in slot {s}, which does not exist")
+            }
+            PlaceError::NoSuchSection(n, t) => {
+                write!(f, "section \"{n}\" follows \"{t}\", which does not exist")
             }
             PlaceError::TooBig(n) => write!(f, "section \"{n}\" does not fit in its bank"),
         }
@@ -199,6 +208,72 @@ impl Used {
     }
 }
 
+/// Put each section that follows another (`AFTER`, `APPENDTO`) right after it, in its bank, once
+/// the one it follows is placed; and the ones that follow those.
+fn place_followers(
+    map: &MemoryMap,
+    sections: &[Section],
+    placed: &mut [Option<Placed>],
+    used: &mut Used,
+    errors: &mut Vec<PlaceError>,
+) {
+    loop {
+        let mut progress = false;
+        for (i, s) in sections.iter().enumerate() {
+            let Some(target) = &s.follows else { continue };
+            if placed[i].is_some() {
+                continue;
+            }
+            let Some(t) = sections
+                .iter()
+                .position(|o| o.name == *target && o.follows.as_ref() != Some(&s.name))
+            else {
+                if !errors
+                    .iter()
+                    .any(|e| matches!(e, PlaceError::NoSuchSection(n, _) if *n == s.name))
+                {
+                    errors.push(PlaceError::NoSuchSection(s.name.clone(), target.clone()));
+                }
+                placed[i] = Some(Placed {
+                    bank: 0,
+                    slot: 0,
+                    org: 0,
+                    address: 0,
+                });
+                continue;
+            };
+            let Some(tp) = placed[t] else { continue };
+            progress = true;
+            let org = tp.org + sections[t].size;
+            let slot_start = map.slot(tp.slot).map_or(0, |sl| sl.start);
+            let bank_size = map.bank_sizes[tp.bank as usize];
+            let want = Want {
+                size: s.size,
+                from: org,
+                limit: org + s.size,
+                align: 0,
+                offset: 0,
+            };
+            if org + s.size > bank_size {
+                errors.push(PlaceError::TooBig(s.name.clone()));
+            } else if used.find(tp.bank as usize, &want) != Some(org) {
+                errors.push(PlaceError::NoRoom(s.name.clone()));
+            } else {
+                used.0[tp.bank as usize].push((org, org + s.size, i));
+            }
+            placed[i] = Some(Placed {
+                bank: tp.bank,
+                slot: tp.slot,
+                org,
+                address: slot_start + org,
+            });
+        }
+        if !progress {
+            break;
+        }
+    }
+}
+
 /// Place every section. Fixed ones (`Force`, `Overwrite`) first; the rest by priority (higher
 /// first), then size (bigger first), then the order given, each at the lowest place that has room.
 pub fn place(map: &MemoryMap, sections: &[Section]) -> Result<Vec<Placed>, Vec<PlaceError>> {
@@ -220,7 +295,7 @@ pub fn place(map: &MemoryMap, sections: &[Section]) -> Result<Vec<Placed>, Vec<P
 
     // Fixed places.
     for (i, s) in sections.iter().enumerate() {
-        if !matches!(s.kind, Kind::Force | Kind::Overwrite) {
+        if !matches!(s.kind, Kind::Force | Kind::Overwrite) || s.follows.is_some() {
             continue;
         }
         let Some((slot, bank_size)) = check(s, &mut errors) else {
@@ -252,9 +327,14 @@ pub fn place(map: &MemoryMap, sections: &[Section]) -> Result<Vec<Placed>, Vec<P
         });
     }
 
+    place_followers(map, sections, &mut placed, &mut used, &mut errors);
+
     // The rest, in order.
     let mut order: Vec<usize> = (0..sections.len())
-        .filter(|&i| !matches!(sections[i].kind, Kind::Force | Kind::Overwrite))
+        .filter(|&i| {
+            !matches!(sections[i].kind, Kind::Force | Kind::Overwrite)
+                && sections[i].follows.is_none()
+        })
         .collect();
     order.sort_by_key(|&i| {
         (
@@ -309,6 +389,7 @@ pub fn place(map: &MemoryMap, sections: &[Section]) -> Result<Vec<Placed>, Vec<P
                     org,
                     address: slot.start + org,
                 });
+                place_followers(map, sections, &mut placed, &mut used, &mut errors);
             }
             None => {
                 if !errors
@@ -441,6 +522,21 @@ mod tests {
             place(&map(), &[fo, tight]),
             Err(vec![PlaceError::NoRoom("T".into())])
         );
+    }
+
+    #[test]
+    fn a_section_that_follows_another_goes_right_after_it_in_its_bank() {
+        let mut a = sec("A", 2, Kind::Force);
+        a.bank = 1;
+        let mut tail = sec("Tail", 1, Kind::Free);
+        tail.follows = Some("A".into());
+        tail.bank = 3; // ignored: it goes where A is
+        let mut tip = sec("Tip", 1, Kind::Free);
+        tip.follows = Some("Tail".into());
+        let big = sec("Big", 0x7ff0, Kind::Free);
+        let placed = place(&map(), &[big, a, tail, tip]).unwrap();
+        assert_eq!(at(&placed, 2), (1, 2));
+        assert_eq!(at(&placed, 3), (1, 3));
     }
 
     #[test]

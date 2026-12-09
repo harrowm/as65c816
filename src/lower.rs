@@ -278,9 +278,13 @@ pub(crate) struct SectionDecl {
     /// `ORG` (an offset in the bank) or `ORGA` (a CPU address, when `org_is_address`).
     pub org: Option<Expr>,
     pub org_is_address: bool,
+    /// `BASE`: the bank byte added for this section.
+    pub base: Option<u32>,
     pub align: u32,
     pub offset: u32,
     pub priority: i32,
+    /// `AFTER` or `APPENDTO`: the section this one follows.
+    pub follows: Option<String>,
     /// A `.RAMSECTION`: it has addresses and no bytes.
     pub ram: bool,
     /// `RETURNORG`: when it ends, go back to where it started.

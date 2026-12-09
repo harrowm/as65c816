@@ -12,12 +12,8 @@ use std::process::Command;
 
 /// Programs that do not build to the same ROM yet, each with the reason.
 const EXPECTED_FAILURES: &[(&str, &str)] = &[
-    ("all_instructions_test", "not implemented yet"),
     ("asciitable_test", "not implemented yet"),
     ("bank_number", "not implemented yet"),
-    ("base_test_1", "not implemented yet"),
-    ("base_test_2", "not implemented yet"),
-    ("base_test_3", "not implemented yet"),
     ("checksum_12mbit_lorom", "not implemented yet"),
     ("checksum_24mbit_lorom", "not implemented yet"),
     ("checksum_8mbit_hirom", "not implemented yet"),
