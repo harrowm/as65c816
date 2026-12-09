@@ -236,3 +236,16 @@ independent of each other and are done only if wanted.
   dialect can pick features independently. The parser's 14 checks became one `ParserRules` struct
   (`Dialect::parser_rules()`), built once per parse instead of asking per token. The surviving
   `is_asar()`/`==` tests live only inside `dialects.rs`.
+* **Phase 2 done (registry and enforcement; file split deferred).** `dialects::DIRECTIVES` lists
+  all 138 directives in a family (Base 90, Rom 43, Ours 5); `Dialect::directive_groups()` says which
+  a syntax reads; a directive of a family that is off is refused (`E0002`, with the hint
+  `--rom-directives`). **Decision on owner question 1:** native refuses the Rom family by default
+  and `--rom-directives` / `Options::rom_directives` turns it on (three existing tests that used
+  asar words in native mode now use the opt-in). Tests (`tests/directive_groups.rs`): each
+  directive in one family only, each one known to the lowerer, off families refused and others not,
+  and the lowerer's arity table and `DIRECTIVES` list the same names (so a new directive cannot
+  skip the check). **Deviation from the plan:** the handler arms were *not* moved into
+  `base.rs`/`ours.rs`/`rom.rs`. The arms share `Lowerer` state and one return convention, so a
+  move would be a 1000-line diff for no new guarantee now that the registry enforces the
+  families; the arms for the Rom family are reached through the asar front end and
+  `rom_item`, which is where phase 4 puts them.

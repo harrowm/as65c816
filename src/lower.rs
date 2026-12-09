@@ -47,6 +47,8 @@ pub(crate) struct ParseCache {
     pub text_defines: Vec<(String, String)>,
     /// ca65's `-U`: a name used but not defined is an import.
     pub auto_import: bool,
+    /// The ROM-patching directives are on for native syntax too (`Options::rom_directives`).
+    pub rom_directives: bool,
 }
 
 impl ParseCache {
@@ -2377,6 +2379,25 @@ impl Lowerer<'_> {
         let name = first_significant(node)?;
         let name = canonical_directive(name.text());
         let args: Vec<SyntaxNode> = node.children().collect();
+        if let Some(group) = crate::dialects::directive_group(&name)
+            && !self.cache.dialect.directive_groups().contains(&group)
+            && !(group == crate::dialects::DirectiveGroup::Rom && self.cache.rom_directives)
+        {
+            self.error(
+                "E0002",
+                format!(
+                    "`{name}` is a {} directive, which this syntax does not read{}",
+                    group.describe(),
+                    if group == crate::dialects::DirectiveGroup::Rom {
+                        " (`--rom-directives` allows it)"
+                    } else {
+                        ""
+                    }
+                ),
+                Some(loc),
+            );
+            return None;
+        }
         if name == ".define" {
             self.define(node, loc);
             return None;

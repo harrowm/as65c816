@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Changed:** native syntax no longer reads asar's ROM-patching directives (`.freespace`, `.pushpc`, `.base`, `.pad`, `.lorom` and the rest of that family); they were accepted by accident. They are an error with a message, and `--rom-directives` (`Options::rom_directives`) allows them. asar mode is unchanged.
 - New example `examples/rainbow`: all 256 colours of Super Hi-Res on screen at once (16 palettes by scanline band, 16 hues each), sliding.
 
 - `fmt --diff` shows what would change (and exits 1 if anything would); `--check` and `--write` say what

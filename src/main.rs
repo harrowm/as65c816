@@ -215,6 +215,10 @@ struct BuildArgs {
     /// (W0044). Labels with an `@` are always checked.
     #[arg(long)]
     warn_unused: bool,
+    /// Let native syntax use the ROM-patching directives too (`.freespace`, `.pushpc`, `.lorom`,
+    /// `.base` ...), which are otherwise asar's.
+    #[arg(long)]
+    rom_directives: bool,
     /// Read asar's dialect: instructions may start in column 0 (a label needs its colon) and
     /// directives have no leading dot. Partial: see the README.
     #[arg(long)]
@@ -659,6 +663,7 @@ fn assemble_args(args: &BuildArgs) -> Result<as65c816::asm::Assembly, ExitCode> 
         options.linear_widths = true;
     }
     options.warn_unused |= args.warn_unused;
+    options.rom_directives = args.rom_directives;
     options.dialect = if args.asar {
         as65c816::Dialect::Asar
     } else {

@@ -96,6 +96,9 @@ pub struct Options {
     /// With `object`: a name that is used but never defined is an import, as with ca65's `-U`
     /// (the linker may know it, as it does `__SEGMENT_LOAD__`). Default off.
     pub auto_import: bool,
+    /// Native syntax may also use the ROM-patching directives (`.freespace`, `.pushpc`, `.lorom` ...),
+    /// which are asar's (see [`crate::dialects::DirectiveGroup::Rom`]). Default off.
+    pub rom_directives: bool,
     /// The language the source is written in (see [`Dialect`]). Default native.
     pub dialect: Dialect,
     /// The dotless spelling of the native syntax (see [`crate::dialect`]): `if` and `strlen(s)` as
@@ -120,6 +123,7 @@ impl Default for Options {
             warn_unused: false,
             object: false,
             auto_import: false,
+            rom_directives: false,
             dialect: Dialect::Native,
             dotless: true,
             arch: Arch::default(),
@@ -204,6 +208,7 @@ pub fn assemble(
     let mut probes: HashMap<usize, i64> = HashMap::new();
     let mut cache = ParseCache::new(options.dialect);
     cache.arch = options.arch;
+    cache.rom_directives = options.rom_directives;
     cache.dotless = options.dotless && options.dialect.has_dotless_spelling();
     cache.rom = options.rom.as_deref().map(Into::into);
     cache.text_defines = options.text_defines.clone();
