@@ -3,7 +3,9 @@
 ## Unreleased
 
 - `.macpack iigs`: BootInit/StartUp/ShutDown/Version/Reset/Status call numbers for 24 tool sets.
-  (The other calls are to be added from a source that can be checked.)
+  Also the commonly used calls of the Tool Locator, Memory, Misc, QuickDraw II, Event, Text, Integer
+  Math, Window, Menu, Control and Dialog managers, and the GS/OS calls, checked against two lists
+  (ORCA/C's headers and the ORCA disassembler data file).
 
 - `.macpack snes` and `.macpack iigs`: register names and DMA/VRAM, toolbox and GS/OS call macros.
 

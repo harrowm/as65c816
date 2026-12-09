@@ -692,3 +692,15 @@ fn every_iigs_tool_set_has_its_standard_calls() {
         [0x04, 0x02, 0x0E, 0x03, 0x0F, 0x04, 0x1E, 0x06, 0x01, 0x01]
     );
 }
+
+#[test]
+fn the_iigs_package_has_the_common_toolbox_and_gsos_calls() {
+    let source = ".setcpu \"65816\"\n.macpack iigs\n.word _NewHandle, _NewWindow, _DrawString, _ReadChar, _SysBeep, _TaskMaster, _FixMul, GS_Open, GS_Quit, GS_DWrite\n";
+    assert_eq!(
+        bytes(source),
+        [
+            0x02, 0x09, 0x0E, 0x09, 0x04, 0xA5, 0x0C, 0x22, 0x03, 0x2C, 0x0E, 0x1D, 0x0B, 0x0F,
+            0x10, 0x20, 0x29, 0x20, 0x30, 0x20
+        ]
+    );
+}
