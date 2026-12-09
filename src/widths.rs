@@ -138,6 +138,8 @@ pub(crate) struct Widths {
     pub before: Vec<(bool, bool)>,
     /// Errors: the statement and what is wrong.
     pub errors: Vec<(usize, String)>,
+    /// Things that are probably wrong but are not an error: the statement and what.
+    pub warnings: Vec<(usize, String)>,
 }
 
 /// Does this instruction's size depend on M (`Some(true)`) or X (`Some(false)`) when it takes an
@@ -199,6 +201,7 @@ pub(crate) fn analyse(
         return Widths {
             before: Vec::new(),
             errors: Vec::new(),
+            warnings: Vec::new(),
         };
     }
     let mut current = cpu == m65c816_isa::level::CpuLevel::W65C816;
@@ -247,6 +250,7 @@ impl Analysis<'_> {
         Widths {
             before,
             errors: Vec::new(),
+            warnings: Vec::new(),
         }
     }
 
@@ -615,6 +619,7 @@ impl Analysis<'_> {
         let mut result = Widths {
             before: vec![(true, true); self.stmts.len()],
             errors: Vec::new(),
+            warnings: Vec::new(),
         };
         for b in 0..n {
             let mut state = entries[b].clone();
@@ -642,7 +647,49 @@ impl Analysis<'_> {
             self.check_declared(b, &exits, &mut result.errors);
         }
         result.errors.sort_by_key(|(i, _)| *i);
+        self.check_calls(&entries, &mut result.warnings);
+        result.warnings.sort_by_key(|(i, _)| *i);
         result
+    }
+
+    /// A `jsr` of a routine that only ever returns with `rtl`, or a `jsl` of one that only returns
+    /// with `rts`: the return address on the stack is the wrong size, and the program crashes.
+    fn check_calls(&self, entries: &[State], warnings: &mut Vec<(usize, String)>) {
+        for (b, block) in self.blocks.iter().enumerate() {
+            if block.kind != End::Call || !entries[b].reached {
+                continue;
+            }
+            let (Some(target), Some(call)) = (block.target, self.instr(block.end - 1)) else {
+                continue;
+            };
+            let kinds: Vec<Mnemonic> = self
+                .returns
+                .get(&target)
+                .into_iter()
+                .flatten()
+                .filter_map(|&r| self.instr(self.blocks[r].end - 1).map(|i| i.mnemonic))
+                .collect();
+            if kinds.is_empty() {
+                continue;
+            }
+            let name = self.blocks[target]
+                .label
+                .as_deref()
+                .unwrap_or("the routine");
+            let all = |m: Mnemonic| kinds.iter().all(|k| *k == m);
+            let message = match call.mnemonic {
+                Mnemonic::JSR if all(Mnemonic::RTL) => Some(format!(
+                    "`jsr` calls `{name}`, which returns with `rtl`: a `jsr` pushes a 2-byte return address and `rtl` pulls 3 (use `jsl`)"
+                )),
+                Mnemonic::JSL if all(Mnemonic::RTS) => Some(format!(
+                    "`jsl` calls `{name}`, which returns with `rts`: a `jsl` pushes a 3-byte return address and `rts` pulls 2 (use `jsr`)"
+                )),
+                _ => None,
+            };
+            if let Some(message) = message {
+                warnings.push((block.end - 1, message));
+            }
+        }
     }
 
     /// A `.a8`... at the top of a block says what arrives: every way in that is sure to be the

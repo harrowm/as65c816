@@ -218,3 +218,36 @@ fn a_declared_width_that_differs_from_the_one_arriving_is_a_warning() {
     assert!(errors.is_empty(), "{errors:?}");
     assert_eq!(out, [0xC2, 0x20, 0xA9, 1]);
 }
+
+/// Every warning of a program that assembles: its code and message.
+fn warnings(source: &str) -> Vec<(&'static str, String)> {
+    let mut loader = MemoryLoader::new();
+    loader.insert("main.s", source.as_bytes());
+    let mut sink = Diagnostics::new();
+    let assembly = assemble("main.s", &loader, &mut sink, &Options::default());
+    assert!(assembly.succeeded(), "should assemble");
+    sink.iter()
+        .filter(|d| d.severity == Severity::Warning)
+        .map(|d| (d.code, d.message.clone()))
+        .collect()
+}
+
+#[test]
+fn a_jsr_to_a_routine_that_returns_with_rtl_is_a_warning() {
+    let found = warnings(" jsr far\n rts\nfar: nop\n rtl\n");
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].0, "W0041");
+    assert!(found[0].1.contains("`jsr` calls `far`") && found[0].1.contains("use `jsl`"));
+    let found = warnings(" jsl near\n rts\nnear: nop\n rts\n");
+    assert!(found[0].1.contains("`jsl` calls `near`") && found[0].1.contains("use `jsr`"));
+}
+
+#[test]
+fn matching_and_mixed_returns_are_not_warned_about() {
+    assert!(warnings(" jsr near\n jsl far\n rts\nnear: rts\nfar: rtl\n").is_empty());
+    // A routine that can return either way (a branch to each) says nothing.
+    assert!(warnings(" jsr both\n rts\nboth: beq other\n rts\nother: rtl\n").is_empty());
+    // A call whose target is not in the program, or a routine that never returns.
+    assert!(warnings(" jsr elsewhere\nelsewhere = $9000\n").is_empty());
+    assert!(warnings(" jsr forever\n rts\nforever: bra forever\n").is_empty());
+}

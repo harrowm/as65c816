@@ -584,6 +584,9 @@ impl<'a> Pass<'a> {
             let found = crate::widths::analyse(stmts, symbols_in, !linear_widths, cpu);
             pass.widths = found.before;
             if last {
+                for (i, message) in found.warnings {
+                    pass.warning("W0041", message, stmts[i].loc);
+                }
                 for (i, message) in found.errors {
                     // A width declared with `.a8`, `.i16` and so on that differs from the one that
                     // arrives is the programmer's say-so (ca65 takes it without a word), so the

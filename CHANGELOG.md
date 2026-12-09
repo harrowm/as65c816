@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Warning `W0041`: a `jsr` of a routine that only returns with `rtl` (or a `jsl` of one that only
+  returns with `rts`), found by the flow analysis.
+
 - Native syntax: floating point math in expressions (`sin`, `cos`, `tan`, `asin`, `acos`, `atan`,
   `log`, `log2`, `log10`, `sqrt`, `pow`, `round`, `floor`, `ceil`, decimal numbers), for tables.
 
