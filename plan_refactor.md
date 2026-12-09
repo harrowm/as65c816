@@ -219,3 +219,13 @@ independent of each other and are done only if wanted.
 1. Phase 2: should native keep any of the Rom group (behind an explicit switch), or refuse it?
 2. Phase 5: is editor support for asar files wanted?
 3. Phase 6: is a strict ca65 mode wanted, or is "native" enough?
+
+---
+
+## Progress log (decisions made while executing)
+
+* **Phase 0 done.** `tests/golden.rs` builds every example file through the CLI (native with its
+  `.toml`, ca65-style with the same `.toml`, asar with `--asar`) and compares an FNV hash and length
+  with `tests/golden/examples.txt` (`GOLDEN_UPDATE=1` regenerates). The directive inventory test is
+  done as part of phase 2, where the groups are defined, because it needs the group table to
+  check against (decision: not worth a throwaway version first).
