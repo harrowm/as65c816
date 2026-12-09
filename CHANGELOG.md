@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- CI: mutation testing runs in batches of at most 500 mutants over 20 runners (`-f batch=N`; the weekly
+  run takes the week's batch), so a run takes under an hour and a lost runner costs minutes.
+
 - `cycles(Routine)` and `cycles_max(Routine)`: one label, counted to the first `rts`, `rtl` or `rti`
   after it, so a routine needs no end label for its cycle budget.
 
