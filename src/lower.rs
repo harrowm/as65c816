@@ -256,6 +256,12 @@ pub(crate) enum Item {
     Pad(Expr, Vec<u8>),
     /// `assert`: an error (or, for ca65's `warning`, a warning) if the condition is false.
     Assert(Expr, String, bool),
+    /// `.test "name"`: a unit test starts here (run by `as65c816 test`).
+    TestStart(String),
+    /// `.endtest`: the test's code ends here; the CPU stops when it gets to this address.
+    TestEnd,
+    /// `.expect reg, value` (or `.expect mem, address, value`): what a test checks at its end.
+    Expect(String, Option<Expr>, Expr),
     /// asar's `warn` (a warning) and `print` (a note): text and numbers, shown on the last pass.
     Message {
         warn: bool,
@@ -2421,6 +2427,9 @@ impl Lowerer<'_> {
             ".fillbyte" | ".fillword" | ".filllong" | ".filldword" | ".padbyte" | ".padword"
             | ".padlong" | ".paddword" => (1, 1),
             ".assert" => (1, usize::MAX),
+            ".test" => (1, 1),
+            ".endtest" => (0, 0),
+            ".expect" => (2, 3),
             ".pushpc" | ".pullpc" | ".warnings" | ".check" | ".asar" | ".optimize" | ".warn"
             | ".print" | ".pushbase" | ".pullbase" => (0, usize::MAX),
             ".a8" | ".a16" | ".i8" | ".i16" | ".p02" | ".pc02" | ".p816" | ".reloc"
@@ -2660,6 +2669,32 @@ impl Lowerer<'_> {
                     _ => String::new(),
                 };
                 Some(Item::Assert(cond, message, warning))
+            }
+            ".test" => {
+                let title = self.string(&args[0])?;
+                Some(Item::TestStart(title))
+            }
+            ".endtest" => Some(Item::TestEnd),
+            ".expect" => {
+                let word = args[0].text().to_string().trim().to_ascii_lowercase();
+                let regs = [
+                    "a", "x", "y", "s", "d", "p", "dbr", "pbr", "pc", "carry", "zero",
+                ];
+                if matches!(word.as_str(), "mem" | "mem16") && args.len() == 3 {
+                    let at = self.expr(&args[1], loc)?;
+                    let value = self.expr(&args[2], loc)?;
+                    return Some(Item::Expect(word, Some(at), value));
+                }
+                if !regs.contains(&word.as_str()) || args.len() != 2 {
+                    self.error(
+                        "E0003",
+                        "`.expect` is `.expect REG, value` (a, x, y, s, d, p, dbr, pbr, pc, carry, zero) or `.expect mem, address, value`",
+                        Some(loc),
+                    );
+                    return None;
+                }
+                let value = self.expr(&args[1], loc)?;
+                Some(Item::Expect(word, None, value))
             }
             ".reloc" => None,
             ".a8" | ".a16" | ".i8" | ".i16" => {

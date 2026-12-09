@@ -96,6 +96,8 @@ enum ErrorFormat {
 enum Command {
     /// Assemble a source file.
     Build(BuildArgs),
+    /// Run the program's `.test` blocks on the CPU model.
+    Test(BuildArgs),
     /// Join object files into an image, as a memory layout says.
     Link(LinkArgs),
     /// Disassemble a binary into source that assembles back to the same bytes.
@@ -412,6 +414,7 @@ fn parse_define(text: &str) -> Result<(String, i64), String> {
 fn main() -> ExitCode {
     match Cli::parse().command {
         Command::Build(args) => build(&args),
+        Command::Test(args) => test(&args),
         Command::Link(args) => link(&args),
         Command::Disasm(args) => disasm(&args),
         Command::Fmt(args) => fmt(&args),
@@ -576,7 +579,34 @@ fn link(args: &LinkArgs) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-fn build(args: &BuildArgs) -> ExitCode {
+fn test(args: &BuildArgs) -> ExitCode {
+    // Assemble as `build` does, then run the tests instead of writing the output.
+    let assembly = match assemble_args(args) {
+        Ok(assembly) => assembly,
+        Err(code) => return code,
+    };
+    let outcomes = as65c816::testrun::run(&assembly);
+    let mut failed = 0;
+    for o in &outcomes {
+        if o.failures.is_empty() {
+            println!("ok   {} ({} cycles)", o.name, o.cycles);
+        } else {
+            failed += 1;
+            println!("FAIL {}", o.name);
+            for f in &o.failures {
+                println!("       {f}");
+            }
+        }
+    }
+    println!("{} passed, {failed} failed", outcomes.len() - failed);
+    if outcomes.is_empty() {
+        eprintln!("warning: no `.test` blocks in `{}`", args.input.display());
+    }
+    ExitCode::from(u8::from(failed > 0))
+}
+
+/// Assemble as the command line says (the project file, `-D`, the layout...), showing diagnostics.
+fn assemble_args(args: &BuildArgs) -> Result<as65c816::asm::Assembly, ExitCode> {
     // The project file (as65c816.toml, in the source's directory or above) gives the defaults;
     // the command line adds to or overrides them.
     let project = if args.no_project {
@@ -586,7 +616,7 @@ fn build(args: &BuildArgs) -> ExitCode {
             Ok(project) => project,
             Err(e) => {
                 eprintln!("error: {e}");
-                return ExitCode::from(2);
+                return Err(ExitCode::from(2));
             }
         }
     };
@@ -631,7 +661,7 @@ fn build(args: &BuildArgs) -> ExitCode {
             Ok(layout) => options.layout = Some(layout),
             Err(e) => {
                 eprintln!("error: {}: {e}", path.display());
-                return ExitCode::from(2);
+                return Err(ExitCode::from(2));
             }
         }
     }
@@ -649,9 +679,17 @@ fn build(args: &BuildArgs) -> ExitCode {
             args.input.display(),
             if n == 1 { "" } else { "s" }
         );
-        return ExitCode::from(1);
+        return Err(ExitCode::from(1));
     }
 
+    Ok(assembly)
+}
+
+fn build(args: &BuildArgs) -> ExitCode {
+    let assembly = match assemble_args(args) {
+        Ok(assembly) => assembly,
+        Err(code) => return code,
+    };
     if args.omf.omf
         && let Some(object) = &assembly.object
     {

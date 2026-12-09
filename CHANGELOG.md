@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Unit tests in assembly: `.test`/`.endtest`/`.expect`, run on the CPU model by `as65c816 test`.
+
 - Cycle counts: `cycles(from, to)` and `cycles_max(from, to)` between two labels, and
   `--listing FILE --cycles` for a column of them, timed by the CPU model (`m65c816` is now a
   regular dependency, not only for tests).

@@ -286,6 +286,14 @@ its value. A result that is a whole number give or take rounding is that number;
 off toward zero, so use `round()` when you want it rounded:
 `.repeat 64, i` `.word round(sin(i * 2 * 3.14159265 / 64) * 256)` `.endrepeat`.
 
+## Unit tests
+
+Test code in the same file, on the CPU model: `.test "name"` starts one, `.endtest` ends it, and
+`.expect` checks what the code left (`a x y s d p dbr pbr pc carry zero`, or `.expect mem, addr,
+value` / `mem16`). The test runs from the `.test` until the CPU reaches `.endtest`, in native mode
+with 8-bit registers; `as65c816 test FILE` runs them all and exits 1 if one fails. The test code
+is part of the image, so keep it in a `.if`, or its own file, when it should not be shipped.
+
 ## Cycle counts
 
 `cycles(from, to)` is the fewest cycles the code between two labels takes, and `cycles_max(from, to)`

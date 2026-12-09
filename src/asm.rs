@@ -133,6 +133,27 @@ pub struct ListEntry {
     pub cycles: Option<(u8, u8)>,
 }
 
+/// One check at the end of a unit test.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Expectation {
+    /// A register name, or `mem` / `mem16`.
+    pub what: String,
+    pub address: Option<i64>,
+    pub value: i64,
+    pub(crate) loc: Loc,
+}
+
+/// A unit test (`.test` ... `.endtest`): code run on the CPU model from `start` until it reaches
+/// `end`, then checked against its expectations.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TestCase {
+    pub name: String,
+    pub start: u32,
+    pub end: u32,
+    pub expects: Vec<Expectation>,
+    pub(crate) loc: Loc,
+}
+
 /// The result of assembling.
 #[derive(Clone, Debug)]
 pub struct Assembly {
@@ -150,6 +171,8 @@ pub struct Assembly {
     pub object: Option<Object>,
     /// With [`Options::asar`]: the ROM file, patched (`image` is empty).
     pub rom: Option<Vec<u8>>,
+    /// The unit tests of the program.
+    pub tests: Vec<TestCase>,
 }
 
 impl Assembly {
@@ -228,6 +251,7 @@ fn assemble_once(
         errors: lowered.errors,
         object: None,
         rom: None,
+        tests: Vec::new(),
     };
     if lowered.errors > 0 {
         return (result, None); // do not pile layout errors on top of syntax errors
@@ -344,6 +368,7 @@ fn assemble_once(
         .collect();
     result.labels = last.labels;
     result.listing = last.listing;
+    result.tests = last.tests;
     (result, Some(last.probes))
 }
 
@@ -370,6 +395,8 @@ struct Pass<'a> {
     last: bool,
     /// The cycles of the instructions so far: the fewest and the most.
     cyc: (i64, i64),
+    /// The unit tests found (final pass).
+    tests: Vec<TestCase>,
     /// The cycles of the instruction being placed, for its listing row.
     pending_cycles: Option<(u8, u8)>,
     /// asar's `bytes` and `freespaceuse` counters.
@@ -534,6 +561,7 @@ impl<'a> Pass<'a> {
             last,
             counters: [0; 2],
             cyc: (0, 0),
+            tests: Vec::new(),
             pending_cycles: None,
             has_layout: bases.is_some(),
             uninitialised,
@@ -1258,6 +1286,33 @@ impl<'a> Pass<'a> {
                     }
                 }
             }
+            Item::TestStart(name) if self.last => {
+                self.tests.push(TestCase {
+                    name: name.clone(),
+                    start: u32::try_from(self.pc).unwrap_or(0),
+                    end: u32::MAX,
+                    expects: Vec::new(),
+                    loc,
+                });
+            }
+            Item::TestEnd if self.last => match self.tests.last_mut() {
+                Some(t) if t.end == u32::MAX => t.end = u32::try_from(self.pc).unwrap_or(0),
+                _ => self.error("E0003", "`.endtest` without a `.test`", loc),
+            },
+            Item::Expect(what, at, value) if self.last => {
+                let address = at.as_ref().and_then(|e| self.eval(e, loc)).map(|(v, _)| v);
+                let value = self.eval(value, loc).map_or(0, |(v, _)| v);
+                match self.tests.last_mut() {
+                    Some(t) if t.end == u32::MAX => t.expects.push(Expectation {
+                        what: what.clone(),
+                        address,
+                        value,
+                        loc,
+                    }),
+                    _ => self.error("E0003", "`.expect` is only inside a `.test`", loc),
+                }
+            }
+            Item::TestStart(_) | Item::TestEnd | Item::Expect(..) => {}
             Item::Org(expr) => {
                 self.end_block();
                 if let Some((value, _)) = self.eval(expr, loc) {

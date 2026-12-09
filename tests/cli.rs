@@ -1082,3 +1082,28 @@ fn the_listing_can_show_cycles() {
         "{text}"
     );
 }
+
+#[test]
+fn unit_tests_run_on_the_cpu_model() {
+    let dir = Scratch::new("unit");
+    let source = dir.file(
+        "t.s",
+        ".setcpu \"65816\"\n.org $8000\n.test \"adds\"\n clc\n lda #2\n adc #3\n.expect a, 5\n.expect carry, 0\n.endtest\n.test \"stores\"\n lda #$7F\n sta $10\n.expect mem, $10, $7F\n.endtest\n.test \"fails\"\n lda #1\n.expect a, 2\n.endtest\n",
+    );
+    let out = as65c816().arg("test").arg(&source).assert().code(1);
+    let text = String::from_utf8(out.get_output().stdout.clone()).unwrap();
+    assert!(
+        text.contains("ok   adds") && text.contains("ok   stores"),
+        "{text}"
+    );
+    assert!(
+        text.contains("FAIL fails") && text.contains("expected a = 2, got 1"),
+        "{text}"
+    );
+    assert!(text.contains("2 passed, 1 failed"), "{text}");
+    let good = dir.file(
+        "g.s",
+        ".setcpu \"65816\"\n.org $8000\n.test \"x\"\n ldx #4\n.expect x, 4\n.endtest\n",
+    );
+    as65c816().arg("test").arg(&good).assert().success();
+}
