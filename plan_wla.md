@@ -376,3 +376,4 @@ independent and can be done in either order.
   README section. Decision: no golden-hash entry, since the example is checked against a computed
   checksum in `tests/wla_rom.rs` instead. All phases W0-W9 are complete; the unimplemented items are
   those listed in the W7 entry.
+  (Correction: the golden list walks every `examples/*/*.s` in native dialect, so the WLA example is recorded there as `does-not-build`, which pins that native refuses it; the WLA build is pinned by `tests/wla_rom.rs`.)

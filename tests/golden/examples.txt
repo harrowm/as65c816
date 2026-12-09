@@ -12,3 +12,4 @@ rotozoom/rotozoom-as65c816.s: 2c010fc21486a1d7 1613 bytes
 rotozoom/rotozoom-asar.asm: 8331a295c47e21d7 9805 bytes
 rotozoom/rotozoom-ca65.s: 2c010fc21486a1d7 1613 bytes
 toolbox/toolbox-as65c816.s: 6c764f0afa6a3375 58 bytes
+wla-snes/main.s: does-not-build
