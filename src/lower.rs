@@ -358,7 +358,6 @@ pub(crate) fn lower(
         scope: String::new(),
         scope_path: Vec::new(),
         anon_scopes: 0,
-        anonymous: HashMap::new(),
         probes,
         cache,
         probe_count: 0,
@@ -367,23 +366,7 @@ pub(crate) fn lower(
         eq_aliases: HashSet::new(),
         expansions: 0,
         expansion_depth: 0,
-        defines: HashMap::new(),
-        asar_macros: HashMap::new(),
-        functions: HashMap::new(),
-        fill_pattern: vec![0],
-        pad_pattern: vec![0],
         once: HashSet::new(),
-        math_pri: false,
-        math_round: false,
-        default_math_pri: false,
-        default_math_round_off: false,
-        ns_list: Vec::new(),
-        ns_nested: false,
-        ns_saved: Vec::new(),
-        mapper: crate::rom::Mapper::default(),
-        sublabels: Vec::new(),
-        asar_structs: HashMap::new(),
-        char_table: HashMap::new(),
         cpu: CpuLevel::W65C816,
         ended: false,
         used: HashSet::new(),
@@ -396,10 +379,6 @@ pub(crate) fn lower(
         macro_rest: Vec::new(),
         warn_stack: Vec::new(),
         warn_off: Vec::new(),
-        xkas: false,
-        macro_calls: 0,
-        repeat_next: None,
-        struct_pos: 0x8000,
         referenced: Vec::new(),
         referenced_set: HashSet::new(),
         ca_defines: Rc::new(HashMap::new()),
@@ -408,20 +387,47 @@ pub(crate) fn lower(
         no_cpu: false,
         anon_count: 0,
         mute: 0,
-        table_stack: Vec::new(),
-        cur_struct: None,
-        spc_blocks: Vec::new(),
-        spc_inline: None,
-        spc_count: 0,
+        asar: asar::AsarState {
+            anonymous: HashMap::new(),
+            defines: HashMap::new(),
+            asar_macros: HashMap::new(),
+            functions: HashMap::new(),
+            fill_pattern: vec![0],
+            pad_pattern: vec![0],
+            math_pri: false,
+            math_round: false,
+            default_math_pri: false,
+            default_math_round_off: false,
+            ns_list: Vec::new(),
+            ns_nested: false,
+            ns_saved: Vec::new(),
+            mapper: crate::rom::Mapper::default(),
+            sublabels: Vec::new(),
+            asar_structs: HashMap::new(),
+            char_table: HashMap::new(),
+            xkas: false,
+            macro_calls: 0,
+            repeat_next: None,
+            struct_pos: 0x8000,
+            table_stack: Vec::new(),
+            cur_struct: None,
+            spc_blocks: Vec::new(),
+            spc_inline: None,
+            spc_count: 0,
+        },
     };
     if lowerer.cache.dialect.is_asar() {
         // What asar defines for every program.
-        lowerer.defines.insert("assembler".into(), "asar".into());
         lowerer
+            .asar
+            .defines
+            .insert("assembler".into(), "asar".into());
+        lowerer
+            .asar
             .defines
             .insert("assembler_ver".into(), "10901".into());
         for (name, value) in lowerer.cache.text_defines.clone() {
-            lowerer.defines.insert(name, value);
+            lowerer.asar.defines.insert(name, value);
         }
     }
     for (name, value) in defines {
@@ -579,6 +585,8 @@ struct Cond {
 const MAX_EXPANSION_DEPTH: usize = 32;
 
 struct Lowerer<'a> {
+    /// What only asar's dialect uses (see [`asar::AsarState`]).
+    asar: asar::AsarState,
     loader: &'a dyn SourceLoader,
     sink: &'a mut dyn DiagnosticSink,
     files: Vec<SourceFile>,
@@ -598,8 +606,6 @@ struct Lowerer<'a> {
     /// many unnamed ones there have been.
     scope_path: Vec<String>,
     anon_scopes: usize,
-    /// asar's anonymous labels: how many of each (`+`, `--`, ...) have been defined so far.
-    anonymous: HashMap<String, usize>,
     /// Addresses found by the last round of assembling, for `.if` and friends that ask for `*`.
     probes: &'a HashMap<usize, i64>,
     cache: &'a mut ParseCache,
@@ -614,39 +620,8 @@ struct Lowerer<'a> {
     expansion_depth: usize,
     /// The CPU the instructions are for (`arch`).
     arch: Arch,
-    /// asar's `spcblock`s that are open: the CPU to go back to, and the label at the end.
-    spc_blocks: Vec<SpcBlock>,
-    /// asar's `arch spc700-inline`, if that is the arch: the label at the end of the block now
-    /// open, and the `startpos` to finish with.
-    spc_inline: Option<SpcInline>,
-    spc_count: usize,
-    /// asar's `!defines` (text), `macro`s and `function`s.
-    defines: HashMap<String, String>,
-    asar_macros: HashMap<String, asar::AsarMacro>,
-    functions: HashMap<String, (Vec<String>, String)>,
-    /// asar's `fillbyte`/`fillword`/... and `padbyte`/...: the bytes `fill` and `pad` repeat.
-    fill_pattern: Vec<u8>,
-    pad_pattern: Vec<u8>,
     /// Files that said `includeonce`.
     once: HashSet<String>,
-    /// asar's `math pri` and `math round` (and what `asar 1.90` makes the default).
-    math_pri: bool,
-    math_round: bool,
-    default_math_pri: bool,
-    default_math_round_off: bool,
-    /// asar's namespaces (`namespace a`, nested or not), those `pushns` saved, and the last label
-    /// at each depth of `.sub` labels.
-    ns_list: Vec<String>,
-    ns_nested: bool,
-    ns_saved: Vec<(Vec<String>, bool)>,
-    /// asar: the memory map as far as reading has got.
-    mapper: crate::rom::Mapper,
-    sublabels: Vec<String>,
-    /// asar's structs: name -> (where the next one extends from, size, size with the extensions).
-    asar_structs: HashMap<String, (i64, i64, i64)>,
-    cur_struct: Option<asar::AsarStruct>,
-    /// asar's character table (`'a' = $01`), and the ones `pushtable` saved.
-    char_table: HashMap<char, i64>,
     /// The CPU and segment now, and those saved by `.pushcpu` and `.pushseg`.
     cpu: CpuLevel,
     /// `.end` has been read.
@@ -661,21 +636,12 @@ struct Lowerer<'a> {
     segment: Option<String>,
     cpu_stack: Vec<CpuLevel>,
     seg_stack: Vec<Option<String>>,
-    table_stack: Vec<HashMap<char, i64>>,
     /// The extra arguments (`...`) of the macros being run.
     macro_rest: Vec<Vec<String>>,
     /// `warnings push` without `pull` yet.
     warn_stack: Vec<Vec<String>>,
     /// The warnings that are switched off now.
     warn_off: Vec<String>,
-    /// asar's `;@xkas` mode, and a `rep N` waiting for the statement it repeats.
-    xkas: bool,
-    /// How many macros asar has run (each one's `?labels` are its own).
-    macro_calls: usize,
-    repeat_next: Option<i64>,
-    /// asar: where the last `org` or `base` put the program counter (a struct without an
-    /// address starts there).
-    struct_pos: i64,
     /// Every name an expression used, in the order first used (for `auto_import`).
     referenced: Vec<String>,
     referenced_set: HashSet<String>,
@@ -882,7 +848,7 @@ impl Lowerer<'_> {
                     .map(|t| t.text().to_string())
                     .filter(|t| t != ":")
                     .collect();
-                let count = self.anonymous.entry(text.clone()).or_insert(0);
+                let count = self.asar.anonymous.entry(text.clone()).or_insert(0);
                 *count += 1;
                 let name = format!("\u{1}{text}{count}");
                 self.known.insert(name.clone());
@@ -1555,7 +1521,7 @@ impl Lowerer<'_> {
     fn known_value(&mut self, expr: &Expr, loc: Loc) -> Option<i64> {
         let pc = self.read_time_pc(expr, loc);
         let rom = self.cache.rom.clone().unwrap_or_else(|| Vec::new().into());
-        let mapper = self.mapper;
+        let mapper = self.asar.mapper;
         let funcs = move |name: &str, args: &[i64]| crate::rom::function(mapper, &rom, name, args);
         let env = Env {
             symbols: &self.consts,
@@ -2594,14 +2560,16 @@ impl Lowerer<'_> {
                 None
             }
             ".pushns" => {
-                let saved = (std::mem::take(&mut self.ns_list), self.ns_nested);
-                self.ns_saved.push(saved);
-                self.ns_nested = false;
+                let saved = (std::mem::take(&mut self.asar.ns_list), self.asar.ns_nested);
+                self.asar.ns_saved.push(saved);
+                self.asar.ns_nested = false;
                 None
             }
             ".pullns" => {
-                match self.ns_saved.pop() {
-                    Some((list, nested)) => (self.ns_list, self.ns_nested) = (list, nested),
+                match self.asar.ns_saved.pop() {
+                    Some((list, nested)) => {
+                        (self.asar.ns_list, self.asar.ns_nested) = (list, nested)
+                    }
                     None => self.error("E0003", "`pullns` without a `pushns`", Some(loc)),
                 }
                 None
@@ -2616,18 +2584,18 @@ impl Lowerer<'_> {
                     .collect();
                 match words.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
                     [] | ["off"] => {
-                        if self.ns_nested {
-                            self.ns_list.pop();
+                        if self.asar.ns_nested {
+                            self.asar.ns_list.pop();
                         } else {
-                            self.ns_list.clear();
+                            self.asar.ns_list.clear();
                         }
                     }
-                    ["nested", flag] => self.ns_nested = flag.eq_ignore_ascii_case("on"),
+                    ["nested", flag] => self.asar.ns_nested = flag.eq_ignore_ascii_case("on"),
                     [name] => {
-                        if !self.ns_nested {
-                            self.ns_list.clear();
+                        if !self.asar.ns_nested {
+                            self.asar.ns_list.clear();
                         }
-                        self.ns_list.push((*name).to_string());
+                        self.asar.ns_list.push((*name).to_string());
                     }
                     _ => self.error("E0003", "a `namespace` is `namespace name`, `namespace off` or `namespace nested on|off`", Some(loc)),
                 }
@@ -2645,16 +2613,16 @@ impl Lowerer<'_> {
                 };
                 let bytes: Vec<u8> = (0..width).map(|i| (value >> (8 * i)) as u8).collect();
                 if name.starts_with(".fill") {
-                    self.fill_pattern = bytes;
+                    self.asar.fill_pattern = bytes;
                 } else {
-                    self.pad_pattern = bytes;
+                    self.asar.pad_pattern = bytes;
                 }
                 None
             }
             ".fill" => {
                 let count = self.expr(&args[0], loc)?;
                 let count = self.known_value(&count, loc)?;
-                let pattern = self.fill_pattern.clone();
+                let pattern = self.asar.fill_pattern.clone();
                 let bytes = (0..count.max(0) as usize)
                     .map(|i| pattern[i % pattern.len()])
                     .collect();
@@ -2662,7 +2630,7 @@ impl Lowerer<'_> {
             }
             ".pad" => {
                 let target = self.expr(&args[0], loc)?;
-                Some(Item::Pad(target, self.pad_pattern.clone()))
+                Some(Item::Pad(target, self.asar.pad_pattern.clone()))
             }
             ".assert" => {
                 let cond = self.expr(&args[0], loc)?;
@@ -2841,7 +2809,7 @@ impl Lowerer<'_> {
                 let (from, to) = (self.known_value(&from, loc)?, self.known_value(&to, loc)?);
                 match u32::try_from(from).ok().and_then(char::from_u32) {
                     Some(c) if (0..256).contains(&to) => {
-                        self.char_table.insert(c, to);
+                        self.asar.char_table.insert(c, to);
                     }
                     _ => self.error(
                         "E0003",
@@ -2852,12 +2820,12 @@ impl Lowerer<'_> {
                 None
             }
             ".pushcharmap" => {
-                self.table_stack.push(self.char_table.clone());
+                self.asar.table_stack.push(self.asar.char_table.clone());
                 None
             }
             ".popcharmap" => {
-                match self.table_stack.pop() {
-                    Some(table) => self.char_table = table,
+                match self.asar.table_stack.pop() {
+                    Some(table) => self.asar.char_table = table,
                     None => {
                         self.error("E0003", "`.popcharmap` without a `.pushcharmap`", Some(loc))
                     }
@@ -2998,17 +2966,17 @@ impl Lowerer<'_> {
                     let e = self.expr(arg, loc)?;
                     *slot = u8::try_from(self.known_value(&e, loc)?).unwrap_or(0);
                 }
-                self.mapper = crate::rom::Mapper::Sa1Rom(banks);
-                Some(Item::Mapper(self.mapper))
+                self.asar.mapper = crate::rom::Mapper::Sa1Rom(banks);
+                Some(Item::Mapper(self.asar.mapper))
             }
             ".lorom" | ".hirom" | ".exlorom" | ".exhirom" | ".sa1rom" | ".sfxrom" | ".norom" => {
                 crate::rom::Mapper::from_directive(&name[1..])
-                    .inspect(|m| self.mapper = *m)
+                    .inspect(|m| self.asar.mapper = *m)
                     .map(Item::Mapper)
             }
             ".fullsa1rom" => {
-                self.mapper = crate::rom::Mapper::BigSa1Rom;
-                Some(Item::Mapper(self.mapper))
+                self.asar.mapper = crate::rom::Mapper::BigSa1Rom;
+                Some(Item::Mapper(self.asar.mapper))
             }
             ".db" | ".byte" | ".dw" | ".word" | ".dl" | ".long" | ".dd" | ".faraddr" => {
                 let width = match name.as_str() {
@@ -3021,11 +2989,12 @@ impl Lowerer<'_> {
                 for arg in &args {
                     if arg.kind() == SyntaxKind::StringLit
                         && ((self.cache.dialect.is_asar() && width != 1)
-                            || !self.char_table.is_empty())
+                            || !self.asar.char_table.is_empty())
                     {
                         // Each character is a value (through the table), as wide as the data.
                         for c in self.string(arg)?.chars() {
                             let value = self
+                                .asar
                                 .char_table
                                 .get(&c)
                                 .copied()
@@ -3181,6 +3150,7 @@ impl Lowerer<'_> {
                 let truth = self.known.contains(&self.scoped(&wanted))
                     || (self.cache.dialect.is_asar()
                         && self
+                            .asar
                             .defines
                             .contains_key(wanted.trim().trim_start_matches('!')));
                 number(i64::from(truth))
@@ -3260,7 +3230,7 @@ impl Lowerer<'_> {
             ("sizeof" | "objectsize", 1) => {
                 let key = text_of(self, &args[0])?;
                 let key = key.trim();
-                let Some(&(_, size, object)) = self.asar_structs.get(key) else {
+                let Some(&(_, size, object)) = self.asar.asar_structs.get(key) else {
                     self.error("E0003", format!("there is no struct `{key}`"), Some(loc));
                     return None;
                 };
@@ -3308,8 +3278,8 @@ impl Lowerer<'_> {
     /// line made them the default.
     pub(super) fn math_mode(&self) -> crate::expr::MathMode {
         crate::expr::MathMode {
-            pri: self.math_pri || self.default_math_pri,
-            truncate: self.math_round && !self.default_math_round_off,
+            pri: self.asar.math_pri || self.asar.default_math_pri,
+            truncate: self.asar.math_round && !self.asar.default_math_round_off,
         }
     }
 
@@ -3381,6 +3351,7 @@ impl Lowerer<'_> {
                     let c = body.chars().next()?;
                     return Some(Expr::Num {
                         value: self
+                            .asar
                             .char_table
                             .get(&c)
                             .copied()
@@ -3412,7 +3383,7 @@ impl Lowerer<'_> {
                     .filter_map(|e| e.into_token())
                     .map(|t| t.text().to_string())
                     .collect();
-                let defined = self.anonymous.get(&text).copied().unwrap_or(0);
+                let defined = self.asar.anonymous.get(&text).copied().unwrap_or(0);
                 let n = if text.starts_with('+') {
                     defined + 1
                 } else {
