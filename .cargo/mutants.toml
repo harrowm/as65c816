@@ -27,10 +27,10 @@ exclude_re = [
     # Planning free space when there are no free-space events returns the original ROM, which is
     # what not planning gives, so `&&`/`||` and `>`/`>=` on that test cannot change the output.
     'src/asm\.rs:\d+:\d+: replace (&& with \|\||> with >=) in assemble_once',
-]
-# Do not mutate test code.
-exclude_globs = ["**/tests/**"    # `warnpc` and `autoclear` call the statement reader again with `depth + 1`; with `depth * 1` the
+    # `warnpc` and `autoclear` call the statement reader again with `depth + 1`; with `depth * 1` the
     # depth stays 0, which only matters for a depth limit that these two (they turn into `assert` and
     # `autoclean`, which never turn back) cannot reach.
     'src/lower/asar\.rs:11(44|52):77: replace \+ with \* in Lowerer<[^>]+>::asar_statement',
 ]
+# Do not mutate test code.
+exclude_globs = ["**/tests/**"]
