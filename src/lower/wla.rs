@@ -38,10 +38,48 @@ pub(super) struct WlaState {
     macros: HashMap<String, String>,
     /// `.FUNCTION name(params) body`: expanded where it is called.
     functions: HashMap<String, (Vec<String>, String)>,
+    /// The SNES header being collected: map mode, speed, patches by file offset (text bytes).
+    snes: Snes,
+    /// Which block (`.SNESHEADER`, `.SNESNATIVEVECTOR`...) is being read.
+    block: Option<Block>,
     /// Inside a `.RAMSECTION`: data directives reserve space.
     in_ram: bool,
     /// The macro being read: its native name, its parameter names and the body so far.
     open_macro: Option<(String, Vec<String>, Vec<Line>)>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Block {
+    Header,
+    NativeVector,
+    EmuVector,
+    Expanded,
+}
+
+/// The SNES header: `.LOROM`/`.HIROM`, `.FASTROM`, `.NAME` and the blocks.
+#[derive(Default)]
+pub(super) struct Snes {
+    /// 0 LoROM, 1 HiROM, 2 ExHiROM.
+    map: Option<u8>,
+    fast: bool,
+    name: Option<String>,
+    /// File offset of a patch and its bytes, as text expressions.
+    patches: Vec<(u32, Vec<String>)>,
+    /// A header block or `.COMPUTESNESCHECKSUM` asked for the checksum.
+    checksum: bool,
+    /// A header block was given.
+    has_header: bool,
+}
+
+impl Snes {
+    /// The file offset of the header (`$7FC0` for LoROM, `$FFC0` for HiROM).
+    fn base(&self) -> u32 {
+        match self.map {
+            Some(1) => 0xFFC0,
+            Some(2) => 0x40_FFC0,
+            _ => 0x7FC0,
+        }
+    }
 }
 
 /// The plain statements gathered so far, to be read by the native parser in one go.
@@ -68,6 +106,15 @@ impl Lowerer<'_> {
             self.wla_statement(&mut plain, *line, stmt, current);
         }
         self.wla_flush(&mut plain, current);
+        if id.0 == 0 {
+            let last = lines.last().map_or(0, |l| l.0);
+            self.wla_ensure_map(&mut plain, last, current);
+        }
+        if id.0 == 0 && self.wla.map_sent {
+            let last = lines.last().map_or(0, |l| l.0);
+            self.wla_finish_header(&mut plain, last, current);
+            self.wla_flush(&mut plain, current);
+        }
     }
 
     fn wla_loc(&self, id: FileId, line: usize) -> Loc {
@@ -293,6 +340,10 @@ impl Lowerer<'_> {
             self.wla_memory_map_line(id, line, raw);
             return;
         }
+        if let Some(block) = self.wla.block {
+            self.wla_block_line(id, line, raw, block);
+            return;
+        }
         let substituted = self.wla_expand_functions(&self.wla_substitute(raw));
         let mut stmt = substituted.trim();
         // A label in front: `name:`.
@@ -303,6 +354,10 @@ impl Lowerer<'_> {
         }
         if stmt.is_empty() {
             return;
+        }
+        // Once the map is complete, anything that follows may need it.
+        if self.wla.banks > 0 && !stmt.to_ascii_lowercase().starts_with(".rombank") {
+            self.wla_ensure_map(plain, line, current);
         }
         if self.wla.in_ram
             && let Some(reserve) = ram_reservation(stmt)
@@ -326,6 +381,113 @@ impl Lowerer<'_> {
             return;
         }
         self.wla_plain(plain, line, &format!("  {}", wla_instruction(stmt)));
+    }
+
+    /// A line inside `.SNESHEADER` and the other blocks: a field and its value.
+    fn wla_block_line(&mut self, id: FileId, line: usize, raw: &str, block: Block) {
+        let (word, args) = split_word(raw);
+        let key = word.to_ascii_lowercase();
+        if key.starts_with(".end") {
+            self.wla.block = None;
+            return;
+        }
+        let base = self.wla.snes.base();
+        let text_bytes = |t: &str| -> Vec<String> {
+            t.trim()
+                .trim_matches('"')
+                .bytes()
+                .map(|b| b.to_string())
+                .collect()
+        };
+        let byte = |v: &str| vec![format!("({v})&255")];
+        let word16 = |v: &str| vec![format!("({v})&255"), format!("(({v})>>8)&255")];
+        let patch: Option<(u32, Vec<String>)> = match (block, key.as_str()) {
+            (Block::Header, "id") => Some((base - 0xE, text_bytes(args))),
+            (Block::Header, "name") => {
+                self.wla.snes.name = Some(args.trim().trim_matches('"').to_string());
+                None
+            }
+            (Block::Header, "lorom") => {
+                self.wla.snes.map = Some(0);
+                None
+            }
+            (Block::Header, "hirom") => {
+                self.wla.snes.map = Some(1);
+                None
+            }
+            (Block::Header, "slowrom") => {
+                self.wla.snes.fast = false;
+                None
+            }
+            (Block::Header, "fastrom") => {
+                self.wla.snes.fast = true;
+                None
+            }
+            (Block::Header, "cartridgetype") => Some((base + 0x16, byte(args))),
+            (Block::Header, "romsize") => Some((base + 0x17, byte(args))),
+            (Block::Header, "sramsize") => Some((base + 0x18, byte(args))),
+            (Block::Header, "country") => Some((base + 0x19, byte(args))),
+            (Block::Header, "licenseecode") => Some((base + 0x1A, byte(args))),
+            (Block::Header, "version") => Some((base + 0x1B, byte(args))),
+            (Block::Expanded, "makercode") => Some((base - 0x10, text_bytes(args))),
+            (Block::Expanded, "gamecode") => Some((base - 0xE, text_bytes(args))),
+            (Block::Expanded, "expansionflashsize") => Some((base - 4, byte(args))),
+            (Block::Expanded, "expansionramsize") => Some((base - 3, byte(args))),
+            (Block::Expanded, "specialversion") => Some((base - 2, byte(args))),
+            (Block::Expanded, "chipsetsubtype") => Some((base - 1, byte(args))),
+            (Block::NativeVector, v) => ["cop", "brk", "abort", "nmi", "unused", "irq"]
+                .iter()
+                .position(|n| *n == v)
+                .map(|i| (base + 0x24 + 2 * i as u32, word16(args))),
+            (Block::EmuVector, v) => ["cop", "unused", "abort", "nmi", "reset", "irqbrk"]
+                .iter()
+                .position(|n| *n == v)
+                .map(|i| (base + 0x34 + 2 * i as u32, word16(args))),
+            _ => {
+                self.wla_error(id, line, format!("`{word}` is not a field of this block"));
+                None
+            }
+        };
+        if block == Block::Header {
+            self.wla.snes.has_header = true;
+        }
+        if let Some(patch) = patch {
+            self.wla.snes.patches.push(patch);
+        }
+    }
+
+    /// At the end of the program: the header fields as patches of the finished ROM.
+    fn wla_finish_header(&mut self, plain: &mut Plain, line: usize, current: &str) {
+        let snes = std::mem::take(&mut self.wla.snes);
+        let base = snes.base();
+        let mut patches = snes.patches.clone();
+        if let Some(map) = snes.map {
+            let mode = [0x20u32, 0x21, 0x25][map as usize] | if snes.fast { 0x10 } else { 0 };
+            patches.push((base + 0x15, vec![mode.to_string()]));
+        }
+        if let Some(name) = &snes.name {
+            let bytes: Vec<String> = name.bytes().take(21).map(|b| b.to_string()).collect();
+            patches.push((base, bytes));
+        }
+        let mut items = Vec::new();
+        for (offset, texts) in patches {
+            let mut bytes = Vec::new();
+            for text in texts {
+                match self.wla_expr(plain.id, line, &text) {
+                    Some(e) => bytes.push(e),
+                    None => return,
+                }
+            }
+            items.push(SectionItem::Patch { offset, bytes });
+        }
+        if snes.checksum || snes.has_header {
+            items.push(SectionItem::Checksum {
+                offset: base + 0x1C,
+            });
+        }
+        for item in items {
+            self.wla_item(plain, line, Item::Section(item), current);
+        }
     }
 
     fn wla_memory_map_line(&mut self, id: FileId, line: usize, raw: &str) {
@@ -368,6 +530,17 @@ impl Lowerer<'_> {
         body: &[Line],
         current: &str,
     ) {
+        // Without `ARGS`, the parameters are the `\1`, `\2`... the body uses.
+        let mut params = params.to_vec();
+        if params.is_empty() {
+            let used = body
+                .iter()
+                .flat_map(|(_, t)| (1..=9).filter(move |k| t.contains(&format!("\\{k}"))))
+                .max()
+                .unwrap_or(0);
+            params = (1..=used).map(|k| format!("wla_arg{k}")).collect();
+        }
+        let params = &params[..];
         self.wla_plain(plain, line, &format!(".macro {name} {}", params.join(", ")));
         for (n, text) in body {
             let mut text = text.clone();
@@ -408,13 +581,19 @@ impl Lowerer<'_> {
                 self.wla.bank_size = self.wla_value(id, line, args).unwrap_or(0) as u32
             }
             "rombanks" => self.wla.banks = self.wla_value(id, line, args).unwrap_or(0) as u32,
-            "lorom"
-            | "hirom"
-            | "exhirom"
-            | "slowrom"
-            | "fastrom"
-            | "name"
-            | "computesneschecksum" => {}
+            "lorom" => self.wla.snes.map = Some(0),
+            "hirom" => self.wla.snes.map = Some(1),
+            "exhirom" => self.wla.snes.map = Some(2),
+            "slowrom" => self.wla.snes.fast = false,
+            "fastrom" => self.wla.snes.fast = true,
+            "name" => {
+                self.wla.snes.name = Some(args.trim().trim_matches('"').to_string());
+            }
+            "computesneschecksum" | "computechecksum" => self.wla.snes.checksum = true,
+            "snesheader" => self.wla.block = Some(Block::Header),
+            "snesnativevector" => self.wla.block = Some(Block::NativeVector),
+            "snesemuvector" => self.wla.block = Some(Block::EmuVector),
+            "snesexpandedheader" => self.wla.block = Some(Block::Expanded),
             "bank" => {
                 self.wla_ensure_map(plain, line, current);
                 let mut parts = args.split_whitespace();
@@ -537,6 +716,8 @@ impl Lowerer<'_> {
             "if" | "ifdef" | "ifndef" | "else" | "endif" | "include" | "incbin" => {
                 self.wla_plain(plain, line, stmt);
             }
+            // Messages for the person at the terminal; they do not change the ROM.
+            "print" | "printt" | "printv" => {}
             "accu" | "index" | "8bit" | "16bit" | "24bit" | "wdc" | "nowdc" => {
                 self.wla_width(plain, line, word, args, current);
             }

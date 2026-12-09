@@ -23,6 +23,9 @@ pub(super) struct SectionState {
     bank: u32,
     slot: u32,
     base: u32,
+    /// Where code outside sections goes on from, as an offset in the bank. It carries over from
+    /// one `.BANK` to the next (the real assembler does not start the new bank at 0).
+    org: u32,
     /// `BASE` given to a section: the base to go back to when it ends.
     saved_base: Option<u32>,
     /// Where the last pass put each section, in the order they appear.
@@ -36,6 +39,9 @@ pub(super) struct SectionState {
     returning: Option<(u32, u32, i64)>,
     /// The ROM image: every bank, in order.
     rom: Vec<u8>,
+    /// Bytes to put in the finished ROM (file offset, byte), and where to put the checksum.
+    patches: Vec<(usize, u8)>,
+    checksum_at: Option<usize>,
     /// Code with nowhere to go has been reported.
     reported: bool,
 }
@@ -48,12 +54,15 @@ impl SectionState {
             slot: 0,
             base: 0,
             saved_base: None,
+            org: 0,
             placed,
             found: Vec::new(),
             open: None,
             ram: false,
             returning: None,
             rom: Vec::new(),
+            patches: Vec::new(),
+            checksum_at: None,
             reported: false,
         }
     }
@@ -119,8 +128,42 @@ impl SectionState {
             .map_or(0, |m| m.bank_sizes.iter().map(|&s| u64::from(s)).sum());
         let mut rom = std::mem::take(&mut self.rom);
         rom.resize(total as usize, 0);
+        for &(at, byte) in &self.patches {
+            if at < rom.len() {
+                rom[at] = byte;
+            }
+        }
+        if let Some(at) = self.checksum_at
+            && at + 4 <= rom.len()
+        {
+            let sum = snes_checksum(&rom, at);
+            rom[at..at + 2].copy_from_slice(&(sum ^ 0xFFFF).to_le_bytes());
+            rom[at + 2..at + 4].copy_from_slice(&sum.to_le_bytes());
+        }
         rom
     }
+}
+
+/// The SNES checksum of a ROM whose complement and checksum fields are at `at` (they count as
+/// `$FFFF` and `$0000`). A size that is not a power of two sums the first power of two once and
+/// the rest as many times as it takes to fill the next one (the mirroring the console does).
+fn snes_checksum(rom: &[u8], at: usize) -> u16 {
+    let mut image = rom.to_vec();
+    image[at..at + 2].copy_from_slice(&[0xFF, 0xFF]);
+    image[at + 2..at + 4].copy_from_slice(&[0, 0]);
+    let sum = |bytes: &[u8]| bytes.iter().map(|&b| u32::from(b)).sum::<u32>();
+    let size = image.len();
+    if size == 0 {
+        return 0;
+    }
+    let whole = size.next_power_of_two();
+    let main = if whole == size { size } else { whole / 2 };
+    let rest = size - main;
+    let mut total = sum(&image[..main]);
+    if let Some(times) = main.checked_div(rest) {
+        total += sum(&image[main..]) * times as u32;
+    }
+    (total & 0xFFFF) as u16
 }
 
 impl Pass<'_> {
@@ -140,6 +183,9 @@ impl Pass<'_> {
         if let Some((index, start)) = self.sec.open.take() {
             let size = (self.pc - start).max(0);
             self.sec.found[index].section.size = size as u32;
+            if self.sec.found[index].section.name.is_empty() {
+                self.sec.org = self.sec.found[index].section.org + size as u32;
+            }
         }
     }
 
@@ -176,6 +222,16 @@ impl Pass<'_> {
                 "a memory map (`.MEMORYMAP`) must come before banks and sections",
                 loc,
             ),
+            SectionItem::Patch { offset, bytes } => {
+                for (i, expr) in bytes.iter().enumerate() {
+                    if let Some((value, _)) = self.eval(expr, loc)
+                        && self.last
+                    {
+                        self.sec.patches.push((*offset as usize + i, value as u8));
+                    }
+                }
+            }
+            SectionItem::Checksum { offset } => self.sec.checksum_at = Some(*offset as usize),
             SectionItem::Base(base) => self.sec.base = *base,
             SectionItem::Slot(slot) => self.sec.slot = *slot,
             SectionItem::Bank { .. } | SectionItem::Org { .. } if self.sec.in_section() => {
@@ -191,6 +247,8 @@ impl Pass<'_> {
                 if let Some(slot) = slot {
                     self.sec.slot = *slot;
                 }
+                // Code that follows without an `.ORG` goes on from the offset it had reached.
+                self.open_loose(self.sec.bank, self.sec.slot, self.sec.org);
             }
             SectionItem::Org { org, is_address } => {
                 let Some((value, _)) = self.eval(org, loc) else {

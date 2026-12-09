@@ -312,6 +312,17 @@ pub(crate) enum SectionItem {
     },
     Begin(SectionDecl),
     End,
+    /// Bytes put in the finished ROM at a file offset (a SNES header field or vector), each
+    /// evaluated at the end so that they may use labels.
+    Patch {
+        offset: u32,
+        bytes: Vec<Expr>,
+    },
+    /// `.COMPUTESNESCHECKSUM`: the checksum and its complement go at this file offset (the
+    /// complement first), computed from the finished ROM.
+    Checksum {
+        offset: u32,
+    },
 }
 
 /// The items only asar's dialect makes: where code goes in a ROM and how it is mapped, free space,

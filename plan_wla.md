@@ -316,3 +316,41 @@ independent and can be done in either order.
   a real risk to a working 94/94 dialect for no gain in WLA's behaviour. The WLA front end (W5)
   gets its own small `exec` on the shared line reader; anything found to be common after that is
   lifted then, with the corpus as the guard.
+* **W5/W6/W8 done in one go (the front end is one file, so the phases were built together;
+  W7 is partly done).** `src/lower/wla.rs` (`WlaFrontend`, `WlaState`): reads a statement at a
+  time through `text::logical_lines` (comments `;` `//` `/* */`), handles WLA's own directives and
+  passes the rest on as *native text* (instructions, labels, data, `.if`), the way the asar front
+  end does. **What it does:** `.MEMORYMAP` block, `.ROMBANKSIZE/.ROMBANKS` (map sent to the passes
+  as soon as complete, or at the end of the file), `.BANK [SLOT]`, `.SLOT`, `.ORG/.ORGA`, `.BASE`
+  (also before the map is complete), `.SECTION/.RAMSECTION/.ENDS` with FORCE FREE SEMIFREE
+  SEMISUBFREE SUPERFREE SEMISUPERFREE OVERWRITE, BANK SLOT ORG ORGA BASE ALIGN OFFSET PRIORITY
+  RETURNORG BANKS AFTER APPENDTO (`KEEP SIZE NAMESPACE SPAN` accepted, not acted on), RAM
+  data (`db dw dl dd dsb dsw` with or without a dot reserve space), `.DEFINE/.DEF/.EQU/.REDEF`
+  (numbers become native constants, quoted text is substituted), `.FUNCTION` (expanded at the call),
+  `.MACRO ... .ENDM` (parameters from `ARGS` or the `\1..\9` used; names mangled to `wla_name`),
+  `CADDR`, anonymous labels `+ - ++`, `_local` labels, `.8BIT/.16BIT/.24BIT` (a new
+  `Item::OperandFloor`), `.ACCU/.INDEX`, `.PRINT*` (ignored), `.LOROM/.HIROM/.EXHIROM/.SLOWROM/
+  .FASTROM/.NAME/.COMPUTESNESCHECKSUM`, blocks `.SNESHEADER`, `.SNESEXPANDEDHEADER`,
+  `.SNESNATIVEVECTOR`, `.SNESEMUVECTOR` (as `SectionItem::Patch{offset, bytes}` applied to the
+  finished ROM) and the checksum (`SectionItem::Checksum`, power-of-two mirroring checked against
+  the 8/12/24 Mbit corpus programs). **Findings from the real tool that shaped the code (all in
+  `tests/wla_rom.rs`, taken from `wla-65816`/`wlalink` v10.8):** (1) a bare number as a branch
+  operand is the *displacement* (`bra 5` = `80 05`, `brl 2`, `per 1`), names are targets
+  (`Profile::literal_branch_is_displacement`); (2) `.b/.w/.l` on the operand or the mnemonic force
+  the operand size, and on an immediate set its width whatever M/X say
+  (`Profile::suffix_sets_immediate`); (3) `.16BIT/.24BIT` make an unsized operand at least absolute
+  or long, `.8BIT` goes back to by-value; (4) `mvn $3536` is one 16-bit operand (source = high
+  byte); (5) widths follow `rep/sep/.ACCU/.INDEX` in the order written (linear widths; an `xce`
+  is not an error); (6) `.BANK` does not reset the offset: the next byte goes at the offset the
+  previous bank reached; (7) labels are `((base + bank) << 16) | slot + org`; (8) `ALIGN` is on the
+  offset in the bank; (9) `AFTER`/`APPENDTO` put a section right after another, in *that* section's
+  bank, whatever BANK it names; (10) SNES header: the name is zero-padded (21 bytes), `ID` sits in
+  the expanded header's game code slot (`$7FB2`), `.SNESHEADER` computes the checksum on its own,
+  `.LOROM` alone writes only the map-mode byte, `.FASTROM` adds `$10`. **Deviations:** (a) header
+  and vectors are patches by file offset assuming a 32 KB (LoROM) or 64 KB (HiROM) bank-0 layout,
+  not a general `RomHeader` value (the plan's 3F): the config-file path (`snes.rs`) is unchanged and
+  not shared, because the two disagree on details (padding, vectors from labels); (b) the macro
+  `\@` unique id, `.REDEF` inside macros and `.dbm/.dwm/.dlm` are not done. **Corpus:** 13 of the 31
+  programs match the real ROM byte for byte (opcode, all_instructions, div_16bit, base 1-3, wdc,
+  name, nocash symbol file, snes_expanded_header, the four checksums) and 4 are out of scope.
+  Remaining: see W7.

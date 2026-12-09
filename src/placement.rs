@@ -306,10 +306,11 @@ pub fn place(map: &MemoryMap, sections: &[Section]) -> Result<Vec<Placed>, Vec<P
             errors.push(PlaceError::TooBig(s.name.clone()));
             continue;
         }
-        if s.kind == Kind::Force {
+        if s.kind == Kind::Force && s.size > 0 {
+            // (A section with no bytes takes no room, so it clashes with nothing.)
             let clash = used.0[s.bank as usize]
                 .iter()
-                .find(|(a, b, _)| *a < s.org + s.size && s.org < *b);
+                .find(|(a, b, _)| a < b && *a < s.org + s.size && s.org < *b);
             if let Some(&(_, _, other)) = clash {
                 errors.push(PlaceError::Overlap(
                     sections[other].name.clone(),
@@ -537,6 +538,16 @@ mod tests {
         let placed = place(&map(), &[big, a, tail, tip]).unwrap();
         assert_eq!(at(&placed, 2), (1, 2));
         assert_eq!(at(&placed, 3), (1, 3));
+    }
+
+    #[test]
+    fn a_section_with_no_bytes_clashes_with_nothing() {
+        let mut a = sec("A", 8, Kind::Force);
+        a.org = 0;
+        let mut empty = sec("E", 0, Kind::Force);
+        empty.org = 4;
+        assert!(place(&map(), &[a.clone(), empty.clone()]).is_ok());
+        assert!(place(&map(), &[empty, a]).is_ok());
     }
 
     #[test]
