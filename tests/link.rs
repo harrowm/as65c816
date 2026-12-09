@@ -438,3 +438,25 @@ fn sections_of_two_alignments_need_their_least_common_multiple() {
     );
     assert!(at(0x8004).is_ok());
 }
+
+#[test]
+fn an_export_or_import_must_name_something_and_finish_what_it_starts() {
+    for source in [
+        ".export\n",
+        ".import\n",
+        ".export a,\na: nop\n",
+        ".export a:\na: nop\n",
+        ".export :far\n",
+    ] {
+        let codes = object("bad.s", source).unwrap_err();
+        assert!(!codes.is_empty(), "{source:?} was accepted");
+    }
+    // A name, a name with a size, and a list of them are fine.
+    for source in [
+        ".export a\na: nop\n",
+        ".export a: far\na: nop\n",
+        ".export a, b: zeropage\na: nop\nb: nop\n",
+    ] {
+        assert!(object("ok.s", source).is_ok(), "{source:?}");
+    }
+}

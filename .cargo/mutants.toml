@@ -49,6 +49,15 @@ exclude_re = [
     # block of nothing that nothing flows into, and a block is never empty, so `end > start` and
     # `end >= start` say the same.
     'src/widths\.rs:(273|299):\d+: replace (<|>) with (<=|>=) in Analysis<[^>]+>::split',
+    # An empty span is drawn as one caret, so the end of the underline at `start + 1` or at
+    # `start * 1` (the start itself) shows the same.
+    'src/report\.rs:40:26: replace \+ with \* in render_snippet',
+    # After skipping 8 bytes (`i = 8`), `i < 8` and `i <= 8` do the same.
+    'src/freespace\.rs:155:57: replace < with <= in Rom::try_pc',
+    # Collecting a macro body that holds a `.rept`: whether the nesting depth counts it or not, the
+    # collection ends at the `.endmacro`, and the depth is thrown away with it.
+    'src/lower\.rs:1186:50: replace && with \|\| in Lowerer<[^>]+>::run',
+    'src/lower\.rs:1193:38: replace match guard rept with true in Lowerer<[^>]+>::run',
 ]
 # Do not mutate test code.
 exclude_globs = ["**/tests/**"]

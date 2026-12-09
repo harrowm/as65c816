@@ -633,3 +633,25 @@ fn segments_without_a_layout_are_not_the_users_mistake() {
         "{codes:?}"
     );
 }
+
+#[test]
+fn rename_to_a_name_that_differs_only_in_case_is_a_new_name_for_a_label_not_a_macro() {
+    use as65c816::lsp::rename;
+    use lsp_types::Position;
+    let at = |line, character| Position { line, character };
+    // Labels are case sensitive: `Taken` is in use, `taken` is not.
+    let text = "alpha: nop\nTaken: nop\n jmp alpha\n";
+    assert!(
+        rename(text, at(0, 2), "Taken")
+            .unwrap_err()
+            .contains("already defined")
+    );
+    assert_eq!(rename(text, at(0, 2), "taken").unwrap().len(), 2);
+    // Macros are not: `.macro Mac` and a rename to `MAC` clash with it, in any case.
+    let text = ".macro Mac\n nop\n.endm\n.macro Other\n nop\n.endm\n mac\n";
+    assert!(
+        rename(text, at(3, 8), "MAC")
+            .unwrap_err()
+            .contains("already defined")
+    );
+}

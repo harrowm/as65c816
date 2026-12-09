@@ -733,3 +733,25 @@ fn the_iigs_package_names_the_hardware_the_examples_use() {
     let expected: Vec<u8> = longs.iter().flat_map(|v| v.to_le_bytes()).collect();
     assert_eq!(bytes(source), expected);
 }
+
+#[test]
+fn macro_arguments_split_at_commas_whatever_odd_characters_they_hold() {
+    for odd in ["?", "\\", "`", "$"] {
+        let source = format!(".macro m a, b\n .byte b\n.endmacro\n m {odd}, 5\n");
+        assert_eq!(bytes(&source), [5], "argument {odd}");
+    }
+}
+
+#[test]
+fn addrsize_is_one_two_or_three_bytes_by_the_value() {
+    assert_eq!(bytes(".byte .addrsize($FF), .addrsize($100)"), [1, 2]);
+    assert_eq!(bytes(".byte .addrsize($FFFF), .addrsize($10000)"), [2, 3]);
+    assert_eq!(bytes(".byte .addrsize(0), .addrsize(-1)"), [1, 2]);
+}
+
+#[test]
+fn time_is_the_time_now() {
+    // Seconds since 1970: later than the end of 2023, and not absurdly far on.
+    assert!(codes(".assert .time > 1700000000, error, \"too early\"\n").is_empty());
+    assert!(codes(".assert .time < 4000000000, error, \"too late\"\n").is_empty());
+}
