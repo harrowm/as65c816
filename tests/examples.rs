@@ -612,3 +612,26 @@ fn the_banner_is_the_same_program_in_three_dialects_and_prints_its_messages() {
         .collect();
     assert_eq!(banner_output(&from_native), expected);
 }
+
+// ---- the toolbox skeleton -----------------------------------------------------------------------
+
+#[test]
+fn the_toolbox_example_builds_cleanly_and_its_unit_test_passes() {
+    let text = read("toolbox", "toolbox-as65c816.s");
+    // The program itself: no warnings, and it ends in the GS/OS quit call.
+    let mut loader = MemoryLoader::new();
+    loader.insert("toolbox-as65c816.s", text.as_bytes());
+    let mut sink = Diagnostics::new();
+    let plain = assemble("toolbox-as65c816.s", &loader, &mut sink, &Options::default());
+    assert!(plain.succeeded());
+    assert!(sink.iter().next().is_none(), "the program warns");
+    // With the stand-in toolbox: the test block runs on the CPU model.
+    let mut options = Options::default();
+    options.defines.push(("test_only".into(), 1));
+    let mut sink = Diagnostics::new();
+    let assembly = assemble("toolbox-as65c816.s", &loader, &mut sink, &options);
+    assert!(assembly.succeeded());
+    let outcomes = as65c816::testrun::run(&assembly);
+    assert_eq!(outcomes.len(), 1);
+    assert!(outcomes[0].failures.is_empty(), "{:?}", outcomes[0].failures);
+}

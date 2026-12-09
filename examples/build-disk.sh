@@ -64,6 +64,8 @@ add() { # DIR VARIANT BINARY
 
 for dir in "$here"/*/; do
   dir=${dir%/}; folder=$(basename "$dir")
+  # A folder with a `.no-disk` file holds a program that is not a ProDOS 8 system file (an OMF load file).
+  [ -f "$dir/.no-disk" ] && { echo "$folder (not a system file: skipped)"; continue; }
   echo "$folder"
   shopt -s nullglob
   for src in "$dir"/*-as65c816.s; do

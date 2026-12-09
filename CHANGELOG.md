@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Example `toolbox`: the skeleton of an Apple IIgs application (MMStartUp, SysBeep, MMShutDown, GS/OS
+  Quit) with a unit test that runs against a stand-in toolbox. Not run on a real IIgs yet.
+
 - `.macpack iigs`: BootInit/StartUp/ShutDown/Version/Reset/Status call numbers for 24 tool sets.
   Also the commonly used calls of the Tool Locator, Memory, Misc, QuickDraw II, Event, Text, Integer
   Math, Window, Menu, Control and Dialog managers, and the GS/OS calls, checked against two lists
