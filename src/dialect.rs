@@ -334,6 +334,44 @@ pub fn dotted_to_dotless(text: &str) -> String {
     rewrite_escape_then_strip(text)
 }
 
+/// The column (in characters) at which a line's comment starts, if it has one.
+fn comment_column(line: &str) -> Option<usize> {
+    let mut column = 0;
+    for token in lex(line) {
+        if token.kind == K::Comment {
+            return Some(column);
+        }
+        column += token.text.chars().count();
+    }
+    None
+}
+
+/// As [`dotted_to_dotless`], for text that has just been formatted: a comment that the formatter
+/// lined up at `column` is still there once the dots are gone (they took characters with them).
+#[must_use]
+pub fn dotted_to_dotless_aligned(text: &str, column: usize) -> String {
+    let dotless = dotted_to_dotless(text);
+    let mut out = String::with_capacity(dotless.len());
+    for (before, after) in text
+        .split_inclusive('\n')
+        .zip(dotless.split_inclusive('\n'))
+    {
+        let (b, a) = (before.trim_end_matches('\n'), after.trim_end_matches('\n'));
+        match (comment_column(b), comment_column(a)) {
+            (Some(was), Some(now)) if was == column && now < column => {
+                // The text up to the comment, the missing spaces, then the comment.
+                let split = a.char_indices().nth(now).map_or(a.len(), |(i, _)| i);
+                out.push_str(&a[..split]);
+                out.push_str(&" ".repeat(column - now));
+                out.push_str(&a[split..]);
+                out.push_str(&after[a.len()..]);
+            }
+            _ => out.push_str(after),
+        }
+    }
+    out
+}
+
 fn rewrite(text: &str, decide: impl Fn(&Line<'_>) -> Vec<Option<Change>>) -> String {
     let mut out = String::with_capacity(text.len() + 16);
     for piece in text.split_inclusive('\n') {
@@ -414,6 +452,15 @@ mod tests {
 
     fn d(text: &str) -> String {
         dotless_to_dotted(text)
+    }
+
+    #[test]
+    fn a_formatted_comment_keeps_its_column_when_the_dots_go() {
+        let dotted =
+            "    .byte 1                     ; at 32\n    lda #1                      ; at 32\n";
+        let out = dotted_to_dotless_aligned(dotted, 32);
+        let columns: Vec<usize> = out.lines().map(|l| l.find(';').unwrap()).collect();
+        assert_eq!(columns, [32, 32], "{out}");
     }
 
     #[test]

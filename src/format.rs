@@ -1,8 +1,9 @@
 //! A source formatter: one style, applied to the syntax tree, never changing what the code means.
 //!
 //! * labels and `name = value` start in column 0; instructions and directives are indented 4,
-//!   and 4 more for each `repeat`, `if`, `macro`, `struct`, `union`, `enum` or `while` they are
-//!   inside (`else` and `elseif` are level with their `if`);
+//!   and 4 more for each `repeat`, `if`, `struct`, `union`, `enum` or `while` they are inside
+//!   (`else` and `elseif` are level with their `if`); a macro definition starts in column 0 with
+//!   its body indented 4;
 //! * mnemonics and directives in lower case (names the assembler does not know, such as macros,
 //!   keep their case);
 //! * no spaces inside an operand around `,` `(` `)` `[` `]`; directive arguments are
@@ -24,7 +25,8 @@ use crate::parser::parse;
 use crate::syntax::{SyntaxKind, SyntaxNode, SyntaxToken};
 
 const INDENT: &str = "    ";
-const COMMENT_COLUMN: usize = 32;
+/// The column a trailing comment starts in (counting from 0), when the code is shorter.
+pub const COMMENT_COLUMN: usize = 32;
 
 /// Format a whole source file.
 pub fn format_source(text: &str) -> String {
@@ -82,7 +84,22 @@ pub fn format_source(text: &str) -> String {
                 && !formatted.is_empty()
                 && !formatted.starts_with(char::is_whitespace)
                 && line.children().any(|c| c.kind() == SyntaxKind::Label);
-            if member {
+            if is_macro_edge(&formatted) && formatted.starts_with(INDENT) {
+                let mut text = formatted.trim_start_matches(INDENT).to_string();
+                // The comment keeps its column: it was lined up before the indent came off.
+                let comment = line
+                    .children_with_tokens()
+                    .filter_map(NodeOrToken::into_token)
+                    .find(|t| t.kind() == SyntaxKind::Comment)
+                    .map(|t| t.text().trim_end().to_string());
+                if let Some(c) = comment
+                    && let Some(at) = text.strip_suffix(&c).map(str::len)
+                    && text[..at].ends_with(' ')
+                {
+                    text.insert_str(at - 1, INDENT);
+                }
+                formatted = format!("{}{text}", INDENT.repeat(depth));
+            } else if member {
                 // (The statements inside a block already have one indent of their own.)
                 formatted = format!("{}{formatted}", INDENT.repeat(depth + 1));
             } else if formatted.starts_with(INDENT) {
@@ -140,6 +157,24 @@ fn format_switch(line: &SyntaxNode) -> Option<bool> {
     }
 }
 
+/// Is the line the `macro` or the `endmacro` of a macro definition? Those are written at the left
+/// edge, with the body one indent in, like a definition and not like a nested block.
+fn is_macro_edge(line: &str) -> bool {
+    let line = line.trim_start();
+    let line = match line.split_once(':') {
+        Some((name, rest)) if !name.is_empty() && !name.contains(char::is_whitespace) => rest,
+        _ => line,
+    };
+    let word: String = line
+        .trim_start()
+        .trim_start_matches('.')
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .collect::<String>()
+        .to_ascii_lowercase();
+    matches!(word.as_str(), "macro" | "mac" | "endmacro" | "endmac")
+}
+
 /// Does the line open a `struct`, `union` or `enum`?
 fn opens_data_block(line: &str) -> bool {
     let line = line.trim_start();
@@ -181,10 +216,10 @@ fn block_change(line: &str) -> (usize, usize) {
         .collect::<String>()
         .to_ascii_lowercase();
     match word.as_str() {
-        "endif" | "endrepeat" | "endrep" | "endmacro" | "endmac" | "endstruct" | "endunion"
-        | "endenum" | "endwhile" | "endrept" => (1, 0),
+        "endif" | "endrepeat" | "endrep" | "endstruct" | "endunion" | "endenum" | "endwhile"
+        | "endrept" => (1, 0),
         "else" | "elseif" | "elif" => (1, 1),
-        "repeat" | "rept" | "macro" | "mac" | "struct" | "union" | "enum" | "while" => (0, 1),
+        "repeat" | "rept" | "struct" | "union" | "enum" | "while" => (0, 1),
         "if" | "ifdef" | "ifndef" | "ifblank" | "ifnblank" | "ifconst" | "ifnconst" | "ifref"
         | "ifnref" | "ifp02" | "ifp816" | "ifpc02" | "ifpsc02" | "ifp4510" => (0, 1),
         _ => (0, 0),
@@ -505,6 +540,20 @@ mod tests {
             fmt("Cube: repeat 2, i ; two\n word i\n endrepeat\n lda #1\n"),
             "Cube:\n    repeat 2, i                 ; two\n        word i\n    endrepeat\n    lda #1\n"
         );
+    }
+
+    #[test]
+    fn a_macro_is_at_the_left_edge_and_its_body_one_indent_in() {
+        assert_eq!(
+            fmt(" .macro twice x\n lda x\n .if 1\n nop\n .endif\n .endmacro\n lda #1\n"),
+            ".macro twice x\n    lda x\n    .if 1\n        nop\n    .endif\n.endmacro\n    lda #1\n"
+        );
+    }
+
+    #[test]
+    fn a_macro_line_keeps_its_comment_column() {
+        let out = fmt(".macro m x ; the comment\n nop\n.endmacro\n");
+        assert_eq!(out.lines().next().unwrap().find(';'), Some(32), "{out}");
     }
 
     #[test]

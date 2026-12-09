@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `fmt` writes a macro definition at the left edge with its body one indent in, and a dotless file's
+  comments stay lined up at the comment column when the dots come off.
+
 - `fmt` indents the members of a `struct`, `union` or `enum` (they are labels, which stay in column 0 elsewhere).
 
 - `fmt` puts a label that is followed by a block opener (`Table: repeat 8, i`) on a line of its own.

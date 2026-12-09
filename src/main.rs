@@ -805,15 +805,19 @@ fn fmt(args: &FmtArgs) -> ExitCode {
             }
         };
         let formatted = if args.dotless {
-            as65c816::dialect::dotted_to_dotless(&format_source(
-                &as65c816::dialect::dotless_to_dotted(&text),
-            ))
+            as65c816::dialect::dotted_to_dotless_aligned(
+                &format_source(&as65c816::dialect::dotless_to_dotted(&text)),
+                as65c816::format::COMMENT_COLUMN,
+            )
         } else if args.to_dotless && args.spelling_only {
             as65c816::dialect::dotted_to_dotless(&text)
         } else if args.to_dotted && args.spelling_only {
             as65c816::dialect::dotless_to_dotted(&text)
         } else if args.to_dotless {
-            as65c816::dialect::dotted_to_dotless(&format_source(&text))
+            as65c816::dialect::dotted_to_dotless_aligned(
+                &format_source(&text),
+                as65c816::format::COMMENT_COLUMN,
+            )
         } else if args.to_dotted {
             format_source(&as65c816::dialect::dotless_to_dotted(&text))
         } else {
