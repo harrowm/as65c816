@@ -259,3 +259,15 @@ independent of each other and are done only if wanted.
   Finding: `oversize_is_error` governs only instruction *fields* (other CPUs: SPC700, SuperFX);
   `.byte` overflow is its own rule. Kept as is (documented on the field's test), not widened,
   to avoid a behaviour change in a refactor.
+* **Phase 4 done (with two deviations).** `src/lower/frontend.rs` has the `Frontend` trait,
+  `NativeFrontend`, `AsarFrontend` and `for_dialect()` (an exhaustive `match`, so a new `Dialect`
+  variant will not compile until it has a front end); `Lowerer::file` calls it and `native_file`
+  is gone. `lower.rs` has no `Dialect::` or `is_asar` left; the shared statement path asks only
+  feature questions. **Deviation 1:** the ca65-only branches (macro argument checks,
+  `.paramcount`, `.rept` collection) were *not* moved into a `Ca65Rules` helper: they are answered
+  by `Dialect::has_ca65_macro_rules()` and sit inside the shared macro code that native and any
+  future ca65-like dialect both use; extracting them would need the macro machinery split in two.
+  **Deviation 2:** `AsarState` is still a field of `Lowerer` (not owned by `AsarFrontend`), because
+  asar's directive handlers and function calls reach it from shared methods (`asar_eval`,
+  `asar_define_label` are called from `lower.rs`). Making the front end own it would need those
+  call sites to go through the front end; left for if a second stateful dialect appears.
