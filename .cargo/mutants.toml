@@ -31,6 +31,9 @@ exclude_re = [
     # depth stays 0, which only matters for a depth limit that these two (they turn into `assert` and
     # `autoclean`, which never turn back) cannot reach.
     'src/lower/asar\.rs:11(44|52):77: replace \+ with \* in Lowerer<[^>]+>::asar_statement',
+    # Floating point `/` and `%` by zero: the guard `right != 0.0` made always true still gives
+    # `None`, because the quotient (infinity or NaN) is not finite, and that is checked just after.
+    'src/expr\.rs:42[45]:28: replace match guard right != 0\.0 with true in eval_float_with::P',
 ]
 # Do not mutate test code.
 exclude_globs = ["**/tests/**"]

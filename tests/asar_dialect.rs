@@ -413,3 +413,36 @@ fn warnpc_and_autoclear_are_spellings_of_assert_and_autoclean() {
     refused("db 1,2,3\nwarnpc $008001", "");
     assert_eq!(bytes("autoclear $00A000\ndb 4", 1), [4]);
 }
+
+#[test]
+fn floating_point_math_has_modulo_shifts_and_bit_operators() {
+    // A decimal point puts the sum in floating point; the result is cut to a whole number.
+    assert_eq!(bytes("db 10.0%4", 1), [2]);
+    assert_eq!(bytes("db 7.0%2.0", 1), [1]);
+    assert_eq!(bytes("db 1.0<<3", 1), [8]);
+    assert_eq!(bytes("db 16.0>>2", 1), [4]);
+    assert_eq!(bytes("db 12.0&10", 1), [8]);
+    assert_eq!(bytes("db 12.0|3", 1), [15]);
+    assert_eq!(bytes("db 12.0^10", 1), [6]);
+    assert_eq!(bytes("db 9.0/2.0*2", 1), [9]);
+    assert_eq!(bytes("db 2.0**3", 1), [8]);
+}
+
+#[test]
+fn floating_point_division_by_zero_and_negative_shifts_are_errors() {
+    refused("db 7.0/0", "");
+    refused("db 7.0%0", "");
+    refused("db 1.0<<-1", "");
+    refused("db 8.0>>-1", "");
+}
+
+#[test]
+fn division_is_done_in_floating_point_unless_math_round_is_on() {
+    // By default nothing is cut between operations: 7/2 is 3.5, and times 2 is 7. With
+    // `math round on` each operation gives a whole number, so 7/2 is 3 and the sum is 6.
+    assert_eq!(bytes("db 7/2*2", 1), [7]);
+    assert_eq!(bytes("math round on\ndb 7/2*2", 1), [6]);
+    assert_eq!(bytes("math round off\ndb 7/2*2", 1), [7]);
+    // Without a division there is nothing to work out in floating point.
+    assert_eq!(bytes("db 7*3-1", 1), [20]);
+}
