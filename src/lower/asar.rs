@@ -10,6 +10,9 @@ use super::*;
 pub(super) struct AsarState {
     /// asar's anonymous labels: how many of each (`+`, `--`, ...) have been defined so far.
     pub(super) anonymous: HashMap<String, usize>,
+    /// A prefix for the names of anonymous labels: a WLA-DX macro that keeps its own sets them
+    /// apart from the caller's.
+    pub(super) anon_prefix: String,
     /// asar's `spcblock`s that are open: the CPU to go back to, and the label at the end.
     pub(super) spc_blocks: Vec<SpcBlock>,
     /// asar's `arch spc700-inline`, if that is the arch: the label at the end of the block now

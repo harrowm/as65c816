@@ -497,3 +497,31 @@ Goal: every WLA-DX corpus program builds to the real ROM. Left: `operand_hint_te
   at the loose `.ORG`, and the code after its `.ENDS` (with no `RETURNORG`) goes on where it ended;
   (2) a `_label` is local to its *section* (the lowerer's cheap-local scope is reset at each
   `.SECTION`, as it is at each global label); (3) `:\1` is the bank of the whole macro argument.
+
+* **X2 done (`macro_test_1` and `macro_test_2` match; 22 of 28).** The macro engine was rebuilt on
+  pure text modules: `wla_macro_text.rs` (argument kinds, `\1`..`\9`, `\@`, `\.`, `\!`, `\?k`, `?k`,
+  `NARGS`, `ARGS` names with `.length`, `{expr}`, header parsing with `ISOLATED/ISOLATELOCAL/
+  ISOLATEUNNAMED`), `wla_labels.rs` (global / `@child` / `@@grandchild` / `Parent@Child` / `_local`
+  / `__` `_b` `_f` names as plain native names, with scope save and restore for isolation) and
+  `wla_call.rs` (the part that needs the lowerer: classify arguments, `.INVOKE`, isolation, `ARG_*`).
+  Decisions, each probed against the real tools:
+  * A text define keeps its *text*: a number known now is a native `:=` constant (so `\1` is a number
+    and a later `.if` sees it); anything else (`CADDR - 2`, an address) is the text, worked out where
+    it is used. (First attempt, a fresh symbol per `.REDEF`, was wrong: real `.REDEF x CADDR - 2`
+    is evaluated at the *use*.)
+  * `.REPEAT n INDEX name` is read as text up to `.ENDR` and played n times with `name := k`, so
+    section names and labels made from the counter are distinct; nested repeats are counted.
+  * A label in front of a statement (including `__` at the margin) is defined *before* the rest of the
+    line is read (`__ .dw _b` refers to itself).
+  * `.IF` on an address (`.IF bankbyte(proc) >= 3` in a macro) is a pass-level conditional: one new
+    `Item::Late(LateIf::{If,ElseIf,Else,End})` (`asm/late_if.rs`), chosen by `Profile::late_conditionals`;
+    conditions known while reading are still decided in the lowerer. Plus no-argument `bankbyte()`
+    (`:*`), `slot()` and `base()` as host functions (`wla_slot`, `wla_base`).
+  * Code outside any section is, in the real tool, a running counter: before any `.BANK` it is at the
+    start of the default slot, and after a free section's `.ENDS` it continues at where it had got to
+    **plus the section's bytes** (so free sections fill gaps around it, `B A loose` not `B loose A`).
+    `Profile::loose_code_is_free`. Zero-size stretches take no room in the placer.
+  * `.BASE` after `.ORG` takes effect on the code being written; `slot()` inside a section is the
+    section's slot and is restored after `.ENDS` while the position continues.
+  Tests: 11 in `tests/wla_rom.rs` (bytes taken from the real tool), 11 unit tests in the new modules.
+  `macro_test_1/2` off `EXPECTED_FAILURES`; 767 tests pass, asar corpus 94/94.

@@ -359,6 +359,12 @@ pub struct Profile {
     /// A label is its 16-bit address in the slot, with its bank kept apart (`:label`): arithmetic on
     /// it never reaches the bank, and a 24-bit field that holds one gets the bank added on.
     pub labels_split_bank: bool,
+    /// Code with no `.ORG` or `.BANK` in front of it (the start of the program, or after the end
+    /// of a free section) is a free section of its own, placed in order, not an error.
+    pub loose_code_is_free: bool,
+    /// An `.if` that depends on an address (not known while reading) is decided by the assembler
+    /// on each pass, instead of being an error.
+    pub late_conditionals: bool,
     /// A data value with a name in it (an address the linker would cut to the width) is cut to
     /// the width of the data without an error; a bare number that does not fit is still one.
     pub named_data_wraps: bool,
@@ -379,6 +385,8 @@ impl Dialect {
                 suffix_sets_immediate: false,
                 literal_branch_is_displacement: false,
                 labels_split_bank: false,
+                loose_code_is_free: false,
+                late_conditionals: false,
                 named_data_wraps: false,
                 default_origin: 0,
             },
@@ -391,6 +399,8 @@ impl Dialect {
                 suffix_sets_immediate: true,
                 literal_branch_is_displacement: true,
                 labels_split_bank: true,
+                loose_code_is_free: true,
+                late_conditionals: true,
                 named_data_wraps: true,
                 default_origin: 0,
             },
@@ -403,6 +413,8 @@ impl Dialect {
                 suffix_sets_immediate: false,
                 literal_branch_is_displacement: false,
                 labels_split_bank: false,
+                loose_code_is_free: false,
+                late_conditionals: false,
                 named_data_wraps: false,
                 default_origin: 0x8000,
             },

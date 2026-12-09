@@ -13,14 +13,6 @@ use std::process::Command;
 /// Programs that do not build to the same ROM yet, each with the reason.
 const EXPECTED_FAILURES: &[(&str, &str)] = &[
     (
-        "macro_test_1",
-        ".REDEF with CADDR, `str.length` and computed label names (`__\\._\\@`) are not implemented",
-    ),
-    (
-        "macro_test_2",
-        ".REPEAT ... INDEX, `\\?1` argument types, .KEEP and `.UNDEFINE a, b` inside macros are not implemented",
-    ),
-    (
         "state_functions_test",
         "the state functions accu(), index(), align() and `.assert` are not implemented",
     ),

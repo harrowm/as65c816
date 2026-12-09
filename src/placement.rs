@@ -197,7 +197,7 @@ impl Used {
             }
             match self.0[bank]
                 .iter()
-                .filter(|(s, e, _)| *s < end && start < *e)
+                .filter(|(s, e, _)| s < e && *s < end && start < *e)
                 .map(|(_, e, _)| *e)
                 .max()
             {

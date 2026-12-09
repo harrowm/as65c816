@@ -11,6 +11,7 @@ impl Lowerer<'_> {
         let mut word = String::new();
         let mut quote = false;
         let dotted = &self.wla.types.dotted;
+        let labels = &self.wla.labels;
         let flush = |word: &mut String, out: &mut String, defs: &HashMap<String, String>| {
             match defs.get(word.as_str()) {
                 Some(value) => out.push_str(value),
@@ -29,6 +30,19 @@ impl Lowerer<'_> {
                 }
                 // `CADDR` is the address of the statement, as `*` is in native syntax.
                 None if word.eq_ignore_ascii_case("caddr") => out.push('*'),
+                // The length of a string define.
+                None if word
+                    .strip_suffix(".length")
+                    .is_some_and(|n| defs.get(n).is_some_and(|v| v.starts_with('"'))) =>
+                {
+                    let n = word.strip_suffix(".length").expect("checked");
+                    let len = defs[n].trim_matches('"').len();
+                    out.push_str(&len.to_string());
+                }
+                // `@child`, `Parent@Child`, `_local`, `_b` and `_f`.
+                None if labels.reference(word).is_some() => {
+                    out.push_str(&labels.reference(word).expect("checked"))
+                }
                 None => out.push_str(word),
             }
             word.clear();
@@ -40,7 +54,11 @@ impl Lowerer<'_> {
                 out.push(c);
             } else if quote {
                 out.push(c);
-            } else if c.is_ascii_alphanumeric() || c == '_' || (c == '.' && !word.is_empty()) {
+            } else if c.is_ascii_alphanumeric()
+                || c == '_'
+                || ((c == '.' || c == '@') && !word.is_empty())
+                || (c == '@' && word.is_empty())
+            {
                 word.push(c);
             } else {
                 flush(&mut word, &mut out, &self.wla.text_defines);
@@ -51,40 +69,67 @@ impl Lowerer<'_> {
         out
     }
 
+    /// `.DEFINE NAME value` and `.REDEFINE`. A string is replaced where its name is used; a number
+    /// known now is a constant that may be set again; anything else (an address, which is only
+    /// known after layout) is text, put in where the name is used.
     pub(super) fn wla_define(
         &mut self,
         plain: &mut Plain,
         line: usize,
         args: &str,
         current: &str,
-        redefine: bool,
+        _redefine: bool,
     ) {
+        let id = plain.id;
         let (name, value) = split_word(args);
         let value = value.strip_prefix('=').unwrap_or(value).trim();
+        let value = self.wla_expand_functions(&self.wla_substitute(value));
+        let value = value.trim();
         if value.starts_with('"') {
-            // A string: replaced where its name is used.
             self.wla
                 .text_defines
                 .insert(name.to_string(), value.to_string());
             return;
         }
         let value = if value.is_empty() { "0" } else { value };
-        if redefine {
-            // A symbol that may be given a new value: each use sees the latest one.
-            self.wla_plain(plain, line, &format!("{name} := {value}"));
-        } else {
-            self.wla_item_assign(plain, line, name, value, current);
+        match self.wla_quiet_value(id, line, value) {
+            Some(known) => {
+                self.wla.text_defines.remove(name);
+                self.wla_plain(plain, line, &format!("{name} := {known}"));
+                // (Read now, so that an expression made from it before the next flush knows it.)
+                if self.wla.if_depth == 0 {
+                    self.wla_flush(plain, current);
+                }
+            }
+            None => {
+                // Not a number yet (an address, `CADDR`): the name stands for the text, which is
+                // worked out where the name is used, as the real tool does.
+                let text = if super::wla_macro_text::is_compound(value) {
+                    format!("({value})")
+                } else {
+                    value.to_string()
+                };
+                self.wla.text_defines.insert(name.to_string(), text);
+            }
         }
     }
 
-    pub(super) fn wla_item_assign(
-        &mut self,
-        plain: &mut Plain,
-        line: usize,
-        name: &str,
-        value: &str,
-        _current: &str,
-    ) {
-        self.wla_plain(plain, line, &format!("{name} = {value}"));
+    /// The value of a number written in text if it is known now, without a word if it is not (a
+    /// string, a name that is not a constant, the program counter).
+    pub(super) fn wla_quiet_value(&mut self, id: FileId, line: usize, text: &str) -> Option<i64> {
+        if text.contains('"') {
+            return None;
+        }
+        let expr = self.wla_expr(id, line, text)?;
+        if expr.uses_pc() {
+            return None;
+        }
+        let env = Env {
+            symbols: &self.consts,
+            pc: 0,
+            lenient: false,
+            funcs: None,
+        };
+        expr.eval(&env, &mut false).ok()
     }
 }

@@ -24,6 +24,7 @@ use crate::lower::{
 };
 
 mod label_banks;
+mod late_if;
 mod sections;
 use crate::object::{AddrSize, Ex, Export, Import, Object, Reloc, RelocKind, Section};
 use crate::opcodes_ext::Force;
@@ -502,6 +503,8 @@ struct Pass<'a> {
     operand_floor: u8,
     /// Banks, slots and sections (WLA-DX's dialect).
     sec: sections::SectionState,
+    /// The `.if`s decided on this pass that are open (see `late_if.rs`).
+    late: Vec<late_if::Frame>,
     /// asar's `base`: how far the addresses the program sees are from where the bytes go. And
     /// the positions `pushpc` saved.
     shift: i64,
@@ -698,6 +701,7 @@ impl<'a> Pass<'a> {
             reloc_sites: Vec::new(),
             operand_floor: 0,
             sec: sections::SectionState::new(placed),
+            late: Vec::new(),
         };
         pass.widths = vec![(true, true); stmts.len()];
         if profile.track_widths {
@@ -727,7 +731,11 @@ impl<'a> Pass<'a> {
             pass.prescan(stmts);
         }
         for (index, stmt) in stmts.iter().enumerate() {
-            pass.statement(index, stmt);
+            if let Item::Late(part) = &stmt.item {
+                pass.late_if(part, stmt.loc);
+            } else if !pass.late_skipping() {
+                pass.statement(index, stmt);
+            }
         }
         pass.end_block();
         pass.leave_segment();
@@ -855,6 +863,10 @@ impl<'a> Pass<'a> {
     fn rom_function(&self, name: &str, args: &[i64]) -> Option<Result<i64, EvalError>> {
         if name == "realbase" && args.is_empty() {
             return Some(Ok(self.pc - self.shift));
+        }
+        if let ("wla_slot" | "wla_base", []) = (name, args) {
+            let (slot, base) = self.sec.slot_and_base();
+            return Some(Ok(i64::from(if name == "wla_slot" { slot } else { base })));
         }
         if let ("datasize", [label]) = (name, args) {
             // The distance to the next label above this one (there is none after the last).
@@ -1233,6 +1245,7 @@ impl<'a> Pass<'a> {
             Item::Rom(item) => self.rom_item(item, loc),
             Item::Section(item) => self.section_item(item, loc),
             Item::OperandFloor(class) => self.operand_floor = *class,
+            Item::Late(_) => {}
             Item::Warnings(off) => self.warn_off.clone_from(off),
             Item::Message { warn, pieces } => {
                 if self.last && (!warn || self.warns("wwarn_command")) {

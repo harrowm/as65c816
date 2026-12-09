@@ -79,53 +79,6 @@ impl Lowerer<'_> {
         }
         None
     }
-
-    /// A macro call: the body, with `\1`... (or the `ARGS` names) and `\@` replaced, read as if it
-    /// were written here.
-    pub(super) fn wla_call_macro(
-        &mut self,
-        plain: &mut Plain,
-        line: usize,
-        name: &str,
-        args: &str,
-        current: &str,
-    ) {
-        let Some((params, body)) = self.wla.macros.get(name).cloned() else {
-            return;
-        };
-        if self.wla.macro_depth >= 32 {
-            self.wla_error(
-                plain.id,
-                line,
-                format!("macro `{name}` calls itself too deeply"),
-            );
-            return;
-        }
-        let values = split_arguments(args);
-        // `\@` is how many times *this* macro has been called before.
-        let counter = self.wla.macro_calls.entry(name.to_string()).or_default();
-        let call = *counter;
-        *counter += 1;
-        self.wla.macro_depth += 1;
-        for (_, text) in &body {
-            let mut text = text.replace("\\@", &call.to_string());
-            for k in (1..=values.len().min(9)).rev() {
-                // `:\1` is the bank of the whole argument (`:(a+1)`), not of its first name.
-                let grouped = format!(":({})", values[k - 1]);
-                if !values[k - 1].bytes().all(is_word) {
-                    text = text.replace(&format!(":\\{k}"), &grouped);
-                }
-                text = text.replace(&format!("\\{k}"), &values[k - 1]);
-            }
-            if !params.is_empty() {
-                let from: Vec<String> = params.clone();
-                text = replace_plain_words(&text, &from, &values);
-            }
-            self.wla_statement(plain, line, &text, current);
-        }
-        self.wla.macro_depth -= 1;
-    }
-
     /// A line of a macro's body: read like any other, but the macro is open in the native text.
     pub(super) fn wla_statement_text(&mut self, plain: &mut Plain, line: usize, text: &str) {
         self.wla_statement(plain, line, text, "");
@@ -186,43 +139,35 @@ pub(super) fn split_arguments(args: &str) -> Vec<String> {
     out
 }
 
-/// `replace_words` without the parentheses.
-pub(super) fn replace_plain_words(text: &str, from: &[String], to: &[String]) -> String {
-    let mut out = String::new();
-    let mut word = String::new();
-    let flush = |word: &mut String, out: &mut String| {
-        match from.iter().position(|f| f == word).and_then(|i| to.get(i)) {
-            Some(value) => out.push_str(value),
-            None => out.push_str(word),
-        }
-        word.clear();
-    };
-    for c in text.chars() {
-        if c.is_ascii_alphanumeric() || c == '_' {
-            word.push(c);
-        } else {
-            flush(&mut word, &mut out);
-            out.push(c);
-        }
-    }
-    flush(&mut word, &mut out);
-    out
-}
-
 /// `bank(x)` and `bankbyte(x)` are the bank (byte) of `x`: the same as `:(x)`.
 pub(super) fn replace_bank_calls(text: &str) -> String {
     let lower = text.to_ascii_lowercase();
     let mut out = String::new();
     let mut i = 0;
-    while i < text.len() {
+    'scan: while i < text.len() {
         let rest = &lower[i..];
+        // `slot()` and `base()` (no arguments) are asked of the assembler.
+        for (word, native) in [("slot()", "wla_slot()"), ("base()", "wla_base()")] {
+            if rest.starts_with(word) && (i == 0 || !is_word(text.as_bytes()[i - 1])) {
+                out.push_str(native);
+                i += word.len();
+                continue 'scan;
+            }
+        }
         let name = ["bankbyte(", "bank("]
             .into_iter()
             .find(|n| rest.starts_with(n));
         match name {
             Some(n) if i == 0 || !is_word(text.as_bytes()[i - 1]) => {
-                out.push_str(":(");
-                i += n.len();
+                let after = text[i + n.len()..].trim_start();
+                if let Some(rest) = after.strip_prefix(')') {
+                    // `bankbyte()`: the bank the code here is in.
+                    out.push_str(":*");
+                    i = text.len() - rest.len();
+                } else {
+                    out.push_str(":(");
+                    i += n.len();
+                }
             }
             _ => {
                 let ch = text[i..].chars().next().expect("in range");

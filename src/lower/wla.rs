@@ -3,7 +3,7 @@
 //! and passes the rest on as plain native text: instructions, labels, data, conditionals.
 //! The passes see `Item::Section` items for the memory side (see `crate::asm::sections`).
 
-use super::text::{Line, TextSyntax, logical_lines};
+use super::text::{TextSyntax, logical_lines};
 use super::wla_data::{ram_reservation, space_separated};
 use super::wla_macro::split_arguments;
 use super::*;
@@ -37,6 +37,12 @@ pub(super) struct WlaState {
     pub(super) table: Option<super::wla_table::Table>,
     /// How many sections have been opened: a `_label` is local to its section.
     pub(super) sections_opened: usize,
+    /// Scopes handed out so far (sections and isolated macros each get their own).
+    pub(super) scopes_made: usize,
+    /// The kinds of label WLA-DX has, and which scope each is in.
+    pub(super) labels: super::wla_labels::Labels,
+    /// `ARG_NUMBER` and the rest have been defined.
+    pub(super) arg_constants: bool,
     /// The size of the group of banks being described in `.ROMBANKMAP`.
     pub(super) group_size: u32,
     /// `.ROMBANKSIZE` and `.ROMBANKS`.
@@ -49,7 +55,7 @@ pub(super) struct WlaState {
     /// Defines whose value is text (`.DEFINE NAME "abc"`), replaced where they appear.
     pub(super) text_defines: HashMap<String, String>,
     /// Macros: name to parameter names and body. They are expanded as text where they are called.
-    pub(super) macros: HashMap<String, (Vec<String>, Vec<Line>)>,
+    pub(super) macros: HashMap<String, super::wla_macro_text::Macro>,
     /// How many times each macro has been called (the value of `\\@`), and how deep the expansion is.
     pub(super) macro_calls: HashMap<String, usize>,
     pub(super) macro_depth: usize,
@@ -64,7 +70,11 @@ pub(super) struct WlaState {
     /// Inside a `.RAMSECTION`: data directives reserve space.
     pub(super) in_ram: bool,
     /// The macro being read: its native name, its parameter names and the body so far.
-    pub(super) open_macro: Option<(String, Vec<String>, Vec<Line>)>,
+    /// How many `.IF` blocks are open: the text is not read part by part inside one.
+    pub(super) if_depth: usize,
+    /// `.REPEAT` blocks being read, the innermost last.
+    pub(super) repeats: Vec<Repeat>,
+    pub(super) open_macro: Option<(String, super::wla_macro_text::Macro)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -121,6 +131,11 @@ impl Lowerer<'_> {
             start: 0,
             cur: 0,
         };
+        for (_, stmt) in &lines {
+            if let Some(name) = super::wla_labels::local_label_name(stmt) {
+                self.wla.labels.local_names.insert(name);
+            }
+        }
         for (line, stmt) in &lines {
             self.wla_statement(&mut plain, *line, stmt, current);
         }
@@ -249,14 +264,44 @@ impl Lowerer<'_> {
     ) {
         let id = plain.id;
         let at_margin = !raw.starts_with(char::is_whitespace);
+        let original = raw;
         let raw = raw.trim();
+        // A `.REPEAT` being recorded takes every line up to its `.ENDR`, and plays them then.
+        if !self.wla.repeats.is_empty() {
+            let word = raw
+                .split_whitespace()
+                .next()
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let top = self.wla.repeats.last_mut().expect("open");
+            match word.as_str() {
+                ".repeat" | ".rept" => top.nested += 1,
+                ".endr" if top.nested == 0 => {
+                    let done = self.wla.repeats.pop().expect("open");
+                    for k in 0..done.count {
+                        if let Some(name) = &done.name {
+                            self.wla_plain(plain, line, &format!("{name} := {k}"));
+                            self.wla_flush(plain, current);
+                        }
+                        for (at, text) in &done.body {
+                            self.wla_statement(plain, *at, text, current);
+                        }
+                    }
+                    return;
+                }
+                ".endr" => top.nested -= 1,
+                _ => {}
+            }
+            top.body.push((line, original.trim_end().to_string()));
+            return;
+        }
         // A macro being recorded takes every line up to `.ENDM`.
-        if let Some((_, _, body)) = &mut self.wla.open_macro {
+        if let Some((_, mac)) = &mut self.wla.open_macro {
             if raw.to_ascii_lowercase().starts_with(".endm") {
-                let (name, params, body) = self.wla.open_macro.take().expect("open");
-                self.wla.macros.insert(name, (params, body));
+                let (name, mac) = self.wla.open_macro.take().expect("open");
+                self.wla.macros.insert(name, mac);
             } else {
-                body.push((line, raw.to_string()));
+                mac.body.push((line, original.trim_end().to_string()));
             }
             return;
         }
@@ -306,22 +351,68 @@ impl Lowerer<'_> {
             self.wla_block_line(id, line, raw, block);
             return;
         }
+        // A label in front (`name:`, or `__` at the margin) is defined before the rest of the line
+        // is read, which may refer to it (`__ .dw _b`).
+        let mut raw = raw;
+        let label = match label_end(raw) {
+            Some(colon) => Some((raw[..colon].to_string(), raw[colon + 1..].trim())),
+            None => {
+                let (word, rest) = split_word(raw);
+                (at_margin && word == "__").then(|| (word.to_string(), rest))
+            }
+        };
+        if let Some((label, rest)) = label {
+            let native = self.wla.labels.define(&label);
+            self.wla_plain(plain, line, &format!("{native}:"));
+            raw = rest;
+            if raw.is_empty() {
+                return;
+            }
+        }
         // `.UNDEFINE NAME` names the define, so it is read before the defines are substituted.
         let lower = raw.to_ascii_lowercase();
+        let word = lower.split_whitespace().next().unwrap_or("");
+        if word.starts_with(".if") {
+            self.wla.if_depth += 1;
+        } else if word == ".endif" {
+            self.wla.if_depth = self.wla.if_depth.saturating_sub(1);
+        }
         if lower.starts_with(".undefine ") || lower.starts_with(".undef ") {
             let name = raw.split_whitespace().nth(1).unwrap_or("");
             // (A numeric define is a native constant, which stays.)
             self.wla.text_defines.remove(name);
             return;
         }
+        // `.DEFINE NAME value`: the name is not itself replaced by what it stands for.
+        for (prefix, redefine) in [
+            (".define ", false),
+            (".def ", false),
+            (".equ ", false),
+            (".redefine ", true),
+            (".redef ", true),
+        ] {
+            if lower.starts_with(prefix) {
+                self.wla_define(plain, line, &raw[prefix.len()..], current, redefine);
+                return;
+            }
+        }
+        // A macro call keeps the markers of its immediate arguments; any other line does not.
+        let call_like = {
+            let first = raw
+                .split(|c: char| c.is_whitespace() || c == '(')
+                .next()
+                .unwrap_or("");
+            self.wla.macros.contains_key(first) || lower.starts_with(".invoke")
+        };
+        let cleaned;
+        let raw = if call_like {
+            raw
+        } else {
+            cleaned = super::wla_macro_text::strip_immediate(raw);
+            cleaned.as_str()
+        };
         let substituted = self.wla_expand_functions(&self.wla_substitute(raw));
         let mut stmt = substituted.trim();
-        // A label in front: `name:`.
-        if let Some(colon) = label_end(stmt) {
-            let label = stmt[..colon].to_string();
-            self.wla_plain(plain, line, &format!("{}:", wla_label(&label)));
-            stmt = stmt[colon + 1..].trim();
-        }
         if stmt.is_empty() {
             return;
         }
@@ -330,7 +421,10 @@ impl Lowerer<'_> {
         if at_margin && !self.wla.in_ram {
             let (word, rest) = split_word(stmt);
             let (next, _) = split_word(rest.trim_start());
-            if word.bytes().all(is_word)
+            // (`-` and `+` are unnamed labels.)
+            let unnamed = !word.is_empty()
+                && (word.bytes().all(|b| b == b'-') || word.bytes().all(|b| b == b'+'));
+            if (word.bytes().all(is_word) || unnamed)
                 && !word.as_bytes()[0].is_ascii_digit()
                 && m65c816_isa::names::lookup(word).is_none()
                 && !self.wla.macros.contains_key(word)
@@ -339,7 +433,8 @@ impl Lowerer<'_> {
                     || m65c816_isa::names::lookup(next.split('.').next().unwrap_or("")).is_some()
                     || self.wla.macros.contains_key(next))
             {
-                self.wla_plain(plain, line, &format!("{}:", wla_label(word)));
+                let native = self.wla.labels.define(word);
+                self.wla_plain(plain, line, &format!("{native}:"));
                 stmt = rest.trim();
                 if stmt.is_empty() {
                     return;
@@ -357,6 +452,12 @@ impl Lowerer<'_> {
             && let Some(reserve) = ram_reservation(stmt)
         {
             self.wla_plain(plain, line, &reserve);
+            return;
+        }
+        if let Some((name, inner)) = super::wla_macro_text::wrapped_call(stmt)
+            && self.wla.macros.contains_key(name)
+        {
+            self.wla_call_macro(plain, line, name, inner, current);
             return;
         }
         if let Some(rest) = stmt.strip_prefix('.') {
@@ -631,8 +732,6 @@ impl Lowerer<'_> {
                 self.wla.in_ram = false;
                 self.wla_item(plain, line, Item::Section(SectionItem::End), current);
             }
-            "define" | "def" | "equ" => self.wla_define(plain, line, args, current, false),
-            "redefine" | "redef" => self.wla_define(plain, line, args, current, true),
             "dbm" | "dwm" | "dlm" => {
                 // `.DBM macro a, b, ...`: for each argument the macro is run, and what it left in
                 // `_out` (by `.REDEFINE _out ...`) is written as a byte, word or long.
@@ -680,20 +779,19 @@ impl Lowerer<'_> {
                     self.wla_error(id, line, "`.FUNCTION` needs `name(parameters) body`");
                 }
             }
-            "macro" => {
-                let (name, rest) = split_word(args);
-                let mut params = Vec::new();
-                if let Some(list) = rest
-                    .strip_prefix("ARGS")
-                    .or_else(|| rest.strip_prefix("args"))
-                {
-                    params = list
-                        .split(|c: char| c == ',' || c.is_whitespace())
-                        .filter(|p| !p.is_empty())
-                        .map(str::to_string)
-                        .collect();
-                }
-                self.wla.open_macro = Some((name.to_string(), params, Vec::new()));
+            "macro" => match super::wla_macro_text::parse_header(args) {
+                Ok((name, mac)) => self.wla.open_macro = Some((name, mac)),
+                Err(message) => self.wla_error(id, line, format!("`.macro`: {message}")),
+            },
+            "invoke" => self.wla_invoke(plain, line, args, current),
+            "elif" => self.wla_plain(plain, line, &format!(".elseif {args}")),
+            "fail" => {
+                let message = if args.trim().is_empty() {
+                    "\".FAIL\""
+                } else {
+                    args.trim()
+                };
+                self.wla_plain(plain, line, &format!(".error {message}"));
             }
             "db" | "byte" | "asc" | "ascii" | "dw" | "word" | "addr" | "dl" | "long" | "dd"
             | "dword" => {
@@ -786,8 +884,20 @@ impl Lowerer<'_> {
                 let name = args.trim().trim_matches('"').to_string();
                 self.file(&name, Some(current), Some(loc));
             }
-            "rept" | "repeat" => self.wla_plain(plain, line, &format!(".repeat {args}")),
-            "endr" => self.wla_plain(plain, line, ".endrepeat"),
+            "rept" | "repeat" => {
+                // `.REPEAT n INDEX name` counts with `name`; the block is read up to `.ENDR`.
+                let (count, name) = match args.to_ascii_lowercase().find(" index ") {
+                    Some(at) => (&args[..at], Some(args[at + 7..].trim().to_string())),
+                    None => (args, None),
+                };
+                let count = self.wla_value(id, line, count.trim()).unwrap_or(0);
+                self.wla.repeats.push(Repeat {
+                    count,
+                    name,
+                    body: Vec::new(),
+                    nested: 0,
+                });
+            }
             "incbin" => self.wla_incbin(plain, line, args, current),
             "if" | "ifdef" | "ifndef" | "else" | "endif" => {
                 self.wla_plain(plain, line, stmt);
@@ -928,7 +1038,8 @@ impl Lowerer<'_> {
         );
         // The `_labels` of a section are its own: a new section starts a new scope for them.
         self.wla.sections_opened += 1;
-        self.scope = format!("\u{3}wla{}", self.wla.sections_opened);
+        self.wla.scopes_made += 1;
+        self.wla.labels.new_local_scope(self.wla.scopes_made);
     }
 }
 
@@ -939,14 +1050,6 @@ pub(super) fn label_end(stmt: &str) -> Option<usize> {
         .unwrap_or(stmt.len());
     (end > 0 && stmt[end..].starts_with(':') && !stmt.starts_with(|c: char| c.is_ascii_digit()))
         .then_some(end)
-}
-
-/// A label as the native parser reads it: WLA-DX's `_name` is local to the label above.
-pub(super) fn wla_label(name: &str) -> String {
-    match name.strip_prefix('_') {
-        Some(rest) if !rest.starts_with('_') && !rest.is_empty() => format!("@{rest}"),
-        _ => name.to_string(),
-    }
 }
 
 /// The first word of a statement and the rest.
@@ -1036,3 +1139,12 @@ fn closes_first_paren(text: &str) -> bool {
 }
 
 impl Lowerer<'_> {}
+
+/// A `.REPEAT` block that is being read.
+pub(super) struct Repeat {
+    pub count: i64,
+    pub name: Option<String>,
+    pub body: Vec<(usize, String)>,
+    /// How many `.REPEAT`s inside it are open.
+    pub nested: usize,
+}

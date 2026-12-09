@@ -29,9 +29,12 @@ mod frontend;
 mod text;
 mod wla;
 mod wla_ascii;
+mod wla_call;
 mod wla_data;
 mod wla_define;
+mod wla_labels;
 mod wla_macro;
+mod wla_macro_text;
 mod wla_math;
 mod wla_table;
 mod wla_types;
@@ -440,6 +443,17 @@ pub(crate) enum Item {
     /// WLA-DX's `.16BIT` (1) and `.24BIT` (2): an operand that is not given a size is at least
     /// this big (an absolute or a long address). `.8BIT` (0) goes back to sizing by value.
     OperandFloor(u8),
+    /// An `.if` that only the assembler can decide (it depends on an address).
+    Late(LateIf),
+}
+
+/// The parts of a conditional block that is decided on each pass.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum LateIf {
+    If(Expr),
+    ElseIf(Expr),
+    Else,
+    End,
 }
 
 /// asar's `arch spc700-inline`: SPC code in the middle of a 65816 program, in blocks.
@@ -532,6 +546,7 @@ pub(crate) fn lower(
         wla: wla::WlaState::default(),
         asar: asar::AsarState {
             anonymous: HashMap::new(),
+            anon_prefix: String::new(),
             defines: HashMap::new(),
             macros: HashMap::new(),
             functions: HashMap::new(),
@@ -722,6 +737,8 @@ struct Cond {
     taken: bool,
     active: bool,
     seen_else: bool,
+    /// Decided by the assembler (see [`LateIf`]): every branch is read.
+    late: bool,
 }
 
 /// Macro expansions nested deeper than this are an error.
@@ -972,7 +989,7 @@ impl Lowerer<'_> {
                     .collect();
                 let count = self.asar.anonymous.entry(text.clone()).or_insert(0);
                 *count += 1;
-                let name = format!("\u{1}{text}{count}");
+                let name = format!("\u{1}{}{text}{count}", self.asar.anon_prefix);
                 self.known.insert(name.clone());
                 Some(Item::Label(name))
             }
@@ -1833,6 +1850,34 @@ impl Lowerer<'_> {
         }
     }
 
+    /// The condition of an `.if` that is not known while reading (it names an address): the
+    /// expression, to be decided by the assembler, if the dialect allows it.
+    fn late_condition(&mut self, node: Option<&SyntaxNode>, loc: Loc) -> Option<Expr> {
+        if !self.cache.dialect.profile().late_conditionals {
+            return None;
+        }
+        let expr = self.expr(node?, loc)?;
+        let pc = self.read_time_pc(&expr, loc);
+        let env = Env {
+            symbols: &self.consts,
+            pc,
+            lenient: false,
+            funcs: None,
+        };
+        matches!(
+            expr.eval(&env, &mut false),
+            Err(crate::expr::EvalError::Undefined(_))
+        )
+        .then_some(expr)
+    }
+
+    fn push_late(&mut self, item: LateIf, loc: Loc) {
+        self.stmts.push(Stmt {
+            loc,
+            item: Item::Late(item),
+        });
+    }
+
     fn conditional(&mut self, name: &str, node: &SyntaxNode, loc: Loc) {
         let first_arg = node.children().next();
         match name {
@@ -1851,6 +1896,17 @@ impl Lowerer<'_> {
                         _ => false,
                     }
                 } else if name == ".if" {
+                    if let Some(expr) = self.late_condition(first_arg.as_ref(), loc) {
+                        self.push_late(LateIf::If(expr), loc);
+                        self.conds.push(Cond {
+                            parent_active,
+                            taken: true,
+                            active: true,
+                            seen_else: false,
+                            late: true,
+                        });
+                        return;
+                    }
                     self.const_eval(first_arg.as_ref(), loc, ".if")
                         .is_some_and(|v| v != 0)
                 } else {
@@ -1880,6 +1936,7 @@ impl Lowerer<'_> {
                     taken: truth,
                     active: parent_active && truth,
                     seen_else: false,
+                    late: false,
                 });
             }
             ".elseif" | ".else" => {
@@ -1896,6 +1953,24 @@ impl Lowerer<'_> {
                     return;
                 }
                 let (parent_active, taken) = (frame.parent_active, frame.taken);
+                if frame.late && parent_active {
+                    if name == ".else" {
+                        self.push_late(LateIf::Else, loc);
+                        self.conds.last_mut().expect("checked").seen_else = true;
+                    } else if let Some(expr) = self.late_condition(first_arg.as_ref(), loc) {
+                        self.push_late(LateIf::ElseIf(expr), loc);
+                    } else if let Some(v) = self.const_eval(first_arg.as_ref(), loc, ".elseif") {
+                        // (Known while reading: the assembler gets it as a number.)
+                        self.push_late(
+                            LateIf::ElseIf(Expr::Num {
+                                value: v,
+                                digits: None,
+                            }),
+                            loc,
+                        );
+                    }
+                    return;
+                }
                 let truth = if !parent_active || taken {
                     false
                 } else if name == ".elseif" {
@@ -1909,11 +1984,13 @@ impl Lowerer<'_> {
                 frame.taken |= truth;
                 frame.seen_else = name == ".else";
             }
-            _ => {
-                if self.conds.pop().is_none() {
-                    self.error("E0003", "`.endif` without a matching `.if`", Some(loc));
+            _ => match self.conds.pop() {
+                None => self.error("E0003", "`.endif` without a matching `.if`", Some(loc)),
+                Some(frame) if frame.late && frame.parent_active => {
+                    self.push_late(LateIf::End, loc);
                 }
-            }
+                Some(_) => {}
+            },
         }
     }
 
@@ -3540,7 +3617,10 @@ impl Lowerer<'_> {
                 } else {
                     defined
                 };
-                Some(Expr::Name(format!("\u{1}{text}{n}")))
+                Some(Expr::Name(format!(
+                    "\u{1}{}{text}{n}",
+                    self.asar.anon_prefix
+                )))
             }
             NameRef if self.cache.dialect.has_asar_name_scoping() => {
                 let text: String = node

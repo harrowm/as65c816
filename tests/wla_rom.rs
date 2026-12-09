@@ -225,7 +225,9 @@ fn mistakes_are_reported_with_a_message() {
             .unwrap_or_else(|e| e.join("|"));
         assert!(message.contains(wanted), "{body:?}: {message}");
     };
-    check(".db 1\n", "outside a section");
+    // (Code before any `.BANK` is fine: the real tool puts it at the start of the default slot.)
+    check(".db 1\n", "built");
+    check(".ENDS\n", "without a `.SECTION`");
     check(".BANK 9 SLOT 0\n.ORG 0\n.db 1\n", "bank");
     check(".SECTION \"A\" FREE\n.SECTION \"B\" FREE\n", "nested");
     check(
@@ -512,4 +514,115 @@ fn local_labels_belong_to_their_section_and_a_forced_section_resumes_after_itsel
 fn a_bank_prefix_before_a_macro_argument_takes_the_whole_argument() {
     let r = rom(".MACRO b\n.db :\\1\n.ENDM\n.BANK 0\n.ORG $7FF0\nL: nop\n.ORG 0\nb L+$8000\nb L\n");
     assert_eq!(&r[..2], &[1, 0]);
+}
+
+#[test]
+fn macro_arguments_have_kinds_and_a_count() {
+    let r = rom(
+        ".BANK 0 SLOT 0\n.ORG 0\n.MACRO T\n.IF \\?1 == ARG_NUMBER\n.db 1\n.ELIF \\?1 == ARG_STRING\n.db 2\n.ELIF \\?1 == ARG_LABEL\n.db 3\n.ELIF \\?1 == ARG_PENDING_CALCULATION\n.db 4\n.ELIF \\?1 == ARG_IMMEDIATE\n.db 5\n.ENDIF\n.ENDM\n.MACRO N\n.db NARGS\n.ENDM\nL: nop\nT 100\nT \"HI\"\nT L\nT L+1\nT #5\nN\nN 1\nN 1,2,3\n",
+    );
+    assert_eq!(
+        &r[..10],
+        &[0xea, 0x01, 0x02, 0x03, 0x04, 0x05, 0x00, 0x01, 0x03, 0x00]
+    );
+}
+
+#[test]
+fn a_macro_counts_its_own_calls_and_braces_are_worked_out() {
+    let r = rom(
+        ".BANK 0 SLOT 0\n.ORG 0\n.MACRO C\n.dw LABEL_{\\@+1}\nLABEL_{\\@+1}: nop\n.ENDM\n.MACRO D\n.db \\@\n.ENDM\nC\nD\nC\nD\nD\n",
+    );
+    assert_eq!(
+        &r[..9],
+        &[0x02, 0x80, 0xea, 0x00, 0x06, 0x80, 0xea, 0x01, 0x02]
+    );
+}
+
+#[test]
+fn a_define_can_be_changed_through_its_name_and_a_string_has_a_length() {
+    let r = rom(
+        ".BANK 0 SLOT 0\n.ORG 0\n.DEFINE A 1\n.MACRO R\n.REDEFINE \\1 = ?1 + 1\n.ENDM\nR &A\nR &A\n.db A\n.MACRO S ARGS nm\n.db nm, \"\\.\"\n.ENDM\nS \"xy\"\n.MACRO LEN ARGS str\n.db str.length\n.ENDM\nLEN \"hello\"\n",
+    );
+    assert_eq!(&r[..6], &[0x03, 0x78, 0x79, 0x53, 0x05, 0x00]);
+}
+
+#[test]
+fn an_isolated_macro_keeps_its_unnamed_and_local_labels() {
+    let r = rom(
+        ".BANK 0 SLOT 0\n.ORG 0\n.MACRO ISO ISOLATED\n__ .dw _b\n_x: nop\n jmp _x\n-  nop\n bra -\n.ENDM\n__ .db 0\nISO\nISO\n .dw _b\n",
+    );
+    assert_eq!(
+        &r[..21],
+        &[
+            0x00, 0x01, 0x80, 0xea, 0x4c, 0x03, 0x80, 0xea, 0x80, 0xfd, 0x0a, 0x80, 0xea, 0x4c,
+            0x0c, 0x80, 0xea, 0x80, 0xfd, 0x00, 0x80
+        ]
+    );
+}
+
+#[test]
+fn repeat_with_an_index_makes_a_section_for_each() {
+    let r = rom(
+        ".BANK 1 SLOT 0\n.MACRO MK\n .ORGA $8000+(\\1 * 8)\n .SECTION \"S_\\1\" SIZE 8 FORCE KEEP\n .db \\1, \"\\2\"\n .ENDS\n.ENDM\n.REPEAT 3 INDEX IDX\n MK IDX IDX+1\n.ENDR\n",
+    );
+    assert_eq!(
+        &r[0x8000..0x8000 + 20],
+        &[
+            0x00, 0x31, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x32, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x02, 0x33, 0x00, 0x00
+        ]
+    );
+}
+
+#[test]
+fn an_if_on_an_address_is_decided_by_the_assembler() {
+    let r = rom(
+        ".MACRO EP ARGS p\n .IF bankbyte(p) >= 3\n  rtl\n .ELSE\n  rts\n .ENDIF\n.ENDM\n.BANK 1 SLOT 0\n.ORG 0\na1: EP a1\n.BANK 2 SLOT 0\n.ORG 0\n.BASE 1\na2: EP a2\n.dl a1\n",
+    );
+    assert_eq!(&r[0x8000..0x8000 + 1], &[0x60]);
+}
+
+#[test]
+fn code_after_a_free_section_follows_it() {
+    let r = rom(".SECTION \"A\"\n .db 1\n.ENDS\n .db 2\n.SECTION \"B\"\n .db 5\n.ENDS\n .db 3\n");
+    assert_eq!(&r[..4], &[0x01, 0x02, 0x05, 0x03]);
+}
+
+#[test]
+fn slot_base_and_bankbyte_with_no_argument() {
+    let r = rom(
+        ".BANK 2 SLOT 0\n.ORG 0\n.BASE 1\n.db bankbyte(), slot(), base()\n.SECTION \"F\" FORCE BASE 2 SLOT 0\n.db base(), bankbyte()\n.ENDS\n.db base() - slot()\n",
+    );
+    assert_eq!(
+        &r[0x10000..0x10000 + 8],
+        &[0x03, 0x00, 0x01, 0x02, 0x04, 0x01, 0x00, 0x00]
+    );
+}
+
+#[test]
+fn invoke_and_the_call_forms_of_a_macro() {
+    let r = rom(
+        ".BANK 0 SLOT 0\n.ORG 0\n.MACRO M\n.db \\1, \\2\n.ENDM\n.INVOKE M, 1, 2\n.INVOKE M(3, 4)\n.INVOKE \"M\" 5 6\nM(7, 8)\nM 9 10\n",
+    );
+    assert_eq!(
+        &r[..10],
+        &[0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a]
+    );
+}
+
+#[test]
+fn code_after_a_free_section_is_where_the_code_had_got_to_plus_the_sections_bytes() {
+    // B is the biggest, so it goes first; the loose code is at 3 + 12 = 15, after the two.
+    let r = rom(".BANK 0 SLOT 0\n.SECTION \"A\" FREE\n.db 1,1,1\n.ENDS\n\
+         .SECTION \"B\" FREE\n.db 2,2,2,2,2,2,2,2,2,2,2,2\n.ENDS\n.db 3,3,3,3,3\n");
+    assert_eq!(
+        &r[..20],
+        &[2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 1, 1, 3, 3, 3, 3, 3]
+    );
+}
+
+#[test]
+fn a_base_after_org_moves_the_code_being_written() {
+    let r = rom(".BANK 2 SLOT 0\n.ORG 0\n.BASE 1\n.db bankbyte()\nL: .dl L\n");
+    assert_eq!(&r[0x10000..0x10005], &[3, 1, 0x80, 3, 0]);
 }

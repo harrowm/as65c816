@@ -37,6 +37,10 @@ pub(super) struct SectionState {
     open: Option<(usize, i64)>,
     /// Is the section being filled a `.RAMSECTION`?
     ram: bool,
+    /// Where the code outside sections had got to when a section that is not placed by hand began
+    /// (bank, slot, offset): it goes on after the section's bytes, which the real assembler counts
+    /// as if they were in the code outside sections too.
+    free_resume: Option<(u32, u32, i64)>,
     /// `RETURNORG` was asked for: where the code outside sections goes on from (bank, slot, offset).
     returning: Option<(u32, u32, i64)>,
     /// The RAM section that is open was not asked to return (`RETURNORG`): when it ends, the code
@@ -57,6 +61,16 @@ impl SectionState {
         self.span
     }
 
+    /// The slot the code is in, and the base (`.BASE`) the bank number gets added to.
+    pub(super) fn slot_and_base(&self) -> (u32, u32) {
+        // (A section may be in a slot of its own.)
+        let slot = match self.open {
+            Some((i, _)) if self.in_section() => self.found[i].section.slot,
+            _ => self.slot,
+        };
+        (slot, self.base)
+    }
+
     pub(super) fn new(placed: Rc<Vec<Placed>>) -> Self {
         SectionState {
             span: (0, 0x10000),
@@ -65,6 +79,7 @@ impl SectionState {
             slot: 0,
             base: 0,
             saved_base: None,
+            free_resume: None,
             org: 0,
             placed,
             found: Vec::new(),
@@ -243,6 +258,10 @@ impl Pass<'_> {
             SectionItem::Map(map) => {
                 self.sec.slot = map.default_slot;
                 self.sec.map = Some(map.clone());
+                if self.profile.loose_code_is_free {
+                    // Code before any `.BANK` is at the start of the default slot.
+                    self.open_loose(0, map.default_slot, 0);
+                }
             }
             _ if self.sec.map.is_none() => self.error(
                 "E0023",
@@ -259,7 +278,18 @@ impl Pass<'_> {
                 }
             }
             SectionItem::Checksum { offset } => self.sec.checksum_at = Some(*offset as usize),
-            SectionItem::Base(base) => self.sec.base = *base,
+            SectionItem::Base(base) => {
+                // The code being written is at the new base from here: its address moves, the
+                // place in the ROM does not.
+                let delta = (i64::from(*base) - i64::from(self.sec.base)) << 16;
+                self.sec.base = *base;
+                if let Some((_, start)) = self.sec.open.as_mut() {
+                    *start += delta;
+                    self.pc += delta;
+                    self.shift += delta;
+                    self.region_start += delta;
+                }
+            }
             SectionItem::Slot(slot) => self.sec.slot = *slot,
             SectionItem::Bank { .. } | SectionItem::Org { .. } if self.sec.in_section() => {
                 self.error(
@@ -338,8 +368,17 @@ impl Pass<'_> {
                     };
                     let end = org + self.sec.found[i].section.size;
                     self.sec.bank = bank;
-                    self.sec.slot = slot;
                     self.open_loose(bank, slot, end);
+                } else if let (true, Some((bank, slot, org)), Some(i)) = (
+                    self.profile.loose_code_is_free,
+                    self.sec.free_resume.take(),
+                    index,
+                ) {
+                    // A section the linker places: the code after it is where the code outside
+                    // sections had got to, plus the bytes of the section.
+                    let size = i64::from(self.sec.found[i].section.size);
+                    self.sec.bank = bank;
+                    self.open_loose(bank, slot, (org + size) as u32);
                 }
             }
         }
@@ -393,6 +432,8 @@ impl Pass<'_> {
             }
             section.org = offset as u32;
         }
+        self.sec.free_resume =
+            resume.filter(|_| !decl.ram && !matches!(decl.kind, Kind::Force | Kind::Overwrite));
         self.sec.ram_advances = decl.ram && !decl.return_org;
         // (A RAM section never moves the place in the ROM, whatever RETURNORG says.)
         self.sec.returning = if decl.return_org || decl.ram {
