@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- New warnings W0043 (a label nothing uses) and W0044 (a variable that is stored to but never read). An
+  `@local` label that nothing uses is always reported; `--warn-unused` (or `warn_unused = true` in the
+  project file) checks every label except the first of each segment, and exports are never reported.
+  Any mention counts as a use, including `#Label`, `Label+2` and `Label,x`, so pointers and address
+  maths are safe; only a bare `sta`/`stz`/`stx`/`sty Label` is a write.
+
 - CI: mutation testing runs in batches of at most 500 mutants over 20 runners (`-f batch=N`; the weekly
   run takes the week's batch), so a run takes under an hour and a lost runner costs minutes.
 

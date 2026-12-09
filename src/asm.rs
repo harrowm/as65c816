@@ -53,6 +53,7 @@ struct Config {
     width_hints: bool,
     bank_relative: bool,
     linear_widths: bool,
+    warn_unused: bool,
     object: bool,
     asar: bool,
     /// Segments whose bytes stay out of the image (see `Layout::uninitialised`).
@@ -84,6 +85,9 @@ pub struct Options {
     /// instead of working out the widths on every path into every label (and refusing where they
     /// cannot be known). Default off: the paths are checked.
     pub linear_widths: bool,
+    /// Warn about every label that nothing uses (W0043) and every variable that is only written
+    /// (W0044), not only the `@local` labels. Default off.
+    pub warn_unused: bool,
     /// Make a relocatable object ([`Assembly::object`]) instead of an image: each segment is a
     /// section from address 0, and anything that depends on an address not yet known is left for
     /// the linker. Cannot be combined with a layout. Default off.
@@ -112,6 +116,7 @@ impl Default for Options {
             width_hints: true,
             bank_relative_labels: false,
             linear_widths: false,
+            warn_unused: false,
             object: false,
             auto_import: false,
             asar: false,
@@ -270,6 +275,7 @@ fn assemble_once(
         width_hints: options.width_hints,
         bank_relative: options.bank_relative_labels,
         linear_widths: options.linear_widths,
+        warn_unused: options.warn_unused,
         object: options.object,
         asar: options.asar,
         rom: options.rom.as_deref().map(Into::into),
@@ -552,6 +558,7 @@ impl<'a> Pass<'a> {
             width_hints,
             bank_relative,
             linear_widths,
+            warn_unused,
             object,
             asar,
             rom,
@@ -634,6 +641,9 @@ impl<'a> Pass<'a> {
             pass.widths = found.before;
             if last {
                 for (i, code, message) in found.warnings {
+                    pass.warning(code, message, stmts[i].loc);
+                }
+                for (i, code, message) in crate::unused::check(stmts, warn_unused) {
                     pass.warning(code, message, stmts[i].loc);
                 }
                 for (i, message) in found.errors {

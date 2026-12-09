@@ -338,6 +338,20 @@ adds `[2]` or `[3-4]` after the bytes of each instruction. Timing is that of the
 With one label, `cycles(Routine)` and `cycles_max(Routine)` run from the label to the first `rts`,
 `rtl` or `rti` after it (the return is counted), so a routine needs no end label.
 
+## Unused names
+
+`W0043` says a label is never used, and `W0044` that a variable is stored to (`sta Flag`) but never read.
+Any mention of a name counts as a use: `lda Buf+4`, `lda Table,x`, `ldx #Buf`, `pea Buf`, `.word Ptr`,
+`cycles(Routine)`. Taking an address counts too, since the pointer may be read from anywhere, so
+pointers and address maths do not cause false reports. Only a plain `sta`, `stz`, `stx` or `sty` of the
+name is a write. Labels you export, and the first label of each segment (the entry), are never
+reported, and neither are constants (`name = value`, `define`).
+
+An unused `@local` label is always reported. `--warn-unused` (or `warn_unused = true` in the project
+file) checks every label and the write-only variables as well. A label reached only through its
+neighbour's offset (`lda First+2`) looks unused, so use it as a pair or leave the check off for that
+file.
+
 ## Dotless directives
 
 ca65 writes directives with a dot (`.if`, `.proc`, `.strlen(s)`, `.and`). In the native syntax the

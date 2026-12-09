@@ -560,7 +560,6 @@ PlotPixel:
         plp                 ; Restore Carry (odd/even pixel)
         sep #$20
         bcs @OddPixel
-@EvenPixel:
         ; Left pixel is high nibble ($F0)
         lda DP::draw_col
         asl_n 4

@@ -7,6 +7,7 @@
 //! arch = "65816"           # or "spc700" or "superfx": the CPU the code is for
 //! include = ["inc", "lib"] # where .include and .incbin look, relative to this file
 //! ca65_sizing = false      # size operands the way ca65 does
+//! warn_unused = false      # warn about every unused label and write-only variable (W0043, W0044)
 //! dotless = true           # `if` and `strlen(s)` as well as `.if` and `.strlen(s)` (false: only dotted)
 //!
 //! [defines]                # like -D NAME=VALUE
@@ -48,6 +49,8 @@ struct Settings {
     include: Vec<String>,
     #[serde(default)]
     ca65_sizing: bool,
+    #[serde(default)]
+    warn_unused: bool,
     #[serde(default = "yes")]
     dotless: bool,
     #[serde(default)]
@@ -63,6 +66,7 @@ pub struct Project {
     pub arch: Option<crate::arch::Arch>,
     pub include: Vec<String>,
     pub ca65_sizing: bool,
+    pub warn_unused: bool,
     pub dotless: bool,
     pub defines: Vec<(String, i64)>,
     pub layout: Option<Layout>,
@@ -110,6 +114,7 @@ impl Project {
                 .map(|d| relative(d).to_string_lossy().into_owned())
                 .collect(),
             ca65_sizing: settings.ca65_sizing,
+            warn_unused: settings.warn_unused,
             dotless: settings.dotless,
             defines: settings.defines.into_iter().collect(),
             layout: (!layout.areas.is_empty() || !layout.segments.is_empty()).then_some(layout),
@@ -159,6 +164,7 @@ impl Project {
         options.bank_relative_labels = self.ca65_sizing;
         options.linear_widths = self.ca65_sizing;
         options.dotless = self.dotless;
+        options.warn_unused = self.warn_unused;
         options
     }
 }

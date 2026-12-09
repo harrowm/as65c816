@@ -200,6 +200,10 @@ struct BuildArgs {
     /// within its bank (`jsr label` stays a `jsr` even above $FFFF).
     #[arg(long)]
     ca65_sizing: bool,
+    /// Warn about every label that nothing uses (W0043) and every variable that is only written to
+    /// (W0044). Labels with an `@` are always checked.
+    #[arg(long)]
+    warn_unused: bool,
     /// Read asar's dialect: instructions may start in column 0 (a label needs its colon) and
     /// directives have no leading dot. Partial: see the README.
     #[arg(long)]
@@ -643,6 +647,7 @@ fn assemble_args(args: &BuildArgs) -> Result<as65c816::asm::Assembly, ExitCode> 
         options.bank_relative_labels = true;
         options.linear_widths = true;
     }
+    options.warn_unused |= args.warn_unused;
     options.asar = args.asar;
     if args.no_dotless {
         options.dotless = false;

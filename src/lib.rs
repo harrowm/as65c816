@@ -49,6 +49,7 @@ pub mod snes;
 pub mod source;
 pub mod syntax;
 pub mod testrun;
+mod unused;
 pub(crate) mod widths;
 
 pub use asm::{Assembly, Options, assemble};
