@@ -2,9 +2,9 @@
 # testing" -> Run workflow, or `gh workflow run mutants.yml -f batch=0`), before a release, and
 # weekly (see below).
 #
-# One run is one batch: at most BATCH_SIZE mutants (500), spread over the 20 runners (about 25
-# each, so a runner finishes in well under an hour, and a lost runner costs minutes, not a day).
-# The whole code base is ceil(total / 500) batches: run batch 0, 1, 2 ... in turn (the Report job
+# One run is one batch: at most BATCH_SIZE mutants (200), spread over the 20 runners (about 10
+# each, so a runner finishes in well under half an hour, and a lost runner costs minutes, not a day).
+# The whole code base is ceil(total / 200) batches: run batch 0, 1, 2 ... in turn (the Report job
 # says how many there are). The weekly run takes the batch of the week number, so every batch comes
 # round in turn.
 #
@@ -19,13 +19,13 @@ on:
   workflow_dispatch:
     inputs:
       batch:
-        description: "Which batch of 500 mutants to run (0, 1, 2 ...); empty for this week's"
+        description: "Which batch of 200 mutants to run (0, 1, 2 ...); empty for this week's"
         required: false
         default: ""
       jobs:
-        description: "Mutants to run at once on each runner (4 cores)"
+        description: "Mutants to run at once on each runner"
         required: false
-        default: "4"
+        default: "3"
   schedule:
     - cron: "17 3 * * 0" # weekly, Sunday 03:17 UTC
 
@@ -33,7 +33,7 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_PROFILE_RELEASE_DEBUG: "0"
   SHARDS: 20
-  BATCH_SIZE: 500
+  BATCH_SIZE: 200
 
 defaults:
   run:
@@ -57,7 +57,7 @@ jobs:
           tool: cargo-mutants
       - name: Run this shard
         env:
-          JOBS: ${{ inputs.jobs || '4' }}
+          JOBS: ${{ inputs.jobs || '3' }}
         run: |
           # Count the mutants, and cut them into batches of at most BATCH_SIZE: round-robin shard
           # number (batch * 20 + this runner) of (batches * 20).
