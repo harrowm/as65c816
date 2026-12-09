@@ -1,0 +1,237 @@
+# Plan: adding WLA-DX (65816) as a dialect
+
+Status: survey and plan only. Nothing here is built yet. It follows `plan_refactor.md` (one core,
+dialects as layers); read that and `docs/adding-a-dialect.md` first.
+
+Sources for the survey: WLA-DX's own manual (`doc/asmsyntax.rst`, `asmdiv.rst`, `arithmetics.rst`,
+`linking.rst`, `symbols.rst`, `functions.rst`, from github.com/vhelin/wla-dx, master) and its test
+programs (`tests/65816`, 31 directories). No `wla-65816` binary is installed on this machine, so
+nothing below was checked against the real tool; every claim marked **verify** needs that.
+
+## 1. What WLA-DX is, in one paragraph
+
+A two-stage toolchain like ca65/ld65: `wla-65816` assembles to object files and `wlalink` links them
+with a text *link file*. The assembler is organised around a **memory model**: `.MEMORYMAP` (slots),
+`.ROMBANKMAP` / `.ROMBANKS` / `.ROMBANKSIZE` (banks), `.BANK n SLOT m`, `.ORG`/`.ORGA`, and
+`.SECTION "name" <type> ... .ENDS` blocks whose *type* (`FORCE`, `FREE`, `SEMIFREE`, `SUPERFREE`,
+`SEMISUBFREE`, `SEMISUPERFREE`, `OVERWRITE`) tells the linker how to place them. The language is
+line-oriented with colon-optional labels, procedure-like macros (`\1`, `\@`, `ARGS`, `NARGS`),
+`.DEFINE`s, structs/enums, a rich set of data directives, and SNES header directives. Case:
+directives are case-insensitive, names are not.
+
+## 2. Survey: the 193 directives, against what we have
+
+(Counts are headings in the manual's directive reference; "other systems" are Game Boy, SMS, Neo
+Geo, Genesis and so on, which are out of scope for a 65816 assembler.)
+
+| Group | WLA-DX directives | We have | Gap |
+|---|---|---|---|
+| **Data** | `.DB .BYT .BYTE .DW .WORD .ADDR .DL .LONG .DD .FARADDR` | all, as `Base` directives | none (check number forms and `.DB` with strings and define-lists) |
+| | `.DS .DSB .DSW .DSL .DSD` | `.ds/.space/.res` fill | sized fills (`.DSW 128, 20`) |
+| | `.HEX .ASC .ASCSTR .ASCTABLE/.ASCIITABLE` | `.charmap`, asar `table` | `.HEX`; `.ASC` with a table; `.ASCSTR` |
+| | `.BITS … .ENDBITS .ROW .DATA .TABLE` | none | bit-packed and tabular data |
+| | `.DBM .DWM .DLM .DDM .FILTER` | macros | filtered data through a macro |
+| | `.DBSIN .DBCOS .DWSIN .DWCOS .DBRND .DWRND .SEED …` | native `sin()` in expressions | table generators (small) |
+| | `.ARRAY*` (9) | none | arrays (low priority) |
+| **Names** | `.DEFINE/.DEF/.EQU .REDEFINE/.REDEF .UNDEF .EXPORT .SYM/.SYMBOL` | `.define`, `=`, `.export` | WLA's *data-string* defines (`.DEFINE BYTES 1,2,3`) and define-before-use rule; `EXPORT` suffix |
+| | labels: colon optional, `_local`, `@child`, `@@`, `__label__`, `+`/`-` runs, `__`/`_f`/`_b`, `:label` (bank), `_sizeof_x`, namespaces | asar has most of this under its own names | a WLA name-scoping rule set |
+| **Control** | `.IF .IFDEF .IFNDEF .IFEQ .IFNEQ .IFGR .IFGREQ .IFLE .IFLEEQ .ELIF .ELSE .ENDIF .IFEXISTS .IFDEFM .IFNDEFM` | `.if` family (ca65 spellings) | the numeric-compare forms, `.ELIF`, `.IFEXISTS`, `.IFDEFM` |
+| | `.REPT/.REPEAT .ENDR .WHILE .ENDR .BREAK .CONTINUE` | `.rept`, asar `while` | `.WHILE`, `.BREAK`, `.CONTINUE` |
+| | `.MACRO … .ENDM .SHIFT .INVOKE`, `.FUNCTION .DELFUNCTION` | ca65 macros; asar macros/functions | a third macro syntax (see 3B) |
+| | `.ASSERT .FAIL .PRINT .PRINTT .PRINTV .INPUT .BREAKPOINT` | `.assert`, `.error`, asar `print` | spellings; `.PRINT` formats |
+| **Memory** | `.MEMORYMAP … .ENDME`, `.ROMBANKMAP … .ENDRO`, `.ROMBANKS .ROMBANKSIZE`, `.SLOT`, `.BANK n SLOT m` | none (asar has a `Mapper`, ca65 has `MEMORY` in the config) | **the memory model** (3C) |
+| | `.ORG .ORGA` | `.org` (one meaning) | `.ORG` is bank-relative, `.ORGA` is slot-address |
+| | `.BASE` | asar's `.base` means something else | bank-byte base for 24-bit addresses |
+| | `.SECTION … .ENDS` (+ ~20 parameters), `.RAMSECTION`, `.BACKGROUND/.UNBACKGROUND`, `.EMPTYFILL`, `.ALIGN`, `.OUTNAME` | segments (`.segment`), asar `freespace` | **placement engine and section model** (3C) |
+| **Types** | `.STRUCT/.ENDST .ENUM/.ENDE .ENUMID .UNION/.NEXTU/.ENDU .DSTRUCT` | ca65 `.struct`, `.enum`, `.tag` | enum with addresses, unions, `.DSTRUCT … INSTANCEOF … VALUES` |
+| **CPU state** | `.ACCU .INDEX .8BIT .16BIT .24BIT .WDC .NOWDC` | `.a8/.a16/.i8/.i16`, M/X flow analysis (`widths.rs`) | `.8BIT/.16BIT/.24BIT` force address *sizes* (not widths); `.WDC` extensions |
+| **Files** | `.INCLUDE/.INC .INCDIR .INCBIN` (SKIP, READ, FSIZE, SWAP, FILTER), `.FOPEN .FCLOSE .FREAD .FSEEK .FSIZE .FTELL` | `.include`, `.incbin` | `.INCDIR`, extra `.INCBIN` options; file I/O directives (low priority) |
+| **SNES output** | `.SNESHEADER … .ENDSNES`, `.SNESNATIVEVECTOR`/`.SNESEMUVECTOR`, `.SNESEXPANDEDHEADER`, `.LOROM .HIROM .EXHIROM .SLOWROM .FASTROM`, `.NAME .COMPUTESNESCHECKSUM .SMC .VERSION .COUNTRYCODE .LICENSEECODE* .CARTRIDGETYPE .ROMSIZE .RAMSIZE .DESTINATIONCODE` | `snes.rs` writes a header from config; asar map words | header and vector blocks as source |
+| **Other systems** | `.GBHEADER .SMSHEADER .NGHEADER … ` (~30) | out of scope | — |
+
+Expression language (differs from native in ways that matter):
+
+| | WLA-DX | native (ca65-style) |
+|---|---|---|
+| `^` | **power** | xor |
+| `~` | binary **xor**, unary not | bitwise not |
+| `#` | **modulo** | immediate prefix (instruction) |
+| `<` `>` | low/high byte (unary) outside `.IF`; compare inside `.IF` | low/high byte; compare in expressions |
+| `:` | bank byte of an address (unary) | not an operator |
+| `+` `-` on a label | result is bytes, never scaled | same |
+| precedence | its own table (multiplicative group is `/ * # ^`, then `+ -`, then shifts) | ca65's levels |
+| numbers | `$` hex, `%` binary, decimal, floats (`10/2.5`), char `'a'` | similar; **verify** `0x`, `h` suffix |
+
+Assembly sizing (65816): WLA tracks `SEP`/`REP` like we do and `.ACCU`/`.INDEX` override it;
+immediates are sized by that. Addresses are sized by *value* unless `.16BIT`/`.24BIT` is on, and
+`label+1` is bytes. **Verify** operand-size choice for forward-referenced labels and for
+`lda label` where `label` is a define (the manual warns "declare before use ... wrong opcodes").
+
+Test corpus found: WLA-DX ships **31 programs for the 65816** (`tests/65816`: all instructions,
+bases, banks, checksums for four map modes, calculation, functions, macros, structs, `sizeof`,
+`wdc`, include, linker test, ...). Each has its expected bytes written into the source as
+`; @BT hex bytes` comments for its own `byte_tester`. That is the oracle: no binary needed to
+start (same role as the asar corpus). The programs are GPL-2, so they are fetched at test time
+(`WLA_TESTS_DIR`, like `ASAR_TESTS_DIR`), never committed.
+
+## 3. Where the current architecture falls short for WLA-DX
+
+The dialect refactor made the *text* side ready. These are the parts that are not, and the
+adjustments I plan before (or while) adding the dialect. Each is justified by WLA-DX needing it;
+asar and native benefit too.
+
+**3A. Expression rules are two booleans, not data.** `ParserRules::ca65_precedence` picks one of
+two precedence tables, and the meaning of `^`, `~`, `#`, `<`, `>`, `:` is fixed in `expr.rs`.
+WLA-DX needs a third table and different operator meanings. *Adjustment:* an `ExprRules` value on
+the dialect: a precedence table (`token -> (binding power, BinOp)`), the unary operators, number
+syntax, and function set. The parser asks it; `expr.rs` evaluates `BinOp`s as before. Native and
+asar become two instances of it, with golden tests to prove they did not change.
+
+**3B. Three macro systems would be three copies.** Native has `MacroDef` (ca65 text macros with
+named parameters), asar has `AsarMacro` (`<param>`, `%call`), and WLA-DX would add `\1`/`\@`/`ARGS`/
+`NARGS`/`.SHIFT`/`.REPT`/`.WHILE`. Their cores are the same (record the body, substitute, track
+unique ids, nested calls, `.REPT`), and asar's line-oriented text pass (join lines, split
+statements, if/while/for, defines, macros) is what WLA-DX also needs. *Adjustment:* extract a
+shared **text pre-processor** from `lower/asar.rs` (its `asar_file`/`exec` machinery) behind a
+`TextSyntax` spec: comment forms, statement separator, line continuation, the parameter-reference
+syntax, the unique-label token, which control directives exist and how they are spelled. asar
+becomes the first client (proving no behaviour change through the 94-program corpus), WLA-DX the
+second. Native's ca65 macros stay on their own path (the whole-file parser), which is correct:
+they are parsed structurally, not line by line.
+
+**3C. There is no memory model.** Our `Layout` is areas at fixed addresses with named segments
+joined and placed in order; `.org` sets the program counter; asar's ROM mode has a `Mapper` and a
+free-space allocator, but they are tied to patching an existing ROM. WLA-DX needs slots, banks of
+given sizes, and section *types* that choose a place at link time (FREE/SEMIFREE/SUPERFREE fit by
+size, priority, alignment, `OFFSET`, `AFTER`/`APPENDTO`, `KEEP`, `BANKS`/`SPAN`), plus RAM sections
+and `OVERWRITE` over a `.BACKGROUND` image. *Adjustment:* a new `memory.rs` (the model: `Slot`,
+`RomBank`, `MemoryMap`, with SNES bank/address conversion built on `snes::MapMode`) and
+`placement.rs` (a packer that takes sections with sizes, a type and constraints, and a `MemoryMap`,
+and returns addresses). `link.rs` calls it; the current `Layout` becomes the special case "every
+section is FORCE in a flat area", so existing projects and examples keep working unchanged.
+asar's free-space finder (`freespace.rs`) is a different algorithm (it reads RATS tags in a real
+ROM) and stays separate; only the *idea* of a block whose address is decided after its size is
+known is shared, and that already lives in the assembler's multi-pass loop.
+
+**3D. Items need a section/bank vocabulary.** `Item` has `Segment(String)` and `Org`. WLA-DX
+needs begin/end of a section with its parameters, bank and slot selection, `ORGA`, a bank-byte
+`BASE`, and an address-size mode. *Adjustment:* a second item group beside `Item::Rom(RomItem)`:
+`Item::Section(SectionItem)` (`Begin{name, kind, params}`, `End`, `Bank`, `Slot`, `OrgA`,
+`BaseBank`, `AddrMode`). Named by concept, not by dialect, so other front ends can use it.
+
+**3E. Directives are a global name -> family map.** WLA-DX reuses names with other meanings
+(`.BASE`, `.ORG`, `.DEFINE`, `.MACRO`, `.STRUCT`, `.ENUM`, `.ASSERT`), so one table cannot serve
+both. asar already side-steps this by having its front end translate to internal dotted
+directives. *Adjustment:* formalise it: a front end that owns its directives handles them itself
+(emitting `Item`s directly through a small `Emit` API on the lowerer) and the shared table keeps
+only the ca65 `Base`/`Ours`/`Rom` families. Family checking applies to the shared path only. The
+WLA-DX front end therefore adds no entries to `DIRECTIVES` and cannot clash.
+
+**3F. The output stage assumes the header comes from config.** `snes.rs` fills the header from
+project settings. WLA-DX puts it in source (`.SNESHEADER`, `.NAME`, `.SNESNATIVEVECTOR`, ...) and
+computes the checksum (`.COMPUTESNESCHECKSUM`). *Adjustment:* a `RomHeader` value the assembler
+collects from `Item::Header(...)` and hands to `snes.rs`; the config path fills the same value, so
+both agree.
+
+None of 3A-3F changes what existing programs assemble to. Each is verified by the golden hashes
+(`tests/golden`), the asar corpus (94/94), and the full suite.
+
+## 4. Scope
+
+In: the **65816 only** (`wla-65816`), assembling one program (an entry file plus `.INCLUDE`s) to a
+ROM image or flat binary, with sections, slots, banks and the SNES header. Multi-object builds
+through our own project/object path (`.EXPORT`, imports) rather than WLA-DX's link file.
+
+Out for now (listed so that it is a decision, not an omission): other CPUs and systems; library
+files (`.lib`) and WLA-DX link files (`[objects]`, `[sections]`, ...); `.FOPEN`/`.FREAD` file I/O;
+`.ARRAY*`; `.STRINGMAP`; `.DBRND`/`.SEED`; symbol-file formats (separate item in `plan.md`).
+
+## 5. Phases
+
+Each phase ends with: full suite green (`ASAR_TESTS_DIR=… cargo test`), `cargo fmt`, clippy
+`-D warnings`, golden hashes unchanged unless stated, commit. Mutation runs stay on GitHub only,
+one at a time.
+
+**W0. Oracle and survey tests (small).** Add `tests/wla_corpus.rs`: fetch-at-test-time runner for
+`WLA_TESTS_DIR/65816/*` that extracts the `@BT` annotations, and (later, as features land) assembles
+and compares. It starts by *listing* every program with the directives it uses, so the plan's
+coverage table is measured, not estimated. Exit: a report of how many of the 31 programs use only
+directives we already have; an expected-failure list that shrinks phase by phase.
+
+**W1. `ExprRules` (3A) (medium).** Move precedence, operator meanings, unary set and number syntax
+behind `ExprRules`; native and asar instances; no behaviour change. Add the WLA-DX instance and
+unit tests of its operators against the manual's table (`^` power, `#` modulo, `~` xor, `:` bank,
+`<`/`>`, precedence), which fail without it. Exit: golden and corpus unchanged; WLA expression
+tests pass.
+
+**W2. Memory model and placement engine (3C) (large).** `memory.rs` (slots, banks, map to SNES
+addresses), `placement.rs` (FORCE, FREE, SEMIFREE, SEMISUBFREE, SUPERFREE, SEMISUPERFREE with
+`BANKS`, OVERWRITE; priority, size, alignment, `OFFSET`, `AFTER`/`APPENDTO`, `KEEP`, `SPAN`).
+Unit-tested directly (no syntax): sections in, addresses out, including the manual's examples and
+failure cases (does not fit; overlap). `link.rs` gains a path that uses it; existing `Layout`
+becomes the "flat FORCE" case. Exit: placement tests; existing link tests and examples unchanged.
+
+**W3. Section items and the assembler passes (3D) (medium).** `Item::Section(SectionItem)`; the
+passes size each section, ask the placer for addresses, and re-run (the multi-pass loop already
+re-runs for growing instructions). RAM sections (no bytes, addresses only). Whole-program (non
+object) assembly goes through the same placer. Exit: a hand-built `Item` list with FORCE and FREE
+sections assembles to the expected ROM; no change to other dialects.
+
+**W4. The text pre-processor (3B) (large).** Extract the line-oriented machinery from `asar.rs`
+into `lower/text/` with a `TextSyntax` spec; asar re-implemented on it with the corpus (94/94),
+golden hashes and the asar test files unchanged. This is the riskiest refactor: done as small
+moves (comments, joining, separators, control flow, defines, macros) with the corpus run after
+each. Exit: `asar.rs` holds only asar's own rules; the shared part is documented.
+
+**W5. WLA-DX front end, core language (medium).** `Dialect::Wla`, `WlaFrontend`, `ParserRules`,
+`Profile` (**verify** sizing against the corpus), name scoping (colon-optional labels, `_local`,
+`@child`, `__label__`, anonymous labels, `:label`, namespaces), `.DEFINE` family including
+data-string defines, the control directives (`.IF*`, `.REPT`, `.WHILE`, `.BREAK`), macros with
+`\1 \@ ARGS NARGS .SHIFT`, `.FUNCTION`, `.ASSERT/.FAIL/.PRINT*`, the data directives. Exit: corpus
+programs that need no memory model (calculation, function, macro tests, opcode tests) match their
+`@BT` bytes.
+
+**W6. WLA-DX memory directives (medium).** `.MEMORYMAP`, `.ROMBANKMAP`/`.ROMBANKS`/`.ROMBANKSIZE`,
+`.SLOT`, `.BANK`, `.ORG/.ORGA/.BASE`, `.SECTION/.ENDS` with all parameters, `.RAMSECTION`,
+`.BACKGROUND`/`.OVERWRITE`, `.EMPTYFILL`, `.ALIGN`, `.8BIT/.16BIT/.24BIT`, `.ACCU/.INDEX`.
+Exit: the corpus programs for bases, banks, `sizeof`, linker, macro-in-section pass.
+
+**W7. Types and data extras (medium).** `.STRUCT/.ENUM/.UNION/.DSTRUCT`, `.BITS/.ROW/.DATA/.TABLE`,
+`.DS*` sized fills, `.HEX/.ASC*`, `.ASCTABLE`, `.DBM`-family filters, sin/cos tables. Exit:
+struct, asciitable, dlm tests.
+
+**W8. SNES header and checksums (3F) (small-medium).** `RomHeader` value; `.SNESHEADER`, vectors,
+map-mode words, `.COMPUTESNESCHECKSUM`; the four checksum corpus programs (8/12/24 Mbit LoROM,
+HiROM). Exit: those programs match; the config path and the source path produce the same header.
+
+**W9. Examples, docs, hardening (small).** A WLA-DX port of one existing example (golden hash and
+bytes equal to the other dialects where the layout is the same); README section; CHANGELOG;
+`docs/adding-a-dialect.md` updated for what changed (ExprRules, text pre-processor, memory model);
+`--dialect wla`; the language server and formatter behaviour for WLA files stated (diagnostics
+via `resolve_span`; formatting stays native-only). Re-check the mutation ignore list.
+
+Order and size: W0 s, W1 m, W2 l, W3 m, W4 l, W5 m, W6 m, W7 m, W8 s-m, W9 s. W1, W2 and W4 are the
+architecture work and are useful with or without WLA-DX; W5-W8 are the dialect. W2 and W4 are
+independent and can be done in either order.
+
+## 6. Risks and open questions
+
+* **No oracle binary.** The `@BT` corpus covers bytes but not diagnostics. Installing `wla-dx`
+  (`brew install wla-dx`) would let us compare the object and the listing too. Needs the owner's
+  go-ahead.
+* **WLA-DX is idiosyncratic and under-specified in places** (the manual says to declare a define
+  before use "otherwise ... wrong opcodes"). Where the manual is silent we match the corpus first,
+  and write down what we assumed.
+* **W4 can destabilise asar.** Mitigation: the 94-program asar corpus, golden hashes, small moves.
+* **W2 is the largest design risk** (the packer). Mitigation: it is tested without any syntax,
+  from the manual's examples, before anything depends on it.
+* **GPL corpus**: fetched at test time, never committed; CI runs it only when the variable is set
+  (or fetches in the workflow), as with asar.
+
+## 7. Decisions needed
+
+1. Install `wla-dx` locally (Homebrew) as a second oracle, or rely on the `@BT` corpus alone?
+2. Accept the scope in section 4 (65816 only, no `.lib`/link files)?
+3. Do W4 (shared text pre-processor) now, or build WLA-DX's text handling directly and unify
+   later? Recommendation: now. Doing it later costs a rewrite of two front ends instead of one.
+4. Is `Dialect::Wla` the right name? (`--dialect wla`, WLA-DX being the tool family.)
