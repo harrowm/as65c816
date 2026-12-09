@@ -399,7 +399,14 @@ fn format_instruction(node: &SyntaxNode, arch: Arch) -> String {
     let Some(name) = tokens.find(|t| t.kind() == Ident) else {
         return raw_line(node);
     };
-    let mut head = mnemonic_case(name.text());
+    // A dotless directive (`repeat 4, i`) is written as a directive is: arguments after `, `.
+    let directive = names::lookup(name.text()).is_none()
+        && crate::dialect::DIRECTIVES.contains(&name.text().to_ascii_lowercase().as_str());
+    let mut head = if directive {
+        name.text().to_ascii_lowercase()
+    } else {
+        mnemonic_case(name.text())
+    };
     // `lda.w`: the size suffix is glued to the mnemonic.
     let rest: Vec<SyntaxToken> = tokens.collect();
     let mut operand_start = 0;
@@ -412,8 +419,8 @@ fn format_instruction(node: &SyntaxNode, arch: Arch) -> String {
         .is_some_and(|r| opcode_for(r.mnemonic, Mode::Accumulator).is_some());
     let operand = join(
         rest.into_iter().skip(operand_start),
-        false,
-        true,
+        directive,
+        !directive,
         accumulator,
     );
     if operand.is_empty() {
@@ -439,6 +446,15 @@ fn format_directive(node: &SyntaxNode) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn dotless_directives_get_the_same_comma_spacing_as_dotted_ones() {
+        assert_eq!(fmt(" repeat 4,i\n"), "    repeat 4, i\n");
+        assert_eq!(fmt(" word 1,2,3\n"), "    word 1, 2, 3\n");
+        // An instruction keeps its tight style, and a macro call is left as the writer had it.
+        assert_eq!(fmt(" lda $10,x\n"), "    lda $10,x\n");
+        assert_eq!(fmt(" mymacro 1,2\n"), "    mymacro 1,2\n");
+    }
+
     #[test]
     fn only_a_lone_a_is_the_accumulator() {
         assert_eq!(fmt(" ASL A\n"), "    asl a\n");

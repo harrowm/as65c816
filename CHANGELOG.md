@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `fmt` writes dotless directives with `, ` between arguments (`repeat 4, i`), as it does dotted ones.
+
 - `fmt` indents the inside of blocks (`repeat`, `if`, `macro`, `struct`, ...), and leaves alone the lines
   between `; fmt: off` and `; fmt: on`. The native examples are indented that way.
 
