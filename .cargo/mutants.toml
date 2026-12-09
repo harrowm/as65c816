@@ -34,6 +34,11 @@ exclude_re = [
     # Floating point `/` and `%` by zero: the guard `right != 0.0` made always true still gives
     # `None`, because the quotient (infinity or NaN) is not finite, and that is checked just after.
     'src/expr\.rs:42[345]:28: replace match guard right != 0\.0 with true in eval_float_with::P',
+    # Putting bit fields together with `|` or `^`: the fields never share a bit (the bank number, the
+    # shifted bits of the address and its low 15 bits are side by side), so `^` gives the same
+    # number. Likewise the bytes of a number read from the ROM, each in a byte of its own.
+    'src/rom\.rs:212:(24|45): replace \| with \^ in Mapper::to_snes',
+    'src/rom\.rs:14:22: replace \| with \^ in',
 ]
 # Do not mutate test code.
 exclude_globs = ["**/tests/**"]
