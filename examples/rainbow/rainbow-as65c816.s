@@ -150,7 +150,7 @@ ScbTable:
     endrepeat
 
 ; A colour wheel of 32 steps ($0RGB): each channel is a ramp up, a plateau and a ramp down.
-macro channel out,phase         ; out = 0..15
+macro channel out, phase        ; out = 0..15
     out .set (((phase) mod 192) - 96)
     if out < 0
         out .set -out
