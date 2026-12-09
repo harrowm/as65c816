@@ -3047,6 +3047,31 @@ impl Lowerer<'_> {
             _ => Some(n.text().to_string()),
         };
         match (name.as_str(), args.len()) {
+            // The cycles from one label to another, in the order the code is written: the fewest
+            // (`cycles`) or the most (`cycles_max`). The assembler keeps a running total at every
+            // label, in a symbol of its own.
+            ("cycles" | "cycles_max", 2) => {
+                let prefix = if name == "cycles" { "cyc" } else { "cycx" };
+                let mut ends = Vec::new();
+                for a in &args {
+                    let Expr::Name(label) = self.expr(a, loc)? else {
+                        self.error(
+                            "E0003",
+                            format!("`{name}` takes two labels: `{name}(from, to)`"),
+                            Some(loc),
+                        );
+                        return None;
+                    };
+                    let hidden: Vec<String> = label
+                        .split('\u{2}')
+                        .map(|c| format!("\u{4}{prefix}:{c}"))
+                        .collect();
+                    ends.push(Expr::Name(hidden.join("\u{2}")));
+                }
+                let to = ends.pop()?;
+                let from = ends.pop()?;
+                Some(Expr::Binary(BinOp::Sub, Box::new(to), Box::new(from)))
+            }
             ("defined", 1) => {
                 let wanted = text_of(self, &args[0])?;
                 let truth = self.known.contains(&self.scoped(&wanted))

@@ -1059,3 +1059,26 @@ fn fmt_converts_between_the_dotted_and_dotless_spellings() {
     let text = String::from_utf8(out.stdout).unwrap();
     assert!(text.contains(".if 1 .and 1"), "{text}");
 }
+
+#[test]
+fn the_listing_can_show_cycles() {
+    let dir = Scratch::new("cycles");
+    let source = dir.file(
+        "c.s",
+        ".setcpu \"65816\"\nstart:\n lda #1\n bne start\n rts\n",
+    );
+    let listing = dir.file("c.lst", "");
+    as65c816()
+        .arg("build")
+        .arg(&source)
+        .arg("--listing")
+        .arg(&listing)
+        .arg("--cycles")
+        .assert()
+        .success();
+    let text = std::fs::read_to_string(&listing).unwrap();
+    assert!(
+        text.contains("[2]") && text.contains("[2-3]") && text.contains("[6]"),
+        "{text}"
+    );
+}

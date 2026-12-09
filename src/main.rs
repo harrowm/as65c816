@@ -8,7 +8,7 @@ use as65c816::diag::Diagnostics;
 use as65c816::disasm::{DisasmOptions, disassemble_bytes};
 use as65c816::format::format_source;
 use as65c816::ihex::IntelHex;
-use as65c816::listing::{Bsnes, Plain, SymbolFormat, labels_of, listing};
+use as65c816::listing::{Bsnes, Plain, SymbolFormat, labels_of, listing_with};
 use as65c816::output::{OutputFormat, RawBinary};
 use as65c816::report::{render, render_snippet};
 use as65c816::snes::{MapMode, SnesRom};
@@ -236,6 +236,10 @@ struct BuildArgs {
     /// Write a listing (address, bytes, source line).
     #[arg(long)]
     listing: Option<PathBuf>,
+    /// In the listing, show the cycles each instruction takes: `[2]`, or `[3-4]` (the fewest to
+    /// the most) where it depends on a branch, a page crossing or the direct page register.
+    #[arg(long, requires = "listing")]
+    cycles: bool,
 }
 
 /// Apple IIgs OMF load files (for `build` and `link`).
@@ -708,7 +712,7 @@ fn build(args: &BuildArgs) -> ExitCode {
         }
     }
     if let Some(path) = &args.listing
-        && let Err(code) = write_file(path, listing(&assembly).as_bytes())
+        && let Err(code) = write_file(path, listing_with(&assembly, args.cycles).as_bytes())
     {
         return code;
     }

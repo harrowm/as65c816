@@ -286,6 +286,17 @@ its value. A result that is a whole number give or take rounding is that number;
 off toward zero, so use `round()` when you want it rounded:
 `.repeat 64, i` `.word round(sin(i * 2 * 3.14159265 / 64) * 256)` `.endrepeat`.
 
+## Cycle counts
+
+`cycles(from, to)` is the fewest cycles the code between two labels takes, and `cycles_max(from, to)`
+the most, in the order the code is written (branches are not followed: bracket the path you mean
+with labels). Each instruction is timed by running it on the CPU model with the register widths the
+flow analysis found; its best and worst case differ for a branch (taken or not), an indexed access
+that crosses a page, and a direct page register that is not page aligned. Use it for budgets:
+`.assert cycles(Start, Done) <= 2000, error, "over the VBlank budget"`. `--listing FILE --cycles`
+adds `[2]` or `[3-4]` after the bytes of each instruction. Timing is that of the 65C816; a 6502 or
+65C02 program is timed in emulation mode, so its extra-cycle cases are approximate.
+
 ## Dotless directives
 
 ca65 writes directives with a dot (`.if`, `.proc`, `.strlen(s)`, `.and`). In the native syntax the

@@ -129,6 +129,8 @@ pub struct ListEntry {
     pub(crate) loc: Loc,
     pub address: u32,
     pub bytes: Vec<u8>,
+    /// For an instruction: the fewest and the most cycles it takes.
+    pub cycles: Option<(u8, u8)>,
 }
 
 /// The result of assembling.
@@ -334,7 +336,12 @@ fn assemble_once(
     if options.asar {
         result.rom = Some(std::mem::take(&mut last.rom));
     }
-    result.symbols = last.symbols.into_iter().collect();
+    // (The running cycle totals kept at each label are for `cycles()` only.)
+    result.symbols = last
+        .symbols
+        .into_iter()
+        .filter(|(name, _)| !name.starts_with('\u{4}'))
+        .collect();
     result.labels = last.labels;
     result.listing = last.listing;
     (result, Some(last.probes))
@@ -361,6 +368,10 @@ struct Pass<'a> {
     relocatable: HashSet<String>,
     /// The last pass emits bytes and reports errors; earlier ones tolerate undefined symbols.
     last: bool,
+    /// The cycles of the instructions so far: the fewest and the most.
+    cyc: (i64, i64),
+    /// The cycles of the instruction being placed, for its listing row.
+    pending_cycles: Option<(u8, u8)>,
     /// asar's `bytes` and `freespaceuse` counters.
     counters: [i64; 2],
     symbols: HashMap<String, i64>,
@@ -522,6 +533,8 @@ impl<'a> Pass<'a> {
             relocatable: HashSet::new(),
             last,
             counters: [0; 2],
+            cyc: (0, 0),
+            pending_cycles: None,
             has_layout: bases.is_some(),
             uninitialised,
             symbols: symbols_in.clone(),
@@ -1010,6 +1023,7 @@ impl<'a> Pass<'a> {
                 loc,
                 address,
                 bytes: bytes.to_vec(),
+                cycles: self.pending_cycles.take(),
             });
         }
         self.pc += advance;
@@ -1026,6 +1040,9 @@ impl<'a> Pass<'a> {
                     self.label_block.insert(name.clone(), id);
                 }
                 self.define(name, self.pc, loc);
+                // The cycles so far, for `cycles(from, to)`.
+                self.symbols.insert(format!("\u{4}cyc:{name}"), self.cyc.0);
+                self.symbols.insert(format!("\u{4}cycx:{name}"), self.cyc.1);
                 self.labels.insert(name.clone());
                 if self.segment.is_some() || self.object {
                     self.relocatable.insert(name.clone());
@@ -1036,6 +1053,7 @@ impl<'a> Pass<'a> {
                         loc,
                         address,
                         bytes: Vec::new(),
+                        cycles: None,
                     });
                 }
             }
@@ -1770,6 +1788,11 @@ impl<'a> Pass<'a> {
             };
             self.relocate(1, size, kind, ex, loc);
         }
+        let time =
+            crate::cycles::of_opcode(encoded.as_slice()[0], m8, x8, self.cpu != CpuLevel::W65C816);
+        self.cyc.0 += i64::from(time.best);
+        self.cyc.1 += i64::from(time.worst);
+        self.pending_cycles = Some((time.best, time.worst));
         self.emit(encoded.as_slice(), loc);
     }
 

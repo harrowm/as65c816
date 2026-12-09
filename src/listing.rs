@@ -10,6 +10,12 @@ const BYTES_PER_ROW: usize = 8;
 /// The listing: one row per statement that produced bytes or defined a label, in source order,
 /// as `ADDRESS  BYTES  source line`. Long data continues on rows with no source text.
 pub fn listing(assembly: &Assembly) -> String {
+    listing_with(assembly, false)
+}
+
+/// As [`listing`]; with `cycles`, each instruction's row also shows its cycles, `[2]` or, when it
+/// depends on the situation, `[3-4]` (the fewest to the most).
+pub fn listing_with(assembly: &Assembly, cycles: bool) -> String {
     // The source line an entry belongs to: (file, start of line, text).
     let line_of = |entry: &ListEntry| {
         let file = assembly.files.get(entry.loc.file.0 as usize)?;
@@ -34,21 +40,28 @@ pub fn listing(assembly: &Assembly) -> String {
         }
         let mut rows = entry.bytes.chunks(BYTES_PER_ROW);
         let first = rows.next().unwrap_or(&[]);
-        out.push_str(&row(entry.address, first, Some(text)));
+        let time = cycles.then_some(entry.cycles).flatten();
+        out.push_str(&row(entry.address, first, time, Some(text)));
         let mut address = entry.address.wrapping_add(first.len() as u32);
         for more in rows {
-            out.push_str(&row(address, more, None));
+            out.push_str(&row(address, more, None, None));
             address = address.wrapping_add(more.len() as u32);
         }
     }
     out
 }
 
-fn row(address: u32, bytes: &[u8], text: Option<&str>) -> String {
+fn row(address: u32, bytes: &[u8], cycles: Option<(u8, u8)>, text: Option<&str>) -> String {
     let hex: Vec<String> = bytes.iter().map(|b| format!("{b:02X}")).collect();
     let width = BYTES_PER_ROW * 3 - 1;
+    // With the cycles column on, rows with no time still keep the text lined up (see `show`).
+    let time = match cycles {
+        Some((a, b)) if a == b => format!("  [{a}]"),
+        Some((a, b)) => format!("  [{a}-{b}]"),
+        None => String::new(),
+    };
     match text {
-        Some(text) => format!("{address:06X}  {:<width$}  {text}\n", hex.join(" ")),
+        Some(text) => format!("{address:06X}  {:<width$}{time}  {text}\n", hex.join(" ")),
         None => format!("{address:06X}  {}\n", hex.join(" ")),
     }
 }

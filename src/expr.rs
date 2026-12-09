@@ -314,9 +314,10 @@ pub fn calls_native_math(text: &str) -> bool {
     calls_any(text, NATIVE_MATH)
 }
 
-/// Is this the name of one of those functions (so that `name(` is a call, not an operand)?
-pub fn is_native_math(name: &str) -> bool {
-    NATIVE_MATH.contains(&name)
+/// Is this the name of a function of the native syntax (so that `name(` is a call, not an
+/// operand)? The math functions, and `cycles` and `cycles_max`.
+pub fn is_native_call(name: &str) -> bool {
+    NATIVE_MATH.contains(&name) || matches!(name, "cycles" | "cycles_max")
 }
 
 fn calls_any(text: &str, names: &[&str]) -> bool {

@@ -30,6 +30,7 @@ lsp = ["dep:lsp-server", "dep:lsp-types", "dep:serde_json", "config"]
 
 [dependencies]
 m65c816-isa = "0.2.0"
+m65c816 = "0.2.4"
 logos = "0.16"
 rowan = "0.17"
 thiserror = "2"
@@ -42,7 +43,6 @@ lsp-types = { version = "0.97.0", optional = true }
 serde_json = { version = "1.0.157", optional = true }
 
 [dev-dependencies]
-m65c816 = "0.2.4"
 assert_cmd = "2"
 
 [lints.rust]

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Cycle counts: `cycles(from, to)` and `cycles_max(from, to)` between two labels, and
+  `--listing FILE --cycles` for a column of them, timed by the CPU model (`m65c816` is now a
+  regular dependency, not only for tests).
+
 - Warning `W0042`: a return with something still pushed on some path (`pha`, `phx`, `phy`, `php`,
   `phd`, `phb`, `phk` without a pull), and a place reached with different numbers of pushes. The
   `pea`/`rts` jump, and the `lda #` `pha` `pha` `rts` jump, are not warned about.

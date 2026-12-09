@@ -604,3 +604,23 @@ fn math_functions_need_numbers_they_know() {
     assert!(!codes(".byte sin(nothing)\n").is_empty());
     assert!(!codes(".byte sqrt(1, 2)\n").is_empty());
 }
+
+#[test]
+fn cycles_between_two_labels() {
+    // lda #1 (2), sta $10 (3, or 4 with the direct page off a page), rts (6) between the labels.
+    let source = ".setcpu \"65816\"\nstart:\n lda #1\n sta $10\n rts\nfinish:\n.byte cycles(start, finish), cycles_max(start, finish)\n";
+    assert_eq!(bytes(source), [0xA9, 1, 0x85, 0x10, 0x60, 11, 12]);
+    // 16-bit accumulator: the immediate takes one more.
+    let wide =
+        ".setcpu \"65816\"\n rep #$20\nstart:\n lda #1\nfinish:\n.byte cycles(start, finish)\n";
+    assert_eq!(bytes(wide), [0xC2, 0x20, 0xA9, 1, 0, 3]);
+}
+
+#[test]
+fn a_cycle_budget_can_be_asserted() {
+    let ok = ".setcpu \"65816\"\nstart:\n nop\n nop\nfinish:\n.assert cycles(start, finish) <= 4, error, \"too slow\"\n";
+    assert!(codes(ok).is_empty());
+    let over = ok.replace("<= 4", "<= 3");
+    assert!(!codes(&over).is_empty());
+    assert!(!codes(".byte cycles(1, 2)\n").is_empty());
+}
