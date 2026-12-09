@@ -39,6 +39,16 @@ exclude_re = [
     # number. Likewise the bytes of a number read from the ROM, each in a byte of its own.
     'src/rom\.rs:212:(24|45): replace \| with \^ in Mapper::to_snes',
     'src/rom\.rs:14:22: replace \| with \^ in',
+    # The same for the SPC700 bit address: 13 bits of address and a 3-bit number above them.
+    'src/asm\.rs:\d+:38: replace \| with \^ in Pass<[^>]+>::fields',
+    # A branch displacement wrapped round within its bank: `+ 32768` and `- 32768` are the same
+    # modulo 65536, and an empty `-32768..=32767` range (the `-` deleted) wraps a displacement that
+    # is already in range to itself.
+    'src/asm\.rs:\d+:\d+: (replace \+ with - in|delete - in) wrap_in_bank',
+    # Cutting the statements into blocks: a start at the very end (after a final `rts`) would be a
+    # block of nothing that nothing flows into, and a block is never empty, so `end > start` and
+    # `end >= start` say the same.
+    'src/widths\.rs:\d+:\d+: replace (<|>) with (<=|>=) in Analysis<[^>]+>::split',
 ]
 # Do not mutate test code.
 exclude_globs = ["**/tests/**"]

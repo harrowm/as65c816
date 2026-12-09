@@ -224,3 +224,21 @@ fn each_layout_problem_is_an_error() {
     let fits = ".segment \"CODE\"\n.db 1,2\n.segment \"DATA\"\n.db 1\n";
     assert_eq!(error_count(fits, &options), 0);
 }
+
+#[test]
+fn a_long_branch_to_another_bank_says_it_is_beyond_a_16_bit_displacement() {
+    for source in [
+        ".org $8000\n brl $018000\n",
+        ".org $8000\n bra $018000\n",
+        ".org $8000\n bra far\n .ds 300\n .org $018000\nfar: nop\n",
+    ] {
+        let found = errors(source);
+        assert_eq!(found.len(), 1, "{source}: {found:?}");
+        assert_eq!(found[0].0, "E0015", "{source}");
+        assert!(
+            found[0].1.contains("beyond a 16-bit displacement"),
+            "{source}: {}",
+            found[0].1
+        );
+    }
+}

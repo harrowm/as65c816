@@ -321,3 +321,35 @@ fn a_routine_that_takes_its_argument_off_the_stack_balances_its_caller() {
             .all(|(_, m)| !m.contains("leaves"))
     );
 }
+
+#[test]
+fn every_width_declaration_at_a_label_wins_over_the_way_in_with_a_warning() {
+    // A path arrives with one width and the label says another: the declaration is used (and the
+    // size of the instruction after it follows it), with a warning that names the declaration.
+    for (way_in, declared, instruction, expected) in [
+        ("sep #$20", ".a16", "lda #$1234", vec![0xA9, 0x34, 0x12]),
+        ("rep #$20", ".a8", "lda #$12", vec![0xA9, 0x12]),
+        ("rep #$10", ".i8", "ldx #$12", vec![0xA2, 0x12]),
+        ("sep #$10", ".i16", "ldx #$1234", vec![0xA2, 0x34, 0x12]),
+    ] {
+        let source = format!(" {way_in}\n bra l\n rts\nl:\n{declared}\n {instruction}\n");
+        let message = warning(&source);
+        assert!(
+            message.contains(&format!("`{declared}`")),
+            "{declared}: {message}"
+        );
+        let (out, errors) = run(&source);
+        assert!(errors.is_empty(), "{declared}: {errors:?}");
+        assert!(out.ends_with(&expected), "{declared}: {out:02X?}");
+    }
+}
+
+#[test]
+fn an_instruction_that_only_names_a_label_is_not_a_way_into_it() {
+    // `lda data` reads `data`: it does not jump there, so the 16-bit accumulator at that point
+    // says nothing about the width `data` is reached with (8 bits, by the `bra`).
+    let source = " sep #$20\n bra data\n rep #$20\n lda data\nnext: rts\ndata: lda #1\n";
+    let (out, errors) = run(source);
+    assert!(errors.is_empty(), "{errors:?}");
+    assert!(out.ends_with(&[0x60, 0xA9, 0x01]), "{out:02X?}");
+}
