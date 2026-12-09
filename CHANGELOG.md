@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Language server: formatting a native (dotless) file now formats it as `fmt --dotless` does; before, it
+  was formatted as if it were ca65 text, which left it half done. `scripts/lsp_format.py` drives the
+  server from the command line to try it.
+
 - New warning W0045: a `tcd` (after `lda #constant`) or a `pha` / `plb` that sets the direct page or data
   bank to something other than what `.assume dp` or `.assume dbr` says.
 

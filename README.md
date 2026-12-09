@@ -162,7 +162,10 @@ that the `entry` includes is assembled from the entry, so its symbols resolve an
 `as65c816 lsp`: diagnostics as you type, formatting, outline, go to definition, **find references**,
 **rename** (labels, `@locals`, constants, macros; refuses instructions and names already taken), **hover**
 (a symbol's definition; an instruction's forms with opcodes and sizes; what a directive does) and completion.
-Names are resolved within the open file (not across files).
+Names are resolved within the open file (not across files). Formatting follows the file's dialect:
+a file with dotted directives (`.proc`) is formatted like `fmt`, any other is native and formatted like
+`fmt --dotless`. To try it without an editor: `python3 scripts/lsp_format.py FILE [--diff]` starts the
+server, asks it to format `FILE` and prints the result.
 
 ## Separate compilation
 

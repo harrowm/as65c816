@@ -490,9 +490,26 @@ pub fn completions(text: &str) -> Vec<CompletionItem> {
     items
 }
 
+/// Does the text write directives with a dot (`.proc`, `.if`), as ca65 does? Then it is formatted as
+/// it is; if not it is the native, dotless syntax, which the formatter reads with the dots put back
+/// and writes without them (as `fmt --dotless`).
+fn writes_dotted_directives(text: &str) -> bool {
+    text.lines().any(|line| {
+        let mut chars = line.trim_start().chars();
+        chars.next() == Some('.') && chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+    })
+}
+
 /// The edit that formats the whole document, or none if it already is.
 pub fn format_edits(text: &str) -> Vec<TextEdit> {
-    let formatted = format_source(text);
+    let formatted = if writes_dotted_directives(text) {
+        format_source(text)
+    } else {
+        crate::dialect::dotted_to_dotless_aligned(
+            &format_source(&crate::dialect::dotless_to_dotted(text)),
+            crate::format::COMMENT_COLUMN,
+        )
+    };
     if formatted == text {
         return Vec::new();
     }
@@ -1312,6 +1329,20 @@ mod tests {
         assert!(has("lda") && has("xce") && has(".org") && has(".struct"));
         assert!(has("start") && has("other") && has("mac"));
         assert_eq!(items.iter().filter(|i| i.label == "@loop").count(), 1);
+    }
+
+    #[test]
+    fn a_native_file_is_formatted_as_native() {
+        let text = "macro m\n lda #1\nendmacro\ncode\nStart:\n repeat 2\n  nop ; x\n endrepeat\n";
+        let edits = format_edits(text);
+        assert_eq!(edits.len(), 1);
+        assert_eq!(
+            edits[0].new_text,
+            "macro m\n    lda #1\nendmacro\ncode\nStart:\n    repeat 2\n        nop                     ; x\n    endrepeat\n"
+        );
+        // A ca65 file (dotted directives) is formatted with its dots.
+        let dotted = format_edits(" .macro m\n nop\n .endmacro\n");
+        assert_eq!(dotted[0].new_text, ".macro m\n    nop\n.endmacro\n");
     }
 
     #[test]
