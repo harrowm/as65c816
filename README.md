@@ -432,10 +432,11 @@ bytes, and `tests/examples.rs` keeps ours equal and runs them on a CPU model):
 * `3dsolid/`: the same with filled, back-face-culled faces, written the same ways.
 * `rotozoom/`: a rotating, zooming texture with colour cycling, with the sine table, the rainbow and
   the font worked out while assembling. The test checks every pixel against a model.
-* `rainbow/` (native only): the palette changes down the screen. The screen is all colour 0, and each
-  band of 13 scanlines is drawn with a different palette (the scanline control bytes pick it), whose
-  colour 0 is a different hue: a rainbow that slides, a step every two frames. The test checks the
-  palette of every line and that the hues move.
+* `rainbow/` (native only): all 256 colours Super Hi-Res can show at once. The screen is 16 columns
+  of colours 0 to 15, and each band of 13 scanlines is drawn with a different palette (the scanline
+  control bytes pick it): colour c of palette p is hue c at brightness p, so the grid is the whole
+  16 x 16 range, and the hues slide sideways a step every two frames. The test checks the pixels,
+  the palette of every line, the brightness of each palette and that the hues move.
 * `banner/`: a text-mode program that prints three messages. Native and ca65 use `.scope`, `.proc`,
   `.enum`, `.concat`, `.sprintf` and `.strat`; asar uses a `table` file (so a string is plain text
   with the Apple II's high bit set), a `namespace`, a `struct` and defines inside strings.

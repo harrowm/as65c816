@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- New example `examples/rainbow`: a rainbow made by giving each band of scanlines its own palette.
+- New example `examples/rainbow`: all 256 colours of Super Hi-Res on screen at once (16 palettes by scanline band, 16 hues each), sliding.
 
 - `fmt --diff` shows what would change (and exits 1 if anything would); `--check` and `--write` say what
   share of the lines change; `--write` refuses a file of 20 lines or more when more than 30% would

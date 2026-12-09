@@ -1,12 +1,13 @@
 ; ============================================================================
-; Apple IIgs rainbow: the palette changes down the screen (as65c816 native syntax)
+; Apple IIgs: 256 colours at once, a spectrum that changes palette down the screen
 ; ============================================================================
 ;   as65c816 build rainbow-as65c816.s --config rainbow.toml -o rainbow.bin
-; A ProDOS BIN image: load address $2000. Super Hi-Res has 16 palettes, and a control byte for
-; each of the 200 scanlines says which palette that line is drawn with. So the screen is all
-; colour 0, and every band of 13 lines uses a palette whose colour 0 is a different hue: the
-; palette changes in the middle of the screen, and the bands make a rainbow. Each frame the hues
-; move one step along, so the rainbow slides. Press a key to quit.
+; A ProDOS BIN image: load address $2000. Super Hi-Res has 16 palettes of 16 colours, and a control
+; byte for each of the 200 scanlines says which palette that line is drawn with. Here the screen is
+; 16 columns of colour 0 to 15, and each band of 13 lines uses a different palette: colour c of
+; palette p is hue c at brightness p. So the screen is a grid of all 16 x 16 = 256 colours, the most
+; the hardware can show without timing tricks. Every second frame the hues move one step along, so
+; the spectrum slides sideways. Press a key to quit.
 ; ============================================================================
 
 macpack iigs                    ; names for the hardware (NEWVIDEO, SHADOW, SHR_SCB, ...)
@@ -14,7 +15,10 @@ macpack iigs                    ; names for the hardware (NEWVIDEO, SHADOW, SHR_
 BAND = 13                       ; scanlines to a palette: 200 / 13 = 15.4, so 16 palettes
 
 struct DP
-    frame: word                 ; counts the frames; the colours move every second one
+    frame: word                 ; counts the frames; the hues move every second one
+    hue:   word                 ; where on the colour wheel to start: 2 bytes a step
+    row:   word                 ; the brightness: which row of ColourTable (64 bytes a row)
+    step:  word                 ; the hue of the colour being set: 4 bytes a colour
 endstruct
 
 macro mode16
@@ -62,7 +66,7 @@ MainLoop:
 QuitParms:
     byte 4, 0, 0, 0, 0, 0, 0
 
-; ---- Super Hi-Res on, the screen cleared to colour 0, a palette for each band --
+; ---- Super Hi-Res on, 16 columns of pixels, the palette of each band -----------
 InitSHR:
     mode8
     lda #$C0
@@ -71,12 +75,18 @@ InitSHR:
     and #$F7
     sta SHADOW
     mode16
-    ldx #$7CFE                  ; the 32,000 bytes of pixels (160 per line): all colour 0
-    lda #0
-@clear: sta.l SHR_OFFSET,x
-    dex
-    dex
-    bpl @clear
+    ldx #0                      ; where in the screen (bank $E1) the next word goes
+@line: ldy #0                   ; the same 160 bytes on every line: column 0 to 15, 20 pixels each
+@pixels: lda ColumnLine,y
+    sta.l SHR_OFFSET,x
+    inx
+    inx
+    iny
+    iny
+    cpy #160
+    bcc @pixels
+    cpx #32000
+    bcc @line
     mode8
     ldx #0
 @scb: lda ScbTable,x            ; the palette (0..15) that scanline x is drawn with
@@ -86,26 +96,36 @@ InitSHR:
     bcc @scb
     rts
 
-; ---- colour 0 of every palette: a hue, a step along from the one before ------
+; ---- every colour of every palette: hue c, brightness p ---------------------
 SetColours:
     mode16
     lda DP::frame
     and #$003E                  ; the hue to start from, two bytes to a step, every second frame
-    tay
-    ldx #0                      ; palette 0, then 1 ... (32 bytes to a palette)
-@palette: lda RainbowLUT,y
-    sta.l SHR_PAL,x
-    iny                         ; two steps (4 bytes) along the colour wheel for each palette
-    iny
-    iny
-    iny
-    tya
-    and #$003F
-    tay
-    txa
+    sta DP::hue
+    ldx #0                      ; where palette p, colour c is: p * 32 + c * 2
+    stz DP::row
+@palette: stz DP::step
+@colour: lda DP::step
     clc
-    adc #32
-    tax
+    adc DP::hue
+    and #$003F                  ; round the 32 hues of the wheel
+    clc
+    adc DP::row
+    tay
+    lda ColourTable,y
+    sta.l SHR_PAL,x
+    inx
+    inx
+    lda DP::step
+    clc
+    adc #4                      ; two hues on for each colour: 16 colours go round the wheel
+    sta DP::step
+    cmp #64
+    bcc @colour
+    lda DP::row
+    clc
+    adc #64
+    sta DP::row
     cpx #16 * 32
     bcc @palette
     rts
@@ -114,6 +134,14 @@ SetColours:
 SHR_OFFSET = $E12000            ; the pixels of the screen, in bank $E1
 
 rodata
+
+; One line of pixels: 16 columns of 20 pixels (10 bytes) in colours 0 to 15.
+ColumnLine:
+    repeat 16, c
+        repeat 10, k
+            byte (c << 4) | c
+        endrepeat
+    endrepeat
 
 ; The palette of each scanline: 13 lines of palette 0, 13 of palette 1 ...
 ScbTable:
@@ -136,10 +164,13 @@ macro channel out, phase        ; out = 0..15
     endif
 endmacro
 
-RainbowLUT:
-    repeat 32, h
-        channel red,h * 6
-        channel green,h * 6 + 128
-        channel blue,h * 6 + 64
-        word (red << 8) | (green << 4) | blue
+; 16 rows (brightness, from full at the top to one sixteenth) of the 32 hues of the wheel.
+ColourTable:
+    repeat 16, level
+        repeat 32, h
+            channel red,h * 6
+            channel green,h * 6 + 128
+            channel blue,h * 6 + 64
+            word ((red * (16 - level) / 16) << 8) | ((green * (16 - level) / 16) << 4) | (blue * (16 - level) / 16)
+        endrepeat
     endrepeat

@@ -748,8 +748,8 @@ fn the_native_rotozoomer_works_its_sine_table_out_with_sin() {
 
 // ---- the rainbow ------------------------------------------------------------------------------
 
-/// What the rainbow has set up as each blank begins: the 200 scanline control bytes, colour 0 of
-/// each of the 16 palettes, and the pixels of the screen.
+/// What the rainbow has set up as each blank begins: the 200 scanline control bytes, the 16
+/// palettes of 16 colours, and the pixels of the screen.
 fn rainbow_frames(program: &[u8], frames: u32) -> Vec<(Vec<u8>, Vec<u16>, Vec<u8>)> {
     let mut bus = Iigs {
         ram: RamBus::new(),
@@ -770,9 +770,9 @@ fn rainbow_frames(program: &[u8], frames: u32) -> Vec<(Vec<u8>, Vec<u16>, Vec<u8
         if bus.frames > done {
             done = bus.frames;
             let m = &bus.ram.memory;
-            let colours = (0..16)
-                .map(|p| {
-                    let at = 0xE1_9E00 + p * 32;
+            let colours = (0..256)
+                .map(|n| {
+                    let at = 0xE1_9E00 + n * 2;
                     u16::from(m[at]) | (u16::from(m[at + 1]) << 8)
                 })
                 .collect();
@@ -791,7 +791,7 @@ fn rainbow_frames(program: &[u8], frames: u32) -> Vec<(Vec<u8>, Vec<u16>, Vec<u8
 }
 
 #[test]
-fn the_rainbow_changes_palette_down_the_screen_and_slides() {
+fn the_rainbow_shows_all_256_colours_and_slides() {
     let (program, warnings) = build(
         "rainbow-as65c816.s",
         &read("rainbow", "rainbow-as65c816.s"),
@@ -804,15 +804,31 @@ fn the_rainbow_changes_palette_down_the_screen_and_slides() {
     for (line, palette) in scb.iter().enumerate() {
         assert_eq!(usize::from(*palette), line / 13, "line {line}");
     }
-    // The screen is all colour 0, so what shows is colour 0 of each palette: 16 different hues.
-    assert!(pixels.iter().all(|&b| b == 0));
-    let mut hues = colours.clone();
-    hues.sort_unstable();
-    hues.dedup();
-    assert_eq!(hues.len(), 16, "{colours:04X?}");
-    // The hues slide: four frames on, each palette has what the next one had.
-    let earlier = &frames[3].1;
+    // Every line has the same 16 columns of 20 pixels, in colours 0 to 15.
+    for (n, byte) in pixels.iter().enumerate() {
+        let column = (n % 160) / 10;
+        assert_eq!(usize::from(*byte), column * 17, "byte {n}");
+    }
+    // Each palette is one brightness, with the hue going round the wheel across its colours, and
+    // the brightness falls from one palette to the next.
+    let mut distinct = colours.clone();
+    distinct.sort_unstable();
+    distinct.dedup();
+    assert!(distinct.len() >= 150, "only {} colours", distinct.len());
+    let brightness = |p: usize| -> u32 {
+        colours[p * 16..p * 16 + 16]
+            .iter()
+            .map(|c| u32::from(c & 0xF) + u32::from((c >> 4) & 0xF) + u32::from((c >> 8) & 0xF))
+            .sum()
+    };
     for p in 0..15 {
-        assert_eq!(colours[p], earlier[p + 1], "palette {p}");
+        assert!(brightness(p) > brightness(p + 1), "palette {p}");
+    }
+    // The hues slide: four frames on, each colour has what the next one had.
+    let earlier = &frames[3].1;
+    for p in 0..16 {
+        for c in 0..15 {
+            assert_eq!(colours[p * 16 + c], earlier[p * 16 + c + 1], "{p}/{c}");
+        }
     }
 }
