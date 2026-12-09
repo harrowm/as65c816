@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `W0042` works routine by routine: what a routine does to the stack (its return's net bytes) is applied
+  at each call, so a caller that pushes an argument its routine pulls is balanced.
+
 - `W0042` counts stack bytes, using the register widths: a pull of the caller's own bytes (a routine that
   takes its parameters off the stack, or a toolbox stand-in) is not a push left behind.
 

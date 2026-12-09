@@ -304,3 +304,20 @@ fn pulls_below_the_start_of_a_routine_are_not_pushes_left_behind() {
     assert_eq!(found.len(), 1, "{found:?}");
     assert!(found[0].1.contains("leaves 1 on the stack"), "{found:?}");
 }
+
+#[test]
+fn a_routine_that_takes_its_argument_off_the_stack_balances_its_caller() {
+    // The caller pushes, the routine pulls: neither is warned about.
+    assert!(warnings(" rep #$30\n pha\n jsr f\n rts\nf: pla\n rts\n").is_empty());
+    // A routine that pushes and returns is still the one at fault, and only once.
+    let found = warnings(" rep #$30\n jsr f\n rts\nf: pha\n rts\n");
+    assert_eq!(found.len(), 1, "{found:?}");
+    // Routines that call routines: the effect is carried up.
+    assert!(warnings(" rep #$30\n pha\n jsr g\n rts\ng: jsr f\n rts\nf: pla\n rts\n").is_empty());
+    // A routine whose returns disagree cannot be followed: its callers are not guessed at.
+    assert!(
+        warnings(" rep #$30\n pha\n jsr f\n rts\nf: beq e\n pla\ne: rts\n")
+            .iter()
+            .all(|(_, m)| !m.contains("leaves"))
+    );
+}

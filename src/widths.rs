@@ -667,7 +667,29 @@ impl Analysis<'_> {
     /// Pushes and pulls through each routine: one that returns with something still pushed, or
     /// that reaches a place by ways with different numbers of pushes, is a bug waiting.
     fn check_stack(&self, entries: &[State], warnings: &mut Vec<(usize, &'static str, String)>) {
+        // What each routine does to the stack, in bytes, for the code that calls it: found by
+        // going round until they stop changing (a routine that calls itself starts as 0).
+        let mut summaries: HashMap<usize, Option<i32>> = HashMap::new();
+        for _ in 0..4 {
+            let found = self.stack_pass(entries, &summaries, &mut Vec::new());
+            if found == summaries {
+                break;
+            }
+            summaries = found;
+        }
+        self.stack_pass(entries, &summaries, warnings);
+    }
+
+    /// One walk over every routine. The result is what each routine's returns agree the stack
+    /// changes by (`None`: they disagree, or it cannot be followed).
+    fn stack_pass(
+        &self,
+        entries: &[State],
+        summaries: &HashMap<usize, Option<i32>>,
+        warnings: &mut Vec<(usize, &'static str, String)>,
+    ) -> HashMap<usize, Option<i32>> {
         use Mnemonic::*;
+        let mut found: HashMap<usize, Option<i32>> = HashMap::new();
         /// One push: what pushed it, how many bytes, and whether the `lda` before it was an
         /// immediate (the shape of the `pha` `pha` `rts` jump).
         #[derive(Clone, PartialEq)]
@@ -726,6 +748,8 @@ impl Analysis<'_> {
         entry_points.sort_unstable();
         entry_points.dedup();
         for entry in entry_points {
+            // The net of each way out of this routine; `None` for one that cannot be followed.
+            let mut ways_out: Vec<Option<i32>> = Vec::new();
             // The stack at the top of each block (`None`: not reached yet; the inner `None`:
             // cannot be followed).
             let mut at: Vec<Option<Option<Stk>>> = vec![None; n];
@@ -739,7 +763,14 @@ impl Analysis<'_> {
                     continue;
                 }
                 let Some(Some(mut stack)) = at[b].clone() else {
-                    // Not followable: still follow the control flow, with nothing known.
+                    // Not followable: still follow the control flow, with nothing known. A return
+                    // here is a way out whose effect on the stack is not known.
+                    if (self.blocks[b].start..self.blocks[b].end).any(|i| {
+                        self.instr(i)
+                            .is_some_and(|x| matches!(x.mnemonic, RTS | RTL))
+                    }) {
+                        ways_out.push(None);
+                    }
                     let _ = self.flow_on(b, &mut at, &mut work, None);
                     continue;
                 };
@@ -777,12 +808,27 @@ impl Analysis<'_> {
                         }),
                         // Addresses pushed for a jump through `rts`: not counted either way.
                         PEA | PEI | PER => {}
+                        // A call: what the routine did to the stack (a routine that takes its
+                        // arguments off pulls them from this one's pushes).
+                        JSR | JSL
+                            if i + 1 == self.blocks[b].end && self.blocks[b].target.is_some() =>
+                        {
+                            match summaries.get(&self.blocks[b].target.unwrap_or(0)) {
+                                Some(None) => known = false,
+                                Some(Some(net)) if *net < 0 => stack.pull(-net),
+                                _ => {}
+                            }
+                        }
                         // The stack pointer is set by hand: nothing more can be said.
                         TXS | TCS => known = false,
+                        RTS | RTL | RTI if !known => ways_out.push(None),
                         RTS | RTL | RTI if known => {
                             let trick = instr.mnemonic != RTI
                                 && !stack.pushes.is_empty()
                                 && stack.pushes.iter().all(|p| p.by == PHA && p.immediate);
+                            if instr.mnemonic != RTI && !trick {
+                                ways_out.push(Some(stack.net()));
+                            }
                             if stack.net() > 0 && !trick {
                                 let what: Vec<String> = stack
                                     .pushes
@@ -816,7 +862,14 @@ impl Analysis<'_> {
                     ));
                 }
             }
+            let agreed = match ways_out.first() {
+                Some(Some(first)) if ways_out.iter().all(|w| *w == Some(*first)) => Some(*first),
+                Some(_) => None,
+                None => Some(0),
+            };
+            found.insert(entry, agreed);
         }
+        found
     }
 
     /// Hand the stack to the blocks that follow `b`.
