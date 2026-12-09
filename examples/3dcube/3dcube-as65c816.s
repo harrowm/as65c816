@@ -252,7 +252,7 @@ QuitParms:
 ; ============================================================================
 ; InitSHR: Enable 320x200 Super Hi-Res Graphics & Set Palette
 ; ============================================================================
-.define RGB(r, g, b) (((r) .shl 8) .bitor ((g) .shl 4) .bitor (b))
+define RGB(r, g, b) (((r) shl 8) bitor ((g) shl 4) bitor (b))
 
 InitSHR:
         sep #$20

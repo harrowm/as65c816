@@ -821,7 +821,7 @@ FaceVerts:
         byte 3, 7, 6, 2    ; bottom (+Y)  cyan
 
 ; Palette 0, colours 0-6 ($0RGB): black, red, green, blue, yellow, magenta, cyan
-.define RGB(r, g, b) (((r) .shl 8) .bitor ((g) .shl 4) .bitor (b))
+define RGB(r, g, b) (((r) shl 8) bitor ((g) shl 4) bitor (b))
 PaletteData:
         word RGB(0, 0, 0), RGB(15, 0, 0), RGB(0, 15, 0), RGB(0, 0, 15)
         word RGB(15, 15, 0), RGB(15, 0, 15), RGB(0, 15, 15)
