@@ -621,22 +621,12 @@ EdgeEnd:
             endif
         endrepeat
 
-; 256-entry Signed 8.8 Fixed-Point Sine Table (sin(i * 2*pi / 256) * 256): one quarter turn is
-; listed, and the rest of the turn is that quarter run backwards, then the same again negated.
-define QUARTER 0, 6, 13, 19, 25, 31, 38, 44, 50, 56, 62, 68, 74, 80, 86, 92, 98, 104, 109, 115, 121, 126, 132, 137, 142, 147, 152, 157, 162, 167, 172, 177, 181, 185, 190, 194, 198, 202, 206, 209, 213, 216, 220, 223, 226, 229, 231, 234, 237, 239, 241, 243, 245, 247, 248, 250, 251, 252, 253, 254, 255, 255, 256, 256, 256
-define ENTRY(k) mid(2 * (k), 1, {QUARTER})   ; the k-th of those (the commas count as tokens)
-
+; 256-entry Signed 8.8 Fixed-Point Sine Table: sin(i * 2*pi / 256) * 256, worked out by the
+; assembler's own sin(). `round` goes to the nearest whole number, which is what the hand-made
+; tables of the ca65 and asar versions hold (ca65 has no sin, and asar's cuts the fraction off).
 SinTable:
         repeat 256, i
-            if i <= 64
-                word ENTRY(i)
-            elseif i <= 128
-                word ENTRY(128 - i)
-            elseif i <= 192
-                word -ENTRY(i - 128)
-            else
-                word -ENTRY(256 - i)
-            endif
+            word round(sin(i * 2 * 3.14159265358979 / 256) * 256)
         endrepeat
 
         assert * <= $2800, error, "the program has grown into the buffers"

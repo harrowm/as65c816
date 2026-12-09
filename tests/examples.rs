@@ -672,19 +672,21 @@ fn the_native_examples_have_no_dotted_keywords_left() {
 }
 
 #[test]
-fn the_sin_copy_of_the_3d_cube_has_the_same_bytes_as_the_hand_table() {
-    // The sine table is worked out by `round(sin(...) * 256)` instead of listed by hand: the
-    // program must come out byte for byte the same.
-    let (by_hand, _) = build(
-        "3dcube-as65c816.s",
-        &read("3dcube", "3dcube-as65c816.s"),
-        &ca65_options(),
+fn the_native_3d_cube_works_its_sine_table_out_with_sin() {
+    // The native program computes the table with `round(sin(...) * 256)`; the ca65 and asar
+    // versions list a quarter turn by hand. All three must come out byte for byte the same (which
+    // `round` makes true: a plain truncation would differ in 130 bytes).
+    let source = read("3dcube", "3dcube-as65c816.s");
+    assert!(
+        source.contains("round(sin("),
+        "the table is no longer worked out by sin()"
     );
-    let (worked_out, warnings) = build(
-        "3dcube-sin-as65c816.s",
-        &read("3dcube", "3dcube-sin-as65c816.s"),
-        &ca65_options(),
-    );
+    let (native, warnings) = build("3dcube-as65c816.s", &source, &ca65_options());
     assert!(warnings.is_empty(), "{warnings:?}");
-    assert_eq!(worked_out, by_hand);
+    let (from_ca65, _) = build(
+        "3dcube-ca65.s",
+        &read("3dcube", "3dcube-ca65.s"),
+        &ca65_options(),
+    );
+    assert_eq!(native, from_ca65);
 }
