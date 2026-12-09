@@ -73,6 +73,5 @@ not_startup:
         pha
         rep #$20
         phy
-        rtl
-done:   rtl
+done:   rtl                         ; every call ends here
         endif
