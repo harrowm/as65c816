@@ -203,17 +203,10 @@ pub(crate) enum LinkKind {
     Global,
 }
 
+/// The items only asar's dialect makes: where code goes in a ROM and how it is mapped, free space,
+/// and the settings that go with them.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Item {
-    /// `.export a, b: far`, `.importzp c`, ...: each name with its address size. Only an
-    /// object file makes use of them.
-    Link {
-        kind: LinkKind,
-        names: Vec<(String, AddrSize)>,
-    },
-    Label(String),
-    Assign(String, Expr),
-    Org(Expr),
+pub(crate) enum RomItem {
     /// asar's `base`: addresses count from here, but the bytes stay where they are.
     Base(Expr),
     /// asar's `pushpc` / `pullpc`: remember the position, and go back to it.
@@ -255,6 +248,19 @@ pub(crate) enum Item {
     OptimizeBank(i64),
     /// asar's `pad`: fill (with a repeating pattern) until the address is reached.
     Pad(Expr, Vec<u8>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Item {
+    /// `.export a, b: far`, `.importzp c`, ...: each name with its address size. Only an
+    /// object file makes use of them.
+    Link {
+        kind: LinkKind,
+        names: Vec<(String, AddrSize)>,
+    },
+    Label(String),
+    Assign(String, Expr),
+    Org(Expr),
     /// `assert`: an error (or, for ca65's `warning`, a warning) if the condition is false.
     Assert(Expr, String, bool),
     /// `.test "name"`: a unit test starts here (run by `as65c816 test`).
@@ -298,6 +304,8 @@ pub(crate) enum Item {
     Probe(usize),
     Bytes(Vec<u8>),
     Instr(Instr),
+    /// What patching a ROM needs (asar's dialect): see [`RomItem`].
+    Rom(RomItem),
 }
 
 /// asar's `arch spc700-inline`: SPC code in the middle of a 65816 program, in blocks.
@@ -2484,9 +2492,9 @@ impl Lowerer<'_> {
                     .trim()
                     .eq_ignore_ascii_case("off") =>
             {
-                Some(Item::BaseOff)
+                Some(Item::Rom(RomItem::BaseOff))
             }
-            ".base" => Some(Item::Base(self.expr(&args[0], loc)?)),
+            ".base" => Some(Item::Rom(RomItem::Base(self.expr(&args[0], loc)?))),
             ".freespace" | ".freecode" | ".freedata" => {
                 let words: Vec<String> = node
                     .children_with_tokens()
@@ -2500,29 +2508,38 @@ impl Lowerer<'_> {
                     .map(|t| t.text().to_ascii_lowercase())
                     .collect();
                 let has = |w: &str| words.iter().any(|x| x == w);
-                Some(Item::FreeSpace {
+                Some(Item::Rom(RomItem::FreeSpace {
                     code: name == ".freecode" || has("ram"),
                     align: has("align"),
                     banks: true,
-                })
+                }))
             }
             ".freespacebyte" => {
                 let value = self.expr(&args[0], loc)?;
                 let value = self.known_value(&value, loc)?;
-                Some(Item::FreeSpaceByte(value as u8))
+                Some(Item::Rom(RomItem::FreeSpaceByte(value as u8)))
             }
             ".prot" => {
                 let labels: Option<Vec<Expr>> = args.iter().map(|a| self.expr(a, loc)).collect();
-                Some(Item::Prot(labels?))
+                Some(Item::Rom(RomItem::Prot(labels?)))
             }
-            ".autoclean_jml" => Some(Item::AutoClean(Some(0x5C), self.expr(&args[0], loc)?)),
-            ".autoclean_jsl" => Some(Item::AutoClean(Some(0x22), self.expr(&args[0], loc)?)),
-            ".autoclean_dl" => Some(Item::AutoClean(None, self.expr(&args[0], loc)?)),
-            ".autoclean" => Some(Item::FreeAt(self.expr(&args[0], loc)?)),
-            ".pushpc" => Some(Item::PushPc),
-            ".pullpc" => Some(Item::PullPc),
-            ".pushbase" => Some(Item::PushBase),
-            ".pullbase" => Some(Item::PullBase),
+            ".autoclean_jml" => Some(Item::Rom(RomItem::AutoClean(
+                Some(0x5C),
+                self.expr(&args[0], loc)?,
+            ))),
+            ".autoclean_jsl" => Some(Item::Rom(RomItem::AutoClean(
+                Some(0x22),
+                self.expr(&args[0], loc)?,
+            ))),
+            ".autoclean_dl" => Some(Item::Rom(RomItem::AutoClean(
+                None,
+                self.expr(&args[0], loc)?,
+            ))),
+            ".autoclean" => Some(Item::Rom(RomItem::FreeAt(self.expr(&args[0], loc)?))),
+            ".pushpc" => Some(Item::Rom(RomItem::PushPc)),
+            ".pullpc" => Some(Item::Rom(RomItem::PullPc)),
+            ".pushbase" => Some(Item::Rom(RomItem::PushBase)),
+            ".pullbase" => Some(Item::Rom(RomItem::PullBase)),
             ".warnings" | ".check" | ".asar" | ".optimize" | ".warn" | ".print" => None,
             ".scope" | ".proc" => {
                 let given = args
@@ -2630,7 +2647,10 @@ impl Lowerer<'_> {
             }
             ".pad" => {
                 let target = self.expr(&args[0], loc)?;
-                Some(Item::Pad(target, self.asar.pad_pattern.clone()))
+                Some(Item::Rom(RomItem::Pad(
+                    target,
+                    self.asar.pad_pattern.clone(),
+                )))
             }
             ".assert" => {
                 let cond = self.expr(&args[0], loc)?;
@@ -2750,7 +2770,7 @@ impl Lowerer<'_> {
             // this assembler, always.
             ".smart" => None,
             // asar's `skip n`: move on without writing anything (the ROM keeps what it had there).
-            ".skip" => Some(Item::Skip(self.expr(&args[0], loc)?)),
+            ".skip" => Some(Item::Rom(RomItem::Skip(self.expr(&args[0], loc)?))),
             ".error" | ".fatal" => {
                 let message = self.string_arg(&args[0], loc, "a message in quotes")?;
                 self.error("E0023", message, Some(loc));
@@ -2967,16 +2987,16 @@ impl Lowerer<'_> {
                     *slot = u8::try_from(self.known_value(&e, loc)?).unwrap_or(0);
                 }
                 self.asar.mapper = crate::rom::Mapper::Sa1Rom(banks);
-                Some(Item::Mapper(self.asar.mapper))
+                Some(Item::Rom(RomItem::Mapper(self.asar.mapper)))
             }
             ".lorom" | ".hirom" | ".exlorom" | ".exhirom" | ".sa1rom" | ".sfxrom" | ".norom" => {
                 crate::rom::Mapper::from_directive(&name[1..])
                     .inspect(|m| self.asar.mapper = *m)
-                    .map(Item::Mapper)
+                    .map(|m| Item::Rom(RomItem::Mapper(m)))
             }
             ".fullsa1rom" => {
                 self.asar.mapper = crate::rom::Mapper::BigSa1Rom;
-                Some(Item::Mapper(self.asar.mapper))
+                Some(Item::Rom(RomItem::Mapper(self.asar.mapper)))
             }
             ".db" | ".byte" | ".dw" | ".word" | ".dl" | ".long" | ".dd" | ".faraddr" => {
                 let width = match name.as_str() {

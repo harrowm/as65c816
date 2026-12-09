@@ -20,7 +20,7 @@ use crate::expr::{BinOp, Env, EvalError, Expr};
 use crate::layout::Layout;
 use crate::lower::{
     Candidate, DataItem, Index, IndirectKind, Instr, Item, LinkKind, Loc, MessagePiece, Operand,
-    ParseCache, SourceFile, Stmt, lower,
+    ParseCache, RomItem, SourceFile, Stmt, lower,
 };
 use crate::object::{AddrSize, Ex, Export, Import, Object, Reloc, RelocKind, Section};
 use crate::opcodes_ext::Force;
@@ -1141,128 +1141,7 @@ impl<'a> Pass<'a> {
                 "`.org` cannot be used inside a segment: the layout says where it goes",
                 loc,
             ),
-            Item::Mapper(mapper) => self.mapper = *mapper,
-            Item::BankCheck(check) => self.bank_check = *check,
-            Item::ResetCounter(which) => self.counters[usize::from(*which)] = 0,
-            Item::OptimizeDp(v) => self.opt_dp = *v,
-            Item::OptimizeAddress(v) => self.opt_addr = *v,
-            Item::DpBase(v) => self.dp_base = *v,
-            Item::OptimizeBank(v) => self.opt_bank = *v,
-            Item::Base(expr) => {
-                if let Some((value, _)) = self.eval(expr, loc) {
-                    self.shift += value - self.pc;
-                    self.pc = value;
-                    self.region_start = value;
-                }
-            }
-            Item::BaseOff => {
-                self.pc -= self.shift;
-                self.shift = 0;
-                self.region_start = self.pc;
-            }
-            Item::FreeSpace { code, align, banks } => {
-                self.end_block();
-                let id = self.free_count;
-                self.free_count += 1;
-                self.free_events.push((
-                    self.mapper,
-                    crate::freespace::Event::Alloc {
-                        code: *code,
-                        align: *align,
-                        banks: *banks,
-                        fill: self.free_byte,
-                    },
-                ));
-                // asar counts the block's RATS tag (8 bytes) and the block itself.
-                let used = self.free_in.len.get(id).copied().unwrap_or(0) as i64;
-                self.counters[0] += 8;
-                self.counters[1] += 8 + used;
-                let pos = self.free_in.pos.get(id).copied().unwrap_or(0x8000);
-                if pos < 0 {
-                    if self.last {
-                        self.error("E0018", "there is no free space for this block", loc);
-                    }
-                    self.pc = 0x8000;
-                } else {
-                    self.pc = pos;
-                }
-                self.shift = 0;
-                self.region_start = self.pc;
-                self.in_block = Some((id, self.pc));
-                self.block_code = *code;
-                self.block_banks = *banks;
-                self.block_bytes = 0;
-            }
-            Item::FreeSpaceByte(byte) => self.free_byte = *byte,
-            Item::Prot(labels) => {
-                if self.prot_end == Some(self.pc) {
-                    self.pc -= 5; // over the last one's STOP
-                }
-                self.emit(b"PROT", loc);
-                self.emit(&[(labels.len() * 3) as u8], loc);
-                for label in labels {
-                    let value = self.eval(label, loc).map_or(0, |(v, _)| v);
-                    self.emit(&(value as u32).to_le_bytes()[..3], loc);
-                }
-                self.emit(b"STOP\0", loc);
-                self.prot_end = Some(self.pc);
-            }
-            Item::AutoClean(op, target) => {
-                let Some((value, _)) = self.eval(target, loc) else {
-                    return;
-                };
-                self.free_events.push((
-                    self.mapper,
-                    crate::freespace::Event::Clean {
-                        at: self.pc - self.shift,
-                        op: *op,
-                        fill: self.free_byte,
-                    },
-                ));
-                if let Some(op) = op {
-                    self.emit(&[*op], loc);
-                }
-                self.emit(&(value as u32).to_le_bytes()[..3], loc);
-            }
-            Item::FreeAt(address) => {
-                if let Some((value, _)) = self.eval(address, loc) {
-                    self.free_events
-                        .push((self.mapper, crate::freespace::Event::Remove(value, self.free_byte)));
-                }
-            }
-            Item::PushBase => self.base_stack.push(self.pc),
-            Item::PullBase => match self.base_stack.pop() {
-                Some(value) => {
-                    self.shift += value - self.pc;
-                    self.pc = value;
-                    self.region_start = value;
-                }
-                None => self.error("E0003", "`pullbase` without a `pushbase`", loc),
-            },
-            Item::PushPc => {
-                self.pc_stack.push((self.pc, self.shift, self.in_block));
-                self.in_block = None;
-            }
-            Item::PullPc => match self.pc_stack.pop() {
-                Some((pc, shift, block)) => {
-                    self.end_block();
-                    (self.pc, self.shift, self.in_block) = (pc, shift, block);
-                    self.region_start = pc;
-                }
-                None => self.error("E0003", "`pullpc` without a `pushpc`", loc),
-            },
-            Item::Pad(target, pattern) => {
-                if let Some((value, unresolved)) = self.eval(target, loc)
-                    && !unresolved
-                {
-                    // A byte at a time, since writing may hop over the end of a bank.
-                    let mut i = 0;
-                    while self.pc < value && i < 0x100_0000 {
-                        self.emit(&[pattern[i % pattern.len()]], loc);
-                        i += 1;
-                    }
-                }
-            }
+            Item::Rom(item) => self.rom_item(item, loc),
             Item::Warnings(off) => self.warn_off.clone_from(off),
             Item::Message { warn, pieces } => {
                 if self.last && (!warn || self.warns("wwarn_command")) {
@@ -1365,15 +1244,6 @@ impl<'a> Pass<'a> {
                             loc,
                         );
                     }
-                }
-            }
-            Item::Skip(count) => {
-                if self.object {
-                    self.error("E0003", "`skip` needs a ROM to leave alone, not an object", loc);
-                } else if let Some((count, unresolved)) = self.eval(count, loc)
-                    && !unresolved
-                {
-                    self.pc += count;
                 }
             }
             // `.a8`, `.i16`...: the width analysis (`widths.rs`) reads them.
@@ -1573,6 +1443,149 @@ impl<'a> Pass<'a> {
             bytes.extend((0..field.width).map(|i| (word >> (8 * i)) as u8));
         }
         self.emit(&bytes, loc);
+    }
+
+    /// What a [`RomItem`] does: where the program counter goes, free space, the ROM's map.
+    fn rom_item(&mut self, item: &RomItem, loc: Loc) {
+        match item {
+            RomItem::Mapper(mapper) => self.mapper = *mapper,
+            RomItem::BankCheck(check) => self.bank_check = *check,
+            RomItem::ResetCounter(which) => self.counters[usize::from(*which)] = 0,
+            RomItem::OptimizeDp(v) => self.opt_dp = *v,
+            RomItem::OptimizeAddress(v) => self.opt_addr = *v,
+            RomItem::DpBase(v) => self.dp_base = *v,
+            RomItem::OptimizeBank(v) => self.opt_bank = *v,
+            RomItem::Base(expr) => {
+                if let Some((value, _)) = self.eval(expr, loc) {
+                    self.shift += value - self.pc;
+                    self.pc = value;
+                    self.region_start = value;
+                }
+            }
+            RomItem::BaseOff => {
+                self.pc -= self.shift;
+                self.shift = 0;
+                self.region_start = self.pc;
+            }
+            RomItem::FreeSpace { code, align, banks } => {
+                self.end_block();
+                let id = self.free_count;
+                self.free_count += 1;
+                self.free_events.push((
+                    self.mapper,
+                    crate::freespace::Event::Alloc {
+                        code: *code,
+                        align: *align,
+                        banks: *banks,
+                        fill: self.free_byte,
+                    },
+                ));
+                // asar counts the block's RATS tag (8 bytes) and the block itself.
+                let used = self.free_in.len.get(id).copied().unwrap_or(0) as i64;
+                self.counters[0] += 8;
+                self.counters[1] += 8 + used;
+                let pos = self.free_in.pos.get(id).copied().unwrap_or(0x8000);
+                if pos < 0 {
+                    if self.last {
+                        self.error("E0018", "there is no free space for this block", loc);
+                    }
+                    self.pc = 0x8000;
+                } else {
+                    self.pc = pos;
+                }
+                self.shift = 0;
+                self.region_start = self.pc;
+                self.in_block = Some((id, self.pc));
+                self.block_code = *code;
+                self.block_banks = *banks;
+                self.block_bytes = 0;
+            }
+            RomItem::FreeSpaceByte(byte) => self.free_byte = *byte,
+            RomItem::Prot(labels) => {
+                if self.prot_end == Some(self.pc) {
+                    self.pc -= 5; // over the last one's STOP
+                }
+                self.emit(b"PROT", loc);
+                self.emit(&[(labels.len() * 3) as u8], loc);
+                for label in labels {
+                    let value = self.eval(label, loc).map_or(0, |(v, _)| v);
+                    self.emit(&(value as u32).to_le_bytes()[..3], loc);
+                }
+                self.emit(b"STOP\0", loc);
+                self.prot_end = Some(self.pc);
+            }
+            RomItem::AutoClean(op, target) => {
+                let Some((value, _)) = self.eval(target, loc) else {
+                    return;
+                };
+                self.free_events.push((
+                    self.mapper,
+                    crate::freespace::Event::Clean {
+                        at: self.pc - self.shift,
+                        op: *op,
+                        fill: self.free_byte,
+                    },
+                ));
+                if let Some(op) = op {
+                    self.emit(&[*op], loc);
+                }
+                self.emit(&(value as u32).to_le_bytes()[..3], loc);
+            }
+            RomItem::FreeAt(address) => {
+                if let Some((value, _)) = self.eval(address, loc) {
+                    self.free_events.push((
+                        self.mapper,
+                        crate::freespace::Event::Remove(value, self.free_byte),
+                    ));
+                }
+            }
+            RomItem::PushBase => self.base_stack.push(self.pc),
+            RomItem::PullBase => match self.base_stack.pop() {
+                Some(value) => {
+                    self.shift += value - self.pc;
+                    self.pc = value;
+                    self.region_start = value;
+                }
+                None => self.error("E0003", "`pullbase` without a `pushbase`", loc),
+            },
+            RomItem::PushPc => {
+                self.pc_stack.push((self.pc, self.shift, self.in_block));
+                self.in_block = None;
+            }
+            RomItem::PullPc => match self.pc_stack.pop() {
+                Some((pc, shift, block)) => {
+                    self.end_block();
+                    (self.pc, self.shift, self.in_block) = (pc, shift, block);
+                    self.region_start = pc;
+                }
+                None => self.error("E0003", "`pullpc` without a `pushpc`", loc),
+            },
+            RomItem::Pad(target, pattern) => {
+                if let Some((value, unresolved)) = self.eval(target, loc)
+                    && !unresolved
+                {
+                    // A byte at a time, since writing may hop over the end of a bank.
+                    let mut i = 0;
+                    while self.pc < value && i < 0x100_0000 {
+                        self.emit(&[pattern[i % pattern.len()]], loc);
+                        i += 1;
+                    }
+                }
+            }
+            RomItem::Skip(count) => {
+                if self.object {
+                    self.error(
+                        "E0003",
+                        "`skip` needs a ROM to leave alone, not an object",
+                        loc,
+                    );
+                } else if let Some((count, unresolved)) = self.eval(count, loc)
+                    && !unresolved
+                {
+                    self.pc += count;
+                }
+            }
+        }
     }
 
     fn data(&mut self, width: u8, items: &[DataItem], loc: Loc) {

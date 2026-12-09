@@ -7,7 +7,7 @@
 //! `stx`, `sty`) is a write, so a variable is called write-only only when every mention of it is one.
 
 use crate::expr::Expr;
-use crate::lower::{DataItem, Item, LinkKind, MessagePiece, Operand, Stmt};
+use crate::lower::{DataItem, Item, LinkKind, MessagePiece, Operand, RomItem, Stmt};
 use m65c816_isa::opcodes::Mnemonic;
 use std::collections::{HashMap, HashSet};
 
@@ -25,13 +25,13 @@ fn exprs(item: &Item) -> Vec<&Expr> {
     match item {
         Item::Assign(_, e)
         | Item::Org(e)
-        | Item::Base(e)
-        | Item::AutoClean(_, e)
-        | Item::Skip(e)
-        | Item::FreeAt(e)
-        | Item::Pad(e, _)
+        | Item::Rom(RomItem::Base(e))
+        | Item::Rom(RomItem::AutoClean(_, e))
+        | Item::Rom(RomItem::Skip(e))
+        | Item::Rom(RomItem::FreeAt(e))
+        | Item::Rom(RomItem::Pad(e, _))
         | Item::Assert(e, _, _) => vec![e],
-        Item::Prot(list) => list.iter().collect(),
+        Item::Rom(RomItem::Prot(list)) => list.iter().collect(),
         Item::Assume(_, e) => e.iter().collect(),
         Item::Expect(_, a, b) => a.iter().chain(std::iter::once(b)).collect(),
         Item::Message { pieces, .. } => pieces

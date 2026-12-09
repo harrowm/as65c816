@@ -720,7 +720,7 @@ impl Lowerer<'_> {
                     self.flush(ctx, current);
                     self.stmts.push(Stmt {
                         loc,
-                        item: Item::OptimizeBank(0x100),
+                        item: Item::Rom(RomItem::OptimizeBank(0x100)),
                     });
                 }
                 continue;
@@ -1051,21 +1051,25 @@ impl Lowerer<'_> {
                 let first = words.first().map(String::as_str).unwrap_or("");
                 let second = words.get(1).map(String::as_str).unwrap_or("");
                 let item = match (word.as_str(), first, second) {
-                    ("optimize", "dp", "none") => Some(Item::OptimizeDp(0)),
-                    ("optimize", "dp", "ram") => Some(Item::OptimizeDp(1)),
-                    ("optimize", "dp", "always") => Some(Item::OptimizeDp(2)),
-                    ("optimize", "address", "default") => Some(Item::OptimizeAddress(0)),
-                    ("optimize", "address", "ram") => Some(Item::OptimizeAddress(1)),
-                    ("optimize", "address", "mirrors") => Some(Item::OptimizeAddress(2)),
-                    ("bank", "auto", _) => Some(Item::OptimizeBank(-1)),
-                    ("bank", "noassume", _) => Some(Item::OptimizeBank(0x100)),
+                    ("optimize", "dp", "none") => Some(Item::Rom(RomItem::OptimizeDp(0))),
+                    ("optimize", "dp", "ram") => Some(Item::Rom(RomItem::OptimizeDp(1))),
+                    ("optimize", "dp", "always") => Some(Item::Rom(RomItem::OptimizeDp(2))),
+                    ("optimize", "address", "default") => {
+                        Some(Item::Rom(RomItem::OptimizeAddress(0)))
+                    }
+                    ("optimize", "address", "ram") => Some(Item::Rom(RomItem::OptimizeAddress(1))),
+                    ("optimize", "address", "mirrors") => {
+                        Some(Item::Rom(RomItem::OptimizeAddress(2)))
+                    }
+                    ("bank", "auto", _) => Some(Item::Rom(RomItem::OptimizeBank(-1))),
+                    ("bank", "noassume", _) => Some(Item::Rom(RomItem::OptimizeBank(0x100))),
                     ("bank", _, _) | ("dpbase", _, _) => {
                         self.flush(ctx, current);
                         self.asar_eval(ctx.id, line, rest).map(|v| {
                             if word == "bank" {
-                                Item::OptimizeBank(v)
+                                Item::Rom(RomItem::OptimizeBank(v))
                             } else {
-                                Item::DpBase(v)
+                                Item::Rom(RomItem::DpBase(v))
                             }
                         })
                     }
@@ -1160,7 +1164,7 @@ impl Lowerer<'_> {
                 };
                 self.stmts.push(Stmt {
                     loc,
-                    item: Item::ResetCounter(which),
+                    item: Item::Rom(RomItem::ResetCounter(which)),
                 });
                 return;
             }
@@ -1268,7 +1272,7 @@ impl Lowerer<'_> {
                         self.flush(ctx, current);
                         self.stmts.push(Stmt {
                             loc,
-                            item: Item::BankCheck(check),
+                            item: Item::Rom(RomItem::BankCheck(check)),
                         });
                     }
                 }
@@ -1312,15 +1316,15 @@ impl Lowerer<'_> {
                 let name = self.asar_define_label(label.trim(), false, false);
                 self.known.insert(name.clone());
                 for item in [
-                    Item::PushPc,
-                    Item::FreeSpace {
+                    Item::Rom(RomItem::PushPc),
+                    Item::Rom(RomItem::FreeSpace {
                         code: false,
                         align: false,
                         banks: false,
-                    },
+                    }),
                     Item::Label(name),
                     Item::Bytes(bytes),
-                    Item::PullPc,
+                    Item::Rom(RomItem::PullPc),
                 ] {
                     self.stmts.push(Stmt { loc, item });
                 }
@@ -1684,7 +1688,7 @@ impl Lowerer<'_> {
         };
         self.spc_push(loc, word(length));
         self.spc_push(loc, word(dest.clone()));
-        self.spc_push(loc, Item::Base(dest));
+        self.spc_push(loc, Item::Rom(RomItem::Base(dest)));
         self.spc_push(loc, Item::Label(start));
         end
     }
@@ -1692,7 +1696,7 @@ impl Lowerer<'_> {
     /// Close a block: its end is here.
     fn spc_close(&mut self, end: String, loc: Loc) {
         self.spc_push(loc, Item::Label(end));
-        self.spc_push(loc, Item::BaseOff);
+        self.spc_push(loc, Item::Rom(RomItem::BaseOff));
     }
 
     /// `warnings push|pull|disable Wname|enable Wname`.
