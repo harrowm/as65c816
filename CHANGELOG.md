@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `.macpack snes` and `.macpack iigs`: register names and DMA/VRAM, toolbox and GS/OS call macros.
+
 - `.assume dp, X` / `.assume dbr, X` / `.assume off`: addresses are sized and encoded for the
   direct page and data bank registers the code sets up.
 

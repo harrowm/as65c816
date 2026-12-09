@@ -649,3 +649,37 @@ fn assume_dp_and_dbr_size_and_encode_addresses() {
     );
     assert!(!codes(&format!("{head}.assume foo, 1\n")).is_empty());
 }
+
+#[test]
+fn the_snes_package_names_registers_and_does_dma() {
+    let source = ".setcpu \"65816\"\n.macpack snes\n.a8\n.i16\n lda #$0F\n sta INIDISP\n snes_dma_to_vram 0, $808000, $0100\n";
+    let out = bytes(source);
+    assert_eq!(&out[..5], [0xA9, 0x0F, 0x8D, 0x00, 0x21]);
+    // lda #1 / sta $4300 / lda #$18 / sta $4301 / ldx #$8000 / stx $4302 / lda #$80 / sta $4304 /
+    // ldx #$100 / stx $4305 / lda #1 / sta $420B
+    assert_eq!(
+        &out[5..],
+        [
+            0xA9, 1, 0x8D, 0x00, 0x43, 0xA9, 0x18, 0x8D, 0x01, 0x43, 0xA2, 0x00, 0x80, 0x8E, 0x02,
+            0x43, 0xA9, 0x80, 0x8D, 0x04, 0x43, 0xA2, 0x00, 0x01, 0x8E, 0x05, 0x43, 0xA9, 1, 0x8D,
+            0x0B, 0x42
+        ]
+    );
+    let wait = bytes(".setcpu \"65816\"\n.macpack snes\n snes_wait_vblank\n snes_wait_vblank\n");
+    assert_eq!(
+        wait,
+        [0xAD, 0x10, 0x42, 0x10, 0xFB, 0xAD, 0x10, 0x42, 0x10, 0xFB]
+    );
+}
+
+#[test]
+fn the_iigs_package_makes_tool_and_gsos_calls() {
+    let source = ".setcpu \"65816\"\n.macpack iigs\n.i16\n tool _TLStartUp\n gsos GS_Quit, $001234\n push_long $123456\n";
+    assert_eq!(
+        bytes(source),
+        [
+            0xA2, 0x01, 0x02, 0x22, 0x00, 0x00, 0xE1, 0x22, 0xA8, 0x00, 0xE1, 0x29, 0x20, 0x34,
+            0x12, 0x00, 0x00, 0xF4, 0x12, 0x00, 0xF4, 0x56, 0x34
+        ]
+    );
+}

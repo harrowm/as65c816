@@ -2860,10 +2860,12 @@ impl Lowerer<'_> {
                     "cbm" => include_str!("lower/macpack/cbm.mac"),
                     "atari" => include_str!("lower/macpack/atari.mac"),
                     "apple2" => include_str!("lower/macpack/apple2.mac"),
+                    "snes" => include_str!("lower/macpack/snes.mac"),
+                    "iigs" => include_str!("lower/macpack/iigs.mac"),
                     _ => {
                         self.error(
                             "E0004",
-                            format!("no macro package `{package}` (there are generic, longbranch, cpu, cbm, atari and apple2)"),
+                            format!("no macro package `{package}` (there are generic, longbranch, cpu, cbm, atari, apple2, snes and iigs)"),
                             Some(loc),
                         );
                         return None;

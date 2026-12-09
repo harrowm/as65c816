@@ -1,0 +1,73 @@
+; Apple IIgs: hardware equates and the Tool Locator / GS/OS call sequences.
+; Call numbers are written as in the toolbox references: the function number in the high byte, the
+; tool set number in the low byte.
+
+; Soft switches
+KBD       = $E0C000
+KBDSTRB   = $E0C010
+NEWVIDEO  = $E0C029
+BORDERCOL = $E0C034
+SHADOW    = $E0C035
+SPEED     = $E0C036
+STATEREG  = $E0C068
+; Super hi-res screen memory
+SHR_PIXELS = $E12000
+SHR_SCB    = $E19D00
+SHR_PALETTE = $E19E00
+
+; Entry points
+TOOLBOX   = $E10000
+GSOS      = $E100A8
+
+; Some tool calls (function << 8 | tool set)
+_TLStartUp   = $0201
+_TLShutDown  = $0301
+_MMStartUp   = $0202
+_MMShutDown  = $0302
+_MTStartUp   = $0203
+_QDStartUp   = $0204
+_EMStartUp   = $0206
+_NewHandle   = $0902
+_DisposeHandle = $1002
+_SysBeep     = $2C03
+_ReadChar    = $220C
+
+; GS/OS calls
+GS_Create   = $2001
+GS_Destroy  = $2002
+GS_Open     = $2010
+GS_Read     = $2012
+GS_Write    = $2013
+GS_Close    = $2014
+GS_Quit     = $2029
+
+; Call a tool (with 16-bit index registers; the result, if any, is left on the stack: push the
+; space first with `tool_space`).
+.macro tool call
+        ldx     #call
+        jsl     TOOLBOX
+.endmacro
+
+; Leave room on the stack for a result of `words` words.
+.macro tool_space words
+        .repeat words
+        pea     0
+        .endrepeat
+.endmacro
+
+; Push a word or a long as a parameter.
+.macro push_word value
+        pea     value
+.endmacro
+
+.macro push_long value
+        pea     0 + .hiword(value)
+        pea     0 + .loword(value)
+.endmacro
+
+; A GS/OS call with its parameter block: the call number and the block follow the `jsl`.
+.macro gsos call, parameters
+        jsl     GSOS
+        .word   call
+        .dword  parameters
+.endmacro

@@ -286,6 +286,15 @@ its value. A result that is a whole number give or take rounding is that number;
 off toward zero, so use `round()` when you want it rounded:
 `.repeat 64, i` `.word round(sin(i * 2 * 3.14159265 / 64) * 256)` `.endrepeat`.
 
+## Hardware packages
+
+`.macpack snes` names the PPU, CPU and DMA registers (`INIDISP`, `VMAIN`, `MDMAEN`, ...) and gives
+`snes_init`, `snes_screen_on`/`_off`, `snes_wait_vblank`, `snes_vram_address` and
+`snes_dma_to_vram`/`_to_cgram`. `.macpack iigs` names the soft switches and super hi-res memory, and
+gives `tool call` (`tool _TLStartUp`), `tool_space`, `push_word`, `push_long` and
+`gsos GS_Open, params` for the Tool Locator and GS/OS. They are macros over the plain language, so
+they are a starting point to read and copy.
+
 ## Assumed registers
 
 `.assume dp, $4300` says the direct page register holds `$4300`: `lda $4310` is then the two-byte
