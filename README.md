@@ -318,9 +318,34 @@ is part of the image, so keep it in a `.if`, or its own file, when it should not
 
 ## The formatter
 
-`as65c816 fmt` puts the code in one style, and indents the inside of `repeat`, `if`, `macro`,
-`struct`, `union`, `enum` and `while` blocks (`else` is level with its `if`). To keep a hand-laid
-table as it is, put it between two comment lines, which can be anywhere in the file:
+`as65c816 fmt` puts a source file in one style. It only changes layout (spaces, indent, blank lines),
+never what the program means, and formatting a formatted file changes nothing.
+
+```sh
+as65c816 fmt FILE                    # print the formatted text
+as65c816 fmt --diff FILE             # show what would change; write nothing (exit 1 if anything would)
+as65c816 fmt --check FILE...         # for CI: exit 1 if a file would change, and say how much
+as65c816 fmt --write FILE...         # rewrite the files in place
+as65c816 fmt --dotless FILE          # a native (dotless) file: format it and keep it dotless
+```
+
+**The layout:**
+
+* Statements are indented 4 spaces, and a label starts in column 0. A label in front of a block
+  (`Table: repeat 8, i`) goes on its own line.
+* The inside of `repeat`, `if`, `while` is indented one more level for each block (`else` is level
+  with its `if`), and so are assignments (`name = value`, `name .set value`) inside them.
+* `macro`, `struct`, `union`, `enum` and their ends are in column 0 with the body 4 in. The members of
+  a struct line up by the longest name.
+* `segment`, `code`, `data`, `rodata`, `bss`, `zeropage`, `define`, `macpack`, `setcpu`, `include`
+  and `assert` are in column 0 (inside a macro they keep the macro's indent).
+* A comment after a statement starts in column 32, however deep the statement is, with at least two
+  spaces before it. Spacing around commas in operands and data is made the same everywhere.
+* A line the formatter cannot read (a call to your own `define`d function, say) keeps its text and
+  gets the indent of the code around it.
+
+To keep a hand-laid table as it is, put it between two comment lines, which can be anywhere in the
+file:
 
 ```
 ; fmt: off
@@ -329,11 +354,20 @@ Table:  .byte  1,  2,  3
 ; fmt: on
 ```
 
-`fmt` never runs by itself, and keeps no backup copy: keep your files in version control. `fmt --diff
-FILE` shows what would change and writes nothing; `fmt --check` is for CI (exit 1 if a file would
-change, and it says what share of the lines). `fmt --write` refuses a file of 20 lines or more when
-more than 30% of its lines would change, which is what the first format of an old file does: look at
-`--diff`, then use `--force` (or `--max-change PERCENT`).
+**Using it safely.** `fmt` never runs by itself (not when you assemble), and keeps no backup copy:
+keep your files in version control. `fmt --write` refuses a file of 20 lines or more when more than
+30% of its lines would change, which is what the first format of an old file does: look at `--diff`,
+then use `--force` (or `--max-change PERCENT`). `--check` says what share of the lines would
+change, so a CI step `fmt --dotless --check examples/*.s` keeps files formatted.
+
+**Spelling.** `--to-dotless` and `--to-dotted` also convert between the native spelling (`if`,
+`strlen(s)`) and ca65's (`.if`, `.strlen(s)`), and with `--spelling-only` change nothing else; see
+[Dotless directives](#dotless-directives).
+
+**In an editor,** the language server formats the open file (format on save, or "Format
+Document"), as `fmt` does: a file with dotted directives as ca65 text, any other as native. To try
+that without an editor, `python3 scripts/lsp_format.py FILE [--diff]` starts the server, asks it to
+format `FILE` and prints the result.
 
 ## Cycle counts
 
