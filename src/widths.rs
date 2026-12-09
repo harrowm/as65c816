@@ -139,7 +139,7 @@ pub(crate) struct Widths {
     /// Errors: the statement and what is wrong.
     pub errors: Vec<(usize, String)>,
     /// Things that are probably wrong but are not an error: the statement and what.
-    pub warnings: Vec<(usize, String)>,
+    pub warnings: Vec<(usize, &'static str, String)>,
 }
 
 /// Does this instruction's size depend on M (`Some(true)`) or X (`Some(false)`) when it takes an
@@ -648,13 +648,160 @@ impl Analysis<'_> {
         }
         result.errors.sort_by_key(|(i, _)| *i);
         self.check_calls(&entries, &mut result.warnings);
-        result.warnings.sort_by_key(|(i, _)| *i);
+        self.check_stack(&entries, &mut result.warnings);
+        result.warnings.sort_by_key(|(i, _, _)| *i);
+        result.warnings.dedup();
         result
+    }
+
+    /// Pushes and pulls through each routine: one that returns with something still pushed, or
+    /// that reaches a place by ways with different numbers of pushes, is a bug waiting.
+    fn check_stack(&self, entries: &[State], warnings: &mut Vec<(usize, &'static str, String)>) {
+        use Mnemonic::*;
+        /// One push: what pushed it, and whether the `lda` before it was an immediate (the shape
+        /// of the `pha` `pha` `rts` jump).
+        #[derive(Clone, Copy, PartialEq)]
+        struct Push {
+            by: Mnemonic,
+            immediate: bool,
+        }
+        let n = self.blocks.len();
+        let mut entry_points: Vec<usize> = vec![0];
+        for (b, block) in self.blocks.iter().enumerate() {
+            if block.kind == End::Call
+                && let Some(t) = block.target
+            {
+                entry_points.push(t);
+            }
+            if self.preds[b].iter().any(|p| matches!(p, Pred::External)) {
+                entry_points.push(b);
+            }
+        }
+        entry_points.sort_unstable();
+        entry_points.dedup();
+        for entry in entry_points {
+            // The pushes outstanding at the top of each block (`None`: not reached yet; the inner
+            // `None`: cannot be followed).
+            let mut at: Vec<Option<Option<Vec<Push>>>> = vec![None; n];
+            at[entry] = Some(Some(Vec::new()));
+            let mut work = vec![entry];
+            while let Some(b) = work.pop() {
+                if !entries[b].reached {
+                    continue;
+                }
+                let Some(Some(mut stack)) = at[b].clone() else {
+                    // Not followable: still follow the control flow, with nothing known.
+                    let _ = self.flow_on(b, &mut at, &mut work, None);
+                    continue;
+                };
+                let mut known = true;
+                for i in self.blocks[b].start..self.blocks[b].end {
+                    let Some(instr) = self.instr(i) else { continue };
+                    match instr.mnemonic {
+                        PHA | PHX | PHY | PHP | PHD | PHB | PHK => {
+                            let immediate = i > 0
+                                && self.instr(i - 1).is_some_and(|p| {
+                                    p.mnemonic == LDA && matches!(p.operand, Operand::Immediate(_))
+                                });
+                            stack.push(Push {
+                                by: instr.mnemonic,
+                                immediate,
+                            });
+                        }
+                        PLA | PLX | PLY | PLP | PLD | PLB => {
+                            stack.pop();
+                        }
+                        // Addresses pushed for a jump through `rts`: not counted either way.
+                        PEA | PEI | PER => {}
+                        // The stack pointer is set by hand: nothing more can be said.
+                        TXS | TCS => known = false,
+                        RTS | RTL | RTI if known => {
+                            let trick = instr.mnemonic != RTI
+                                && !stack.is_empty()
+                                && stack.iter().all(|p| p.by == PHA && p.immediate);
+                            if !stack.is_empty() && !trick {
+                                let what: Vec<String> = stack
+                                    .iter()
+                                    .map(|p| format!("`{}`", format!("{:?}", p.by).to_lowercase()))
+                                    .collect();
+                                warnings.push((
+                                    i,
+                                    "W0042",
+                                    format!(
+                                        "this return leaves {} on the stack ({}): a push with no pull on this path",
+                                        stack.len(),
+                                        what.join(", ")
+                                    ),
+                                ));
+                            }
+                        }
+                        _ => {}
+                    }
+                    if !known {
+                        break;
+                    }
+                }
+                let out = known.then_some(stack);
+                // A way in with a different number of pushes than another.
+                for c in self.flow_on(b, &mut at, &mut work, out) {
+                    warnings.push((
+                        self.blocks[c].start,
+                        "W0042",
+                        "this place is reached with different numbers of pushes outstanding on different paths".to_string(),
+                    ));
+                }
+            }
+        }
+    }
+
+    /// Hand the stack to the blocks that follow `b`.
+    /// The blocks that are now reached with a different depth than another way in gave.
+    fn flow_on<T: Clone>(
+        &self,
+        b: usize,
+        at: &mut [Option<Option<Vec<T>>>],
+        work: &mut Vec<usize>,
+        out: Option<Vec<T>>,
+    ) -> Vec<usize> {
+        let mut conflicts = Vec::new();
+        let block = &self.blocks[b];
+        let n = self.blocks.len();
+        let mut next = Vec::new();
+        if matches!(block.kind, End::Fall | End::Branch | End::Call) && b + 1 < n {
+            next.push(b + 1);
+        }
+        if matches!(block.kind, End::Branch | End::Jump)
+            && let Some(t) = block.target
+        {
+            next.push(t);
+        }
+        for t in next {
+            match &at[t] {
+                None => {
+                    at[t] = Some(out.clone());
+                    work.push(t);
+                }
+                Some(old) => {
+                    // A second way in: the same depth is fine; a different one cannot be followed.
+                    let same = match (old, &out) {
+                        (Some(a), Some(b)) => a.len() == b.len(),
+                        (None, None) => true,
+                        _ => false,
+                    };
+                    if !same && old.is_some() {
+                        at[t] = Some(None);
+                        work.push(t);
+                        conflicts.push(t);
+                    }
+                }
+            }
+        }
+        conflicts
     }
 
     /// A `jsr` of a routine that only ever returns with `rtl`, or a `jsl` of one that only returns
     /// with `rts`: the return address on the stack is the wrong size, and the program crashes.
-    fn check_calls(&self, entries: &[State], warnings: &mut Vec<(usize, String)>) {
+    fn check_calls(&self, entries: &[State], warnings: &mut Vec<(usize, &'static str, String)>) {
         for (b, block) in self.blocks.iter().enumerate() {
             if block.kind != End::Call || !entries[b].reached {
                 continue;
@@ -687,7 +834,7 @@ impl Analysis<'_> {
                 _ => None,
             };
             if let Some(message) = message {
-                warnings.push((block.end - 1, message));
+                warnings.push((block.end - 1, "W0041", message));
             }
         }
     }

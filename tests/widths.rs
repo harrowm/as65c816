@@ -251,3 +251,37 @@ fn matching_and_mixed_returns_are_not_warned_about() {
     assert!(warnings(" jsr elsewhere\nelsewhere = $9000\n").is_empty());
     assert!(warnings(" jsr forever\n rts\nforever: bra forever\n").is_empty());
 }
+
+#[test]
+fn a_return_with_something_still_pushed_is_a_warning() {
+    let found = warnings(" jsr f\n rts\nf: pha\n phx\n rts\n");
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].0, "W0042");
+    assert!(found[0].1.contains("leaves 2 on the stack") && found[0].1.contains("`pha`, `phx`"));
+    // A pull that makes up for it on one path but not the other.
+    let found = warnings(" jsr f\n rts\nf: pha\n beq out\n pla\nout: rts\n");
+    assert!(!found.is_empty(), "{found:?}");
+}
+
+#[test]
+fn balanced_pushes_and_the_rts_trick_are_not_warned_about() {
+    assert!(warnings(" jsr f\n rts\nf: php\n pha\n phx\n plx\n pla\n plp\n rts\n").is_empty());
+    // Pushing an address to "return" into: constants loaded, pushed, and `rts`.
+    assert!(warnings(" lda #>dest-1\n pha\n lda #<dest-1\n pha\n rts\ndest: nop\n").is_empty());
+    // `pea` addresses, and a routine that sets the stack pointer itself.
+    assert!(warnings(" pea dest-1\n rts\ndest: nop\n").is_empty());
+    assert!(warnings(" jsr f\n rts\nf: pha\n tcs\n rts\n").is_empty());
+    // A loop that pushes and pulls the same on every pass.
+    assert!(warnings("f: ldx #3\nl: phx\n plx\n dex\n bne l\n rts\n").is_empty());
+}
+
+#[test]
+fn paths_with_different_numbers_of_pushes_are_a_warning() {
+    let found = warnings("f: lda #1\n beq skip\n pha\nskip: nop\n pla\n rts\n");
+    assert!(
+        found
+            .iter()
+            .any(|(c, m)| *c == "W0042" && m.contains("different numbers of pushes")),
+        "{found:?}"
+    );
+}

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Warning `W0042`: a return with something still pushed on some path (`pha`, `phx`, `phy`, `php`,
+  `phd`, `phb`, `phk` without a pull), and a place reached with different numbers of pushes. The
+  `pea`/`rts` jump, and the `lda #` `pha` `pha` `rts` jump, are not warned about.
+
 - Warning `W0041`: a `jsr` of a routine that only returns with `rtl` (or a `jsl` of one that only
   returns with `rts`), found by the flow analysis.
 
