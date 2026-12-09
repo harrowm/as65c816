@@ -317,7 +317,11 @@ pub fn calls_native_math(text: &str) -> bool {
 /// Is this the name of a function of the native syntax (so that `name(` is a call, not an
 /// operand)? The math functions, and `cycles` and `cycles_max`.
 pub fn is_native_call(name: &str) -> bool {
-    NATIVE_MATH.contains(&name) || matches!(name, "cycles" | "cycles_max" | "wla_slot" | "wla_base")
+    NATIVE_MATH.contains(&name)
+        || matches!(
+            name,
+            "cycles" | "cycles_max" | "wla_slot" | "wla_base" | "wla_org"
+        )
 }
 
 fn calls_any(text: &str, names: &[&str]) -> bool {

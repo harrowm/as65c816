@@ -864,6 +864,10 @@ impl<'a> Pass<'a> {
         if name == "realbase" && args.is_empty() {
             return Some(Ok(self.pc - self.shift));
         }
+        if let ("wla_org", []) = (name, args) {
+            // The offset in the slot (what `.ORG n` takes), not the address.
+            return Some(Ok(self.label_pc() - self.sec.slot_span().0));
+        }
         if let ("wla_slot" | "wla_base", []) = (name, args) {
             let (slot, base) = self.sec.slot_and_base();
             return Some(Ok(i64::from(if name == "wla_slot" { slot } else { base })));

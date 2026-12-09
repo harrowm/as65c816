@@ -147,7 +147,11 @@ pub(super) fn replace_bank_calls(text: &str) -> String {
     'scan: while i < text.len() {
         let rest = &lower[i..];
         // `slot()` and `base()` (no arguments) are asked of the assembler.
-        for (word, native) in [("slot()", "wla_slot()"), ("base()", "wla_base()")] {
+        for (word, native) in [
+            ("slot()", "wla_slot()"),
+            ("base()", "wla_base()"),
+            ("org()", "wla_org()"),
+        ] {
             if rest.starts_with(word) && (i == 0 || !is_word(text.as_bytes()[i - 1])) {
                 out.push_str(native);
                 i += word.len();

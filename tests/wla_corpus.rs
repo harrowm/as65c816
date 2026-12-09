@@ -17,10 +17,6 @@ const EXPECTED_FAILURES: &[(&str, &str)] = &[
         "the state functions accu(), index(), align() and `.assert` are not implemented",
     ),
     (
-        "struct_test",
-        "a struct size from a label difference (`ds labelY-labelX`) and org() are not implemented",
-    ),
-    (
         "base_test_4",
         "several object files (out of scope: one program per build)",
     ),

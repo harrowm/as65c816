@@ -525,3 +525,13 @@ Goal: every WLA-DX corpus program builds to the real ROM. Left: `operand_hint_te
     section's slot and is restored after `.ENDS` while the position continues.
   Tests: 11 in `tests/wla_rom.rs` (bytes taken from the real tool), 11 unit tests in the new modules.
   `macro_test_1/2` off `EXPECTED_FAILURES`; 767 tests pass, asar corpus 94/94.
+
+* **X3 done (`struct_test` matches; 23 of 28).** `wla_size.rs` (pure, unit-tested): a struct member's
+  size or offset is `Size::Num` or `Size::Sym(text)`, so `someData ds labelY-labelX` (labels with no
+  address at read time) is kept as an expression the assembler works out; `.res`, `name.member = ...`
+  and `_sizeof_name` take the text. Nothing is simulated in the lowerer: numbers fold, anything else is
+  passed through. Members with a symbolic offset sort after the numeric ones, in the order written.
+  `org()` (no arguments) is a host function (`wla_org`): the offset in the slot, what `.ORG n`
+  takes (probed: `.DW org()` after 20 bytes in a slot at `$8000` gives `$0014`).
+  Also probed: a `.DSTRUCT` with no `VALUES` is not valid in the real tool (it reads the next line as a
+  label), so it is not supported either. Test in `tests/wla_rom.rs`; `struct_test` off `EXPECTED_FAILURES`.

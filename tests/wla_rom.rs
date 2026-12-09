@@ -626,3 +626,14 @@ fn a_base_after_org_moves_the_code_being_written() {
     let r = rom(".BANK 2 SLOT 0\n.ORG 0\n.BASE 1\n.db bankbyte()\nL: .dl L\n");
     assert_eq!(&r[0x10000..0x10005], &[3, 1, 0x80, 3, 0]);
 }
+
+#[test]
+fn struct_members_may_be_as_big_as_a_difference_of_labels_and_org_is_the_offset_in_the_slot() {
+    let r = rom(
+        ".BANK 0 SLOT 0\n.ORG 0\nlabelX: .db 0, 1, 2, 3\nlabelY:\n.STRUCT S\n head db\n body ds labelY-labelX\n tail dw\n.ENDST\n.STRUCT T\n a INSTANCEOF S\n z db\n.ENDST\n.DB S.head, S.body, S.tail\n.DW _sizeof_S, _sizeof_T\n.DSTRUCT inst INSTANCEOF S VALUES\n head: .db 9\n body: .dd $01020304\n tail: .dw $AABB\n.ENDST\n.DW inst.tail\n.DW org()\n.DW org()\n",
+    );
+    let hex: Vec<u8> = vec![
+        0, 1, 2, 3, 0, 1, 5, 7, 0, 8, 0, 9, 4, 3, 2, 1, 0xbb, 0xaa, 0x10, 0x80, 0x14, 0, 0x16, 0,
+    ];
+    assert_eq!(&r[..hex.len()], &hex[..]);
+}

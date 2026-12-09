@@ -36,6 +36,7 @@ mod wla_labels;
 mod wla_macro;
 mod wla_macro_text;
 mod wla_math;
+mod wla_size;
 mod wla_table;
 mod wla_types;
 
