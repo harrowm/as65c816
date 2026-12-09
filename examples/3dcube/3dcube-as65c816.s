@@ -592,13 +592,13 @@ rodata
 define SIDE(n) (HALF_SIZE * (2 * ((n) bitand 1) - 1))
 
 CubeX:  repeat 8, i
-        word SIDE((i + 1) shr 1)
+            word SIDE((i + 1) shr 1)
         endrepeat
 CubeY:  repeat 8, i
-        word SIDE(i shr 1)
+            word SIDE(i shr 1)
         endrepeat
 CubeZ:  repeat 8, i
-        word SIDE(i shr 2)
+            word SIDE(i shr 2)
         endrepeat
 
 ; The 12 edges, as pairs of corners (0..7): the bottom square (0-3), the top square (4-7) and the

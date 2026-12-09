@@ -124,6 +124,19 @@ fn format_switch(line: &SyntaxNode) -> Option<bool> {
 /// How a formatted line changes the nesting: how many levels it steps back before it (a line that
 /// ends a block, or `else`), and how many it opens after it.
 fn block_change(line: &str) -> (usize, usize) {
+    // `Label: repeat 4, i`: the statement is what comes after the label.
+    let line = line.trim_start();
+    let line = match line.split_once(':') {
+        Some((name, rest))
+            if !name.is_empty()
+                && !name.contains(char::is_whitespace)
+                && !rest.starts_with('=')
+                && !rest.trim().is_empty() =>
+        {
+            rest
+        }
+        _ => line,
+    };
     let word: String = line
         .trim_start()
         .trim_start_matches('.')
@@ -446,6 +459,14 @@ fn format_directive(node: &SyntaxNode) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_block_opened_after_a_label_indents_its_body() {
+        assert_eq!(
+            fmt("Cube: repeat 2, i\n word i\n endrepeat\n lda #1\n"),
+            "Cube: repeat 2, i\n        word i\n    endrepeat\n    lda #1\n"
+        );
+    }
+
     #[test]
     fn dotless_directives_get_the_same_comma_spacing_as_dotted_ones() {
         assert_eq!(fmt(" repeat 4,i\n"), "    repeat 4, i\n");
