@@ -28,4 +28,38 @@ impl Dialect {
             Dialect::Asar => 0x8000,
         }
     }
+
+    /// The `dotless` spelling of directives is on offer (native syntax only).
+    pub fn has_dotless_spelling(self) -> bool {
+        self == Dialect::Native
+    }
+
+    /// The program is patched into an existing ROM file through its memory map, with free space
+    /// and bank checks, rather than laid out as an image or an object.
+    pub fn patches_rom(self) -> bool {
+        self == Dialect::Asar
+    }
+
+    /// The assembler works out the M and X widths from the flow of the program. (Where it does
+    /// not, an immediate is as wide as it is written: see `sizes_by_spelling`.)
+    pub fn tracks_register_widths(self) -> bool {
+        self == Dialect::Native
+    }
+
+    /// How an operand is sized follows how it is written: `$12` is a byte and `$0012` a word, a
+    /// name is a word or more, and an immediate is as wide as its digits, whatever M and X say.
+    pub fn sizes_by_spelling(self) -> bool {
+        self == Dialect::Asar
+    }
+
+    /// A value too big for its field is an error (otherwise its low bytes are kept, with a
+    /// warning).
+    pub fn errors_on_oversize_values(self) -> bool {
+        self == Dialect::Native
+    }
+
+    /// `per $1234` takes the number as the operand itself, not as a place to go to.
+    pub fn per_takes_a_number_as_the_operand(self) -> bool {
+        self == Dialect::Asar
+    }
 }
