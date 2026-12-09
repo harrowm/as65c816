@@ -12,16 +12,38 @@ use std::process::Command;
 
 /// Programs that do not build to the same ROM yet, each with the reason.
 const EXPECTED_FAILURES: &[(&str, &str)] = &[
-    ("asciitable_test", "not implemented yet"),
-    ("bank_number", "not implemented yet"),
-    ("dlm_test", "not implemented yet"),
-    ("listfile_macro_test", "not implemented yet"),
-    ("macro_section_label_test", "not implemented yet"),
-    ("macro_test_1", "not implemented yet"),
-    ("macro_test_2", "not implemented yet"),
-    ("operand_hint_test", "not implemented yet"),
-    ("state_functions_test", "not implemented yet"),
-    ("struct_test", "not implemented yet"),
+    (
+        "asciitable_test",
+        ".ASCIITABLE and asc() are not implemented",
+    ),
+    (
+        "bank_number",
+        "arithmetic on a label uses its slot address (the bank is separate): our labels carry the bank",
+    ),
+    (
+        "dlm_test",
+        ".DBM/.DWM/.DLM and .REDEFINE of `_out` inside a macro are not implemented",
+    ),
+    (
+        "macro_test_1",
+        ".REDEF with CADDR, `str.length` and computed label names (`__\\._\\@`) are not implemented",
+    ),
+    (
+        "macro_test_2",
+        ".DBM and macro arguments used as label parts are not implemented",
+    ),
+    (
+        "operand_hint_test",
+        "a struct member as an indexed operand with a `.w` suffix (`(a.b+1).w,X`) is not read",
+    ),
+    (
+        "state_functions_test",
+        "the state functions accu(), index(), align() and `.assert` are not implemented",
+    ),
+    (
+        "struct_test",
+        "a struct size from a label difference (`ds labelY-labelX`) and org() are not implemented",
+    ),
     (
         "base_test_4",
         "several object files (out of scope: one program per build)",
@@ -186,6 +208,7 @@ fn wla_dx_programs_build_to_the_same_rom() {
             )),
         }
     }
+    println!("{} programs match the real ROM: {matched:?}", matched.len());
     assert!(wrong.is_empty(), "{} matched; {wrong:#?}", matched.len());
 }
 

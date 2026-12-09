@@ -233,3 +233,98 @@ fn mistakes_are_reported_with_a_message() {
         "unknown section parameter",
     );
 }
+
+#[test]
+fn structs_enums_and_instances_in_ram_define_member_addresses() {
+    // From the real tool: members are offsets from the instance; an `INSTANCEOF` with no name
+    // brings the fields in without a prefix.
+    let r = rom(".STRUCT ch\ndataPtr dw\ndataPos dw\n.ENDST\n\
+         .STRUCT rh\nINSTANCEOF ch\nextra1 db\nextra2 db\n.ENDST\n\
+         .ENUM $0000\nchan1 INSTANCEOF ch\nchan2 INSTANCEOF ch\nchan3 INSTANCEOF rh\n.ENDE\n\
+         .BANK 0 SLOT 0\n.ORG 0\n\
+         .db chan1.dataPtr, chan1.dataPos\n.db chan2.dataPtr, chan2.dataPos\n\
+         .db chan3.dataPtr, chan3.dataPos\n.db chan3.extra1, chan3.extra2\n.db _sizeof_rh\n");
+    assert_eq!(&r[..9], &[0, 2, 4, 6, 8, 10, 12, 13, 6]);
+}
+
+#[test]
+fn ram_sections_may_hold_struct_instances() {
+    let r = rom(".STRUCT obj\nposX db\nposY db\n.ENDST\n\
+         .RAMSECTION \"vars\" BANK 0 SLOT 0\nm DW\np DB\nenemy1 INSTANCEOF obj\nINSTANCEOF obj\n\
+         hello DB\n.ENDS\n\
+         .BANK 0\n.ORG $20\n.dw m, p, enemy1.posX, enemy1.posY, posX, posY, hello\n");
+    assert_eq!(
+        &r[0x20..0x20 + 14],
+        &[
+            0, 0x80, 2, 0x80, 3, 0x80, 4, 0x80, 5, 0x80, 6, 0x80, 7, 0x80
+        ]
+    );
+}
+
+#[test]
+fn dstruct_writes_its_values_in_member_order() {
+    let r = rom(".STRUCT z\na db\nc db\n.ENDST\n.BANK 0\n.ORG 0\n\
+         .DSTRUCT z1 INSTANCEOF z VALUES\na: .db 1\nc: .db 1+2+3\n.ENDST\n.db z1, z1.a, z1.c\n");
+    assert_eq!(&r[..5], &[1, 6, 0x00, 0x00, 1]);
+}
+
+#[test]
+fn macros_are_text_with_numbered_arguments_and_a_call_counter() {
+    // Any number of arguments may be given; `\@` counts the calls from 0.
+    let r = rom(
+        ".MACRO one\n.db \\1\n.ENDM\n.MACRO ctr\n.DB \\@, \\@+1, 1+\\@+1, \\@-1\n.ENDM\n\
+         .MACRO named ARGS a, b\n.dw a+b\n.ENDM\n\
+         .BANK 0\n.ORG 0\none 5, 6, 7\nctr\nctr\nnamed 1, 2\n",
+    );
+    assert_eq!(&r[..11], &[5, 0, 1, 2, 0xFF, 1, 2, 3, 0, 3, 0]);
+}
+
+#[test]
+fn a_file_is_included_where_it_stands_so_what_it_defines_is_known_after() {
+    let mut loader = MemoryLoader::new();
+    loader.insert(
+        "t.s",
+        format!("{MAP}.BANK 0\n.ORG 0\n.INCLUDE \"m.i\"\nm\n").as_bytes(),
+    );
+    loader.insert("m.i", b".MACRO m\n.db 7\n.ENDM\n");
+    let mut sink = Diagnostics::new();
+    let mut options = Options::default();
+    options.dialect = Dialect::Wla;
+    let assembly = assemble("t.s", &loader, &mut sink, &options);
+    assert!(
+        assembly.succeeded(),
+        "{:?}",
+        sink.iter().map(|d| d.message.clone()).collect::<Vec<_>>()
+    );
+    assert_eq!(assembly.rom.unwrap()[0], 7);
+}
+
+#[test]
+fn a_rombankmap_gives_each_bank_its_own_size() {
+    let source = ".MEMORYMAP\nSLOTSIZE $100\nDEFAULTSLOT 0\nSLOT 0 $0\n.ENDME\n\
+        .ROMBANKMAP\nBANKSTOTAL 3\nBANKSIZE $100\nBANKS 1\nBANKSIZE $200\nBANKS 2\n.ENDRO\n\
+        .BANK 2\n.ORG 0\n.db 9\n";
+    let r = build(source).unwrap();
+    assert_eq!(r.len(), 0x100 + 2 * 0x200);
+    assert_eq!(r[0x300], 9);
+}
+
+#[test]
+fn a_forced_section_with_no_org_starts_where_the_code_had_got_to() {
+    let r = rom(".BANK 0\n.ORG 0\n.db 1,2,3\n.SECTION \"M\" FORCE\n.db 4\n.ENDS\n");
+    assert_eq!(&r[..4], &[1, 2, 3, 4]);
+}
+
+#[test]
+fn data_with_a_name_in_it_is_cut_to_its_width_and_a_bare_number_is_an_error() {
+    let r = rom(".BANK 1\n.ORG 0\nhere: .dw here+$10000, here\n");
+    assert_eq!(&r[0x8000..0x8004], &[0, 0x80, 0, 0x80]);
+    let result = build(&format!("{MAP}.BANK 0\n.ORG 0\n.db 300\n"));
+    assert!(result.unwrap_err().join("|").contains("does not fit"));
+}
+
+#[test]
+fn space_separated_data_items() {
+    let r = rom(".BANK 0\n.ORG 0\n.db $00 $01 2+3 $04\n");
+    assert_eq!(&r[..4], &[0, 1, 5, 4]);
+}

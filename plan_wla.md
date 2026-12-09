@@ -354,3 +354,20 @@ independent and can be done in either order.
   programs match the real ROM byte for byte (opcode, all_instructions, div_16bit, base 1-3, wdc,
   name, nocash symbol file, snes_expanded_header, the four checksums) and 4 are out of scope.
   Remaining: see W7.
+* **W7 done in part.** `src/lower/wla_types.rs`: `.STRUCT`/`.ENDST` (members, `SIZE`, `INSTANCEOF`
+  with and without a name, `COUNT`), `.ENUM` (`ASC`/`DESC`), instances in `.RAMSECTION`, `.DSTRUCT
+  ... VALUES`, `_sizeof_name`; `a.b` is read as `a__b` for the native parser. WLA macros are now
+  *text*, expanded in the front end (`\1..\9`, `ARGS` names, `\@` = how many times that macro has been
+  called, any number of arguments, nested calls up to 32 deep), because the native macro table
+  cannot see a macro defined in an included file, and `.INCLUDE` is now read on the spot (so what a
+  file defines is known to what follows). Also done: `.ROMBANKMAP`, `SLOT n START x SIZE y`,
+  `.REPT/.ENDR`, `bank()`/`bankbyte()`, space-separated data (`.db $00 $01`), a trailing comma, data
+  with a name in it is cut to its width (a bare number that does not fit is an error, as in the real
+  tool), a FORCE section with no ORG starts where the code outside sections had got to, and the code
+  after a RAM section goes on after the bytes it reserved (found from `struct_test`). 16 of 31
+  corpus programs now match the real ROM. **Not done, with the reason in `EXPECTED_FAILURES`:**
+  `.ASCIITABLE`/`asc()`, `.DBM/.DWM/.DLM` and `.REDEF` in macros, the state functions
+  `accu()/index()/align()` with `.assert`, a struct size from a label difference and `org()`, and
+  the bank rule for label arithmetic (WLA's labels are 16-bit slot addresses in arithmetic; the bank
+  is separate and only joins in a 24-bit use: our labels carry it, which `bank_number` shows).
+  These are each a self-contained addition and are listed in the final section as follow-ups.

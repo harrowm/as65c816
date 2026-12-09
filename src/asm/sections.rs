@@ -89,9 +89,11 @@ impl SectionState {
         let ram: Vec<usize> = all.filter(|&i| self.found[i].ram).collect();
         let mut out = vec![None; self.found.len()];
         let mut errors = Vec::new();
+        // Each (bank, slot) of RAM is a place of its own: they are numbered `bank * 64 + slot`.
+        let key = |f: &Found| f.section.bank * 64 + f.section.slot;
         let ram_banks = ram
             .iter()
-            .map(|&i| self.found[i].section.bank as usize + 1)
+            .map(|&i| key(&self.found[i]) as usize + 1)
             .max()
             .unwrap_or(0);
         let ram_map = MemoryMap {
@@ -99,14 +101,23 @@ impl SectionState {
             default_slot: map.default_slot,
             bank_sizes: vec![map.slots.iter().map(|s| s.size).max().unwrap_or(0); ram_banks],
         };
-        for (which, using) in [(&rom, map), (&ram, &ram_map)] {
+        for (which, using, is_ram) in [(&rom, map, false), (&ram, &ram_map, true)] {
             let sections: Vec<placement::Section> = which
                 .iter()
-                .map(|&i| self.found[i].section.clone())
+                .map(|&i| {
+                    let mut section = self.found[i].section.clone();
+                    if is_ram {
+                        section.bank = key(&self.found[i]);
+                    }
+                    section
+                })
                 .collect();
             match placement::place(using, &sections) {
                 Ok(placed) => {
-                    for (&i, p) in which.iter().zip(placed) {
+                    for (&i, mut p) in which.iter().zip(placed) {
+                        if is_ram {
+                            p.bank /= 64;
+                        }
                         out[i] = Some(p);
                     }
                 }
@@ -280,14 +291,20 @@ impl Pass<'_> {
                     self.error("E0023", "`.ENDS` without a `.SECTION`", loc);
                     return;
                 }
+                let index = self.sec.open.map(|(i, _)| i);
                 self.close_section();
                 if let Some(base) = self.sec.saved_base.take() {
                     self.sec.base = base;
                 }
                 if let Some((bank, slot, org)) = self.sec.returning.take() {
+                    // (The real assembler counts the bytes a RAM section reserves as if they were
+                    // in the ROM: the code that follows goes on after them.)
+                    let skipped = index
+                        .filter(|&i| self.sec.found[i].ram)
+                        .map_or(0, |i| i64::from(self.sec.found[i].section.size));
                     self.sec.bank = bank;
                     self.sec.slot = slot;
-                    self.open_loose(bank, slot, org as u32);
+                    self.open_loose(bank, slot, (org + skipped) as u32);
                 }
             }
         }
@@ -304,6 +321,8 @@ impl Pass<'_> {
             (f.bank, f.slot, i64::from(f.org) + (self.pc - start))
         });
         self.close_section();
+        // A FORCE section with no ORG starts where the code outside sections had got to.
+        let here = resume.map_or(i64::from(self.sec.org), |r| r.2);
         let bank = decl.bank.unwrap_or(self.sec.bank);
         let slot = decl.slot.unwrap_or(self.sec.slot);
         let Some(slot_info) = self.sec.map.as_ref().and_then(|m| m.slot(slot)) else {
@@ -317,6 +336,9 @@ impl Pass<'_> {
         section.offset = decl.offset;
         section.priority = decl.priority;
         section.follows.clone_from(&decl.follows);
+        if decl.org.is_none() && decl.kind == Kind::Force {
+            section.org = here.max(0) as u32;
+        }
         if let Some(org) = &decl.org {
             let Some((value, _)) = self.eval(org, loc) else {
                 return;
@@ -336,7 +358,12 @@ impl Pass<'_> {
             }
             section.org = offset as u32;
         }
-        self.sec.returning = if decl.return_org { resume } else { None };
+        // (A RAM section never moves the place in the ROM, whatever RETURNORG says.)
+        self.sec.returning = if decl.return_org || decl.ram {
+            resume
+        } else {
+            None
+        };
         if let Some(base) = decl.base {
             self.sec.saved_base = Some(self.sec.base);
             self.sec.base = base;

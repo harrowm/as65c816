@@ -356,6 +356,9 @@ pub struct Profile {
     /// A branch (`bra`, `beq`, `brl`, `per`) to a number with no name in it takes the number as the
     /// displacement itself (`bra 5` is `80 05`), not as an address.
     pub literal_branch_is_displacement: bool,
+    /// A data value with a name in it (an address the linker would cut to the width) is cut to
+    /// the width of the data without an error; a bare number that does not fit is still one.
+    pub named_data_wraps: bool,
     /// Where an address counts from before any `org`.
     pub default_origin: u32,
 }
@@ -372,6 +375,7 @@ impl Dialect {
                 per_literal_is_operand: false,
                 suffix_sets_immediate: false,
                 literal_branch_is_displacement: false,
+                named_data_wraps: false,
                 default_origin: 0,
             },
             Dialect::Wla => Profile {
@@ -382,6 +386,7 @@ impl Dialect {
                 per_literal_is_operand: false,
                 suffix_sets_immediate: true,
                 literal_branch_is_displacement: true,
+                named_data_wraps: true,
                 default_origin: 0,
             },
             Dialect::Asar => Profile {
@@ -392,6 +397,7 @@ impl Dialect {
                 per_literal_is_operand: true,
                 suffix_sets_immediate: false,
                 literal_branch_is_displacement: false,
+                named_data_wraps: false,
                 default_origin: 0x8000,
             },
         }

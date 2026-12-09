@@ -28,6 +28,7 @@ pub(crate) mod ca65;
 mod frontend;
 mod text;
 mod wla;
+mod wla_types;
 
 /// Text that has been parsed, so that reading it again (the next round, or the same macro text
 /// again) does not repeat the work.

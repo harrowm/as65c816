@@ -1664,7 +1664,8 @@ impl<'a> Pass<'a> {
                         bytes.extend(std::iter::repeat_n(0u8, usize::from(width)));
                         continue;
                     }
-                    if !unresolved && !(min..=max).contains(&value) {
+                    let wraps = self.profile.named_data_wraps && expr.any_name(&|_| true);
+                    if !unresolved && !wraps && !(min..=max).contains(&value) {
                         self.error(
                             "E0012",
                             format!("{value} does not fit in {width} byte(s)"),
