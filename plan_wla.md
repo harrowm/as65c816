@@ -400,3 +400,83 @@ independent and can be done in either order.
     `.REPEAT .. INDEX`, `\?1` argument types, `.KEEP`; `state_functions_test` needs `.IF` on the
     assembler state, `max()`, `get("section.alignment")`, `.FAIL`, `.ASSERT`, `.ALIGN` state. Each is
     a family of features, not one.
+
+## Round 2: the remaining corpus programs (X0-X6)
+
+Goal: every WLA-DX corpus program builds to the real ROM. Left: `operand_hint_test`, `macro_test_1`,
+`macro_test_2`, `state_functions_test`, `struct_test`, and the four multi-object programs
+(`base_test_4`, `calculation_test`, `function_test`, `sizeof_test`). (31 directories, 19 match and
+9 are listed: X0 accounts for the other 3.)
+
+### Rules that keep the architecture (checked at the end of every phase)
+
+1. **The front end only turns text into native text and `Item`s.** Anything that depends on what
+   the passes know (M/X width, the program counter, label addresses, the section's alignment) is
+   an `Item` or a host function evaluated in the passes (`Env::funcs`, as `datasize` and
+   `realbase` are), never simulated in the lowerer. If the lowerer has to know it, it is a bug in
+   the design.
+2. **A dialect difference is a `Profile` flag or an `ExprRules` table entry**, never an
+   `if dialect == Wla` in `asm.rs` or `expr.rs`.
+3. **Pure helpers are their own module with their own unit tests** (as `wla_ascii.rs`,
+   `label_banks.rs`): text expansion, number generation, table layout.
+4. **`wla.rs` stops growing** (it is 1400 lines): X0 splits it first, with no change in behaviour.
+5. Per phase: probe the real tool first and write the finding into a test; tests that fail without
+   the change; the corpus program leaves `EXPECTED_FAILURES`; fmt, clippy, both corpora
+   (asar stays 94/94); log the decisions here; commit. No mutation runs locally.
+
+### Order, with the reason for it
+
+* **X0 - Housekeeping (small, no behaviour change).** Split `wla.rs` into `wla_macro.rs` (macro
+  and function text expansion), `wla_define.rs` (defines, `.REDEF`, text substitution) and
+  `wla_data.rs` (data directives, incbin, ascii), leaving `wla.rs` as the dispatcher. Name the 3
+  directories not accounted for and say why. *First, because X1-X3 add to exactly these parts.*
+* **X1 - Data directives (`operand_hint_test`).** Pure, front end only. `.DBSIN/.DBCOS/.DWSIN/...`
+  (probe the real arguments and rounding; a pure `wla_math.rs`), `.TABLE/.DATA/.ROW` (a pure
+  layout of a column spec into bytes), `.DSL/.DSD`, `.EXPORT` of struct members (a no-op for one
+  object). *Next, because it has no pass-level part and the program is already close.*
+* **X2 - Macro engine (`macro_test_1`, `macro_test_2`).** In `wla_macro.rs`: `{\@+1}` computed
+  names (a number worked out at expansion time, as `.DEFINE` values are), `\?1` argument kinds,
+  `.REPEAT n INDEX name`, `.KEEP`, `.UNDEFINE a, b`, `str.length` (a string define has a
+  length), `.REDEF` with `CADDR`, `.IF/.ELSE` on defines inside a macro. All of it is expansion
+  time, so it stays in the front end. *Third: the largest by line count, but with no pass-level
+  part, so it cannot touch the passes.*
+* **X3 - Symbolic struct sizes and `org()` (`struct_test`).** Today a struct member's size and
+  offset are numbers read while lowering, so `ds labelY-labelX` cannot work: the labels are not
+  known then. Change `Member` to carry offset and size as *expressions* (native assignments such
+  as `a__m = a__prev + (size)`, which the passes already settle), and reserve with `.res expr`.
+  `org()` is a host function (the offset in the section). *Fourth: it changes how types are
+  stored, and X1/X2 should land first so the change is on a smaller base.*
+* **X4 - Assembler state (`state_functions_test`).** `accu()`, `index()`, `align()`,
+  `get("section.alignment")` are host functions over the pass state (M/X widths, the section
+  state), so `.function read_accu() accu()` (a text function) still reaches the passes
+  unevaluated. `.ASSERT` already maps to `Item::Assert`; `.FAIL` is an error item. `.ALIGN n`
+  becomes section-state. **The one real decision:** `.if accu() == n` would need a conditional
+  that the passes decide, and conditionals are decided while lowering. First step is to read the
+  rest of the program: if every `.IF` on state only guards a `.FAIL` (as `check_widths` does), it
+  is the same as `Item::Assert` with the condition negated and needs nothing new. If a pass-level
+  conditional is needed, it becomes one new `Item` (begin/else/end with the condition kept as an
+  `Expr`), skipped by the passes, not a second evaluator in the lowerer. *Fifth: it is the only
+  phase that adds to `asm.rs`, so it comes after the front-end work is stable.*
+* **X5 - Several objects (`base_test_4`, `calculation_test`, `function_test`, `sizeof_test`).**
+  Last, because it is the only one that changes what a "program" is. Design, to confirm by
+  probing the real tools first (are labels visible across objects without `.EXPORT`? does a
+  `.DEFINE` cross objects? what does `[definitions]` shadow?): a WLA *project* is a link file that
+  names source files and definitions. Each file is lowered by its own `WlaState` (defines,
+  macros, `_` local labels are per file), the statement lists are joined, and the one placement
+  engine places every section of every file, so there is no second linker. `[definitions]`
+  become `-D`. Not the `object.rs`/`link.rs` path: that is ca65's segment model and WLA's free
+  section placement is not expressible in it. The entry point is `build` given a link file (or
+  `Options::wla_link`), behind the same `--dialect wla`.
+* **X6 - Close-out.** Empty `EXPECTED_FAILURES` (or each remaining line justified), README and
+  `docs/adding-a-dialect.md` claims updated to the real count, a short `docs/wla.md` of what is
+  and is not supported, a hardening pass (malformed input to every new directive gives an error,
+  not a panic; add the cases to the existing fuzz/property tests if there are any), then the
+  re-review.
+
+### Risks, said now
+
+* X2 and X4 may turn up more directives than the survey shows (as `operand_hint_test` did). Each
+  phase starts with a one-line survey of the program's directives against what is implemented, so
+  the size is known before the work starts.
+* X5 may show the single-file `Item` list has per-file state I have not seen (local labels, `.INCLUDE` scope).
+  If so, the fix is a file scope in the lowerer, not changes in the passes.
