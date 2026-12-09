@@ -545,20 +545,27 @@ fn banner_options() -> Options {
     options
 }
 
-/// What the program sends to COUT before it asks ProDOS to QUIT.
+/// What the program sends to COUT before it asks ProDOS to QUIT (after waiting for a key).
 fn banner_output(program: &[u8]) -> Vec<u8> {
     let mut bus = RamBus::new();
     bus.memory[0x2000..0x2000 + program.len()].copy_from_slice(program);
     bus.memory[0xFDED] = 0x60; // COUT: rts
+    bus.memory[0xFD0C] = 0x60; // RDKEY: rts
     bus.memory[0xFFFC] = 0x00;
     bus.memory[0xFFFD] = 0x20;
     let mut cpu = Cpu::new();
     cpu.reset(&mut bus);
     let mut printed = Vec::new();
+    let mut waited = false;
     for _ in 0..100_000 {
         match cpu.regs.pc {
             0xFDED => printed.push(cpu.regs.a as u8),
-            0xBF00 => return printed, // the MLI call: QUIT
+            0xFD0C => waited = true,
+            0xBF00 => {
+                // the MLI call: QUIT, which must come after the wait for a key
+                assert!(waited, "the banner quit without waiting for a key");
+                return printed;
+            }
             _ => {}
         }
         cpu.step(&mut bus);
@@ -585,7 +592,7 @@ fn the_banner_is_the_same_program_in_three_dialects_and_prints_its_messages() {
         &asar_options(),
     );
     assert!(warnings.is_empty(), "{warnings:?}");
-    assert_eq!(from_native.len(), 101);
+    assert_eq!(from_native.len(), 104);
     assert_eq!(from_ca65, from_native);
     assert_eq!(from_asar[..from_native.len()], from_native[..]);
     // Each message with the high bit set on every character, and a carriage return after it.

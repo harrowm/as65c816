@@ -4,7 +4,7 @@
 
 ; Conventional operator priority, as asar 1.90 has it.
 asar 1.90
-; Prints three messages through the monitor's COUT routine, then quits to ProDOS.
+; Prints three messages through the monitor's COUT routine, waits for a key, then quits to ProDOS.
 ; Assembles to a ROM image whose file offsets are the addresses: the program is the bytes
 ; from $2000 (load address of a ProDOS system file):
 ;   asar banner-asar.asm BANNER.A.SYSTEM
@@ -20,6 +20,7 @@ org $002000
 optimize dp always
 
 COUT        = $FDED         ; monitor: print the character in A (high bit set)
+RDKEY       = $FD0C         ; monitor: wait for a key, and return it in A
 MLI         = $BF00         ; ProDOS 8 machine language interface
 
 !program    = "AS65C816"
@@ -44,6 +45,7 @@ Main:
         inx
         cpx #sizeof(Msg)    ; how many messages there are
         bcc .each
+        jsr RDKEY            ; wait for a key, so the messages can be read
         jsr MLI             ; ProDOS 8: QUIT, back to the program that started this one
         db $65
         dw QuitParms

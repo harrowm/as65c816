@@ -1,7 +1,7 @@
 ; ============================================================================
 ; Banner: a text-mode ProDOS 8 system program (ca65 syntax)
 ; ============================================================================
-; Prints three messages through the monitor's COUT routine, then quits to ProDOS.
+; Prints three messages through the monitor's COUT routine, waits for a key, then quits to ProDOS.
 ;   ca65 banner-ca65.s -o banner.o
 ;   ld65 -C banner.cfg banner.o -o BANNER.C.SYSTEM
 ;
@@ -14,6 +14,7 @@
         .setcpu "6502"          ; ProDOS 8 runs in 8-bit emulation mode: no widths to track
 
 COUT        = $FDED         ; monitor: print the character in A (high bit set)
+RDKEY       = $FD0C         ; monitor: wait for a key, and return it in A
 MLI         = $BF00         ; ProDOS 8 machine language interface
 
 .define PROGRAM "AS65C816"
@@ -68,6 +69,7 @@ MsgHi:  .byte >Greeting, >Version, >Goodbye
         inx
         cpx #Msg::goodbye + 1       ; how many messages there are
         bcc @each
+        jsr RDKEY            ; wait for a key, so the messages can be read
         jsr MLI             ; ProDOS 8: QUIT, back to the program that started this one
         .byte $65
         .word QuitParms
