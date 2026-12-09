@@ -3184,9 +3184,22 @@ impl Lowerer<'_> {
         }
     }
 
-    /// The value of asar math that has to be worked out in floating point (a decimal, a function
-    /// such as `sin`, or a division with `math round` off); `None` for anything else.
+    /// The value of math that has to be worked out in floating point (a decimal, a function such as
+    /// `sin`, or in asar a division with `math round` off); `None` for anything else. In the
+    /// native syntax the operators have their usual priority, and a name that is a constant known
+    /// by now (a `.repeat` counter, an `=` equate) has its value.
     pub(super) fn float_math(&self, text: &str) -> Option<f64> {
+        if !self.cache.asar {
+            if !(has_decimal_point(text) || crate::expr::calls_native_math(text)) {
+                return None;
+            }
+            let mode = crate::expr::MathMode {
+                pri: true,
+                truncate: false,
+            };
+            let lookup = |name: &str| self.consts.get(&self.scoped(name)).map(|v| *v as f64);
+            return crate::expr::eval_float_with(text, mode, &lookup);
+        }
         let mode = self.math_mode();
         let wanted = has_decimal_point(text)
             || crate::expr::calls_float_function(text)
@@ -3202,7 +3215,7 @@ impl Lowerer<'_> {
         use SyntaxKind::*;
         // asar does its math in floating point: a sum of decimals is worked out as one (and so is
         // a division, once `math round` is off: `7/2*2` is 7 there, and 6 with whole numbers).
-        if self.cache.asar && matches!(node.kind(), Binary | Call | Paren | Unary) {
+        if matches!(node.kind(), Binary | Call | Paren | Unary) {
             let text = node.text().to_string();
             if let Some(f) = self.float_math(&text) {
                 // A whole number (give or take rounding) is that; anything else is at least one
@@ -3210,8 +3223,15 @@ impl Lowerer<'_> {
                 // function, or a division of whole numbers, gives is cut off like a C cast,
                 // which is what a table of them wants.)
                 let near = f.round();
-                let value = if (f - near).abs() < 1e-9 && !crate::expr::calls_float_function(&text)
-                {
+                let value = if !self.cache.asar {
+                    // A result that is a whole number give or take rounding (`sin(pi/2) * 256`) is
+                    // that number; any other is cut off toward zero (`round()` is there for more).
+                    if (f - near).abs() < 1e-9 {
+                        near as i64
+                    } else {
+                        f.trunc() as i64
+                    }
+                } else if (f - near).abs() < 1e-9 && !crate::expr::calls_float_function(&text) {
                     near as i64
                 } else if crate::expr::calls_float_function(&text) || !has_decimal_point(&text) {
                     f.trunc() as i64

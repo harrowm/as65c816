@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Native syntax: floating point math in expressions (`sin`, `cos`, `tan`, `asin`, `acos`, `atan`,
+  `log`, `log2`, `log10`, `sqrt`, `pow`, `round`, `floor`, `ceil`, decimal numbers), for tables.
+
 - Native syntax: the dotless dialect, on by default (`--no-dotless`, or `dotless = false` in
   `as65c816.toml`, allows only the dotted spelling). Directives, functions and keyword operators may be written without their dot (`if`, `proc`,
   `strlen(s)`, `and`), and the dotted spelling keeps working. The way Rust reserves its keywords is

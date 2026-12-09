@@ -794,7 +794,8 @@ Order and what each means:
 
 1. **Math in native syntax** (`sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `sqrt`, `log`, `log2`,
    `log10`, `pow`; a result is cut to a whole number as asar's are): sine and perspective tables
-   without an approximation formula. Both spellings (`sin(x)`, `.sin(x)`).
+   without an approximation formula. Written `sin(x)` only (ca65 has no `.sin`); names that are
+   constants by then (`.repeat` counters, `=` equates) have their values; `pow(x, y)` is new.
 2. **`jsr` / `rtl` mismatch**: a routine that ends in `rtl` called with `jsr` (or `rts` called with
    `jsl`) is a warning, found by the flow analysis in `widths.rs`.
 3. **Stack balance**: a path through a routine with more `pha`/`phx`/`phy`/`php`... than pulls

@@ -575,3 +575,32 @@ fn an_instruction_in_the_first_column_gets_a_helpful_message() {
         "{text:?}"
     );
 }
+
+#[test]
+fn math_functions_in_native_expressions() {
+    // A quarter turn in 4 steps, scaled; `i` is a `.repeat` counter.
+    assert_eq!(
+        bytes(".repeat 5, i\n.byte round(sin(i * 3.14159265 / 8) * 100)\n.endrepeat\n"),
+        [0, 38, 71, 92, 100]
+    );
+    assert_eq!(
+        bytes(
+            ".byte sqrt(81), pow(2, 5), floor(2.7), ceil(2.1), round(2.5)\n.byte log2(1024), log10(1000), atan(1) * 4 * 10\n"
+        ),
+        [9, 32, 2, 3, 3, 10, 3, 31]
+    );
+    // Equates are known; the operators have their usual priority; an exact whole number is kept.
+    assert_eq!(
+        bytes("TURN = 256\n.word cos(0) * TURN, sin(3.14159265 / 2) * TURN\n"),
+        [0, 1, 0, 1]
+    );
+    assert_eq!(bytes(".byte 2 + 3 * 4.0\n"), [14]);
+    // A name that is not a constant leaves it to the ordinary integer arithmetic.
+    assert_eq!(bytes("lbl: .byte 1\n.byte lbl + 2\n"), [1, 2]);
+}
+
+#[test]
+fn math_functions_need_numbers_they_know() {
+    assert!(!codes(".byte sin(nothing)\n").is_empty());
+    assert!(!codes(".byte sqrt(1, 2)\n").is_empty());
+}

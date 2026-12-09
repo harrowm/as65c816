@@ -694,7 +694,7 @@ impl<'a> Parser<'a> {
                 self.finish();
             }
             Some(Ident)
-                if self.asar
+                if (self.asar || crate::expr::is_native_math(self.tokens[self.pos].text))
                     && self
                         .tokens
                         .get(self.pos + 1)

@@ -277,6 +277,15 @@ long); `.b` and `.w` after the mnemonic force either. A Super FX `move` picks `i
 `lm` the same way. In an asar patch, `spcblock` writes the SPC upload blocks (a length and an address, then
 code that runs at that address). The disassembler, formatter and language server know the 65816 only.
 
+## Math in expressions
+
+Native expressions have floating point functions, worked out while assembling: `sin`, `cos`, `tan`,
+`asin`, `acos`, `atan`, `log`, `log2`, `log10`, `sqrt`, `pow(x, y)`, `round`, `floor` and `ceil`,
+and decimal numbers (`1.5`). A name that is a constant by then (a `.repeat` counter, an equate) has
+its value. A result that is a whole number give or take rounding is that number; any other is cut
+off toward zero, so use `round()` when you want it rounded:
+`.repeat 64, i` `.word round(sin(i * 2 * 3.14159265 / 64) * 256)` `.endrepeat`.
+
 ## Dotless directives
 
 ca65 writes directives with a dot (`.if`, `.proc`, `.strlen(s)`, `.and`). In the native syntax the

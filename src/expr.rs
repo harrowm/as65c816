@@ -295,10 +295,32 @@ pub fn parse_number(text: &str) -> Option<(i64, Option<u8>)> {
 /// Does the text call one of asar's floating point functions (`sin(x)`, `log10(x)`...)? Those have
 /// to be worked out as decimals even when every number in them is a whole one.
 pub fn calls_float_function(text: &str) -> bool {
-    const NAMES: [&str; 12] = [
-        "sin", "cos", "tan", "asin", "acos", "atan", "arcsin", "arccos", "arctan", "log", "log2",
-        "log10",
-    ];
+    calls_any(
+        text,
+        &[
+            "sin", "cos", "tan", "asin", "acos", "atan", "arcsin", "arccos", "arctan", "log",
+            "log2", "log10",
+        ],
+    )
+}
+
+/// The functions of the native syntax's floating point math (asar's, and a few more).
+const NATIVE_MATH: &[&str] = &[
+    "sin", "cos", "tan", "asin", "acos", "atan", "arcsin", "arccos", "arctan", "log", "log2",
+    "log10", "sqrt", "pow", "round", "floor", "ceil",
+];
+
+pub fn calls_native_math(text: &str) -> bool {
+    calls_any(text, NATIVE_MATH)
+}
+
+/// Is this the name of one of those functions (so that `name(` is a call, not an operand)?
+pub fn is_native_math(name: &str) -> bool {
+    NATIVE_MATH.contains(&name)
+}
+
+fn calls_any(text: &str, names: &[&str]) -> bool {
+    let names = names;
     let b = text.as_bytes();
     let mut i = 0;
     while i < b.len() {
@@ -309,7 +331,7 @@ pub fn calls_float_function(text: &str) -> bool {
                 .iter()
                 .position(|c| !(c.is_ascii_alphanumeric() || *c == b'_'))
                 .map_or(b.len(), |n| i + n);
-            if b.get(end) == Some(&b'(') && NAMES.contains(&&text[i..end]) {
+            if b.get(end) == Some(&b'(') && names.contains(&&text[i..end]) {
                 return true;
             }
             i = end;
@@ -347,10 +369,20 @@ const OPERATORS: [(&str, i32); 11] = [
 /// Math as asar does it, in floating point: a port of its `eval`. `None` if the text has a name
 /// in it, or anything else this does not know (the caller then works it out with integers).
 pub fn eval_float(text: &str, mode: MathMode) -> Option<f64> {
+    eval_float_with(text, mode, &|_| None)
+}
+
+/// As [`eval_float`], with the value of a name (a constant the caller knows) when there is one.
+pub fn eval_float_with(
+    text: &str,
+    mode: MathMode,
+    lookup: &dyn Fn(&str) -> Option<f64>,
+) -> Option<f64> {
     struct P<'a> {
         s: &'a [u8],
         i: usize,
         mode: MathMode,
+        lookup: &'a dyn Fn(&str) -> Option<f64>,
     }
     impl P<'_> {
         fn ws(&mut self) {
@@ -462,7 +494,8 @@ pub fn eval_float(text: &str, mode: MathMode) -> Option<f64> {
                     }
                     let name = std::str::from_utf8(&self.s[start..self.i]).ok()?;
                     if self.s.get(self.i) != Some(&b'(') {
-                        return None; // a label or a define: not a number
+                        // A constant the caller knows, or a label: not a number.
+                        return (self.lookup)(name);
                     }
                     self.i += 1;
                     let mut args = vec![self.eval(0)?];
@@ -489,6 +522,7 @@ pub fn eval_float(text: &str, mode: MathMode) -> Option<f64> {
                         ("floor", [x]) => Some(x.floor()),
                         ("ceil", [x]) => Some(x.ceil()),
                         ("sqrt", [x]) => Some(x.sqrt()),
+                        ("pow", [x, y]) => Some(x.powf(*y)),
                         ("sin", [x]) => Some(x.sin()),
                         ("cos", [x]) => Some(x.cos()),
                         ("tan", [x]) => Some(x.tan()),
@@ -509,6 +543,7 @@ pub fn eval_float(text: &str, mode: MathMode) -> Option<f64> {
         s: text.as_bytes(),
         i: 0,
         mode,
+        lookup,
     };
     let v = p.eval(0)?;
     p.ws();
