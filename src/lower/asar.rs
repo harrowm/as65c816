@@ -662,7 +662,7 @@ impl Lowerer<'_> {
         ctx.buf.clear();
         let id = FileId(u32::try_from(self.files.len()).unwrap_or(u32::MAX));
         self.files
-            .push(SourceFile::new(ctx.name.clone(), text.clone()));
+            .push(SourceFile::derived(ctx.name.clone(), text.clone(), ctx.id));
         let parsed = self.cache.parse(&text);
         self.run(id, parsed.syntax(), parsed.errors, current);
     }

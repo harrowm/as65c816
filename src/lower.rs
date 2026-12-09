@@ -79,6 +79,52 @@ impl ParseCache {
 /// Includes nested deeper than this are an error (a cycle is caught earlier).
 const MAX_INCLUDE_DEPTH: usize = 32;
 
+/// The place a span is in the file the user wrote. In text a front end rewrote (`origin`), the
+/// columns no longer match the original, so it is the whole of the same line there.
+pub fn resolve_span(files: &[SourceFile], span: Span) -> Span {
+    let Some(file) = files.get(span.file.0 as usize) else {
+        return span;
+    };
+    let Some(origin) = file.origin else {
+        return span;
+    };
+    let Some(original) = files.get(origin.0 as usize) else {
+        return span;
+    };
+    let line = file.line_col(span.start).0 - 1;
+    let start = original.line_start(line);
+    let next = original.line_start(line + 1);
+    let end = original.text[start..next]
+        .trim_end_matches(['\n', '\r'])
+        .len()
+        + start;
+    // A line whose text was not changed (only its indentation, which the rewriting drops) keeps
+    // the exact place.
+    let own_start = file.line_start(line);
+    let own_end = file.line_start(line + 1);
+    let own = file.text[own_start..own_end].trim_end_matches(['\n', '\r']);
+    let written = &original.text[start..end];
+    if !own.trim().is_empty() && own.trim() == written.trim() {
+        let own_lead = own.len() - own.trim_start().len();
+        let written_lead = written.len() - written.trim_start().len();
+        let shift = |offset: u32| {
+            let within = (offset as usize).saturating_sub(own_start + own_lead);
+            let at = (start + written_lead + within).min(end);
+            u32::try_from(at).unwrap_or(u32::MAX)
+        };
+        return Span {
+            file: origin,
+            start: shift(span.start),
+            end: shift(span.end).max(shift(span.start)),
+        };
+    }
+    Span {
+        file: origin,
+        start: u32::try_from(start).unwrap_or(u32::MAX),
+        end: u32::try_from(end).unwrap_or(u32::MAX),
+    }
+}
+
 /// A source file that was read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SourceFile {
@@ -86,6 +132,10 @@ pub struct SourceFile {
     pub text: String,
     /// The byte offset where each line starts, so that finding a line is a search, not a scan.
     line_starts: Vec<usize>,
+    /// For text a front end made by rewriting the file `origin` (asar's defines and macros): the
+    /// rewritten text keeps the line numbers of the original, so a place in it is shown as the
+    /// same line of the original (see [`resolve_span`]).
+    pub origin: Option<FileId>,
 }
 
 impl SourceFile {
@@ -98,6 +148,15 @@ impl SourceFile {
             name: name.into(),
             text,
             line_starts,
+            origin: None,
+        }
+    }
+
+    /// Text made from the file `origin` by a front end, with the same line numbers.
+    pub fn derived(name: impl Into<String>, text: impl Into<String>, origin: FileId) -> Self {
+        SourceFile {
+            origin: Some(origin),
+            ..SourceFile::new(name, text)
         }
     }
 

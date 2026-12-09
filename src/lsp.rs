@@ -211,6 +211,7 @@ pub fn diagnostics_in(
         }
         let (file, range) = match d
             .span
+            .map(|s| crate::lower::resolve_span(&assembly.files, s))
             .and_then(|s| Some((s, assembly.files.get(s.file.0 as usize)?)))
         {
             Some((span, file)) => {

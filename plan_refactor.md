@@ -271,3 +271,16 @@ independent of each other and are done only if wanted.
   asar's directive handlers and function calls reach it from shared methods (`asar_eval`,
   `asar_define_label` are called from `lower.rs`). Making the front end own it would need those
   call sites to go through the front end; left for if a second stateful dialect appears.
+* **Phase 5 done for diagnostics (editor features left).** Finding: asar's rewritten text already
+  keeps the line numbers of the original (statements are padded with newlines), but each flushed
+  chunk is its own `SourceFile` holding the *rewritten* text, so messages showed the rewritten line
+  (a define already substituted) and columns from it. Fix: `SourceFile::origin` and
+  `SourceFile::derived`, and `lower::resolve_span(files, span)`, which shows a place in rewritten
+  text as the same line of the original file (the exact column when the line only lost its
+  indentation, the whole line when it was rewritten). Used by `report::render`,
+  `report::render_snippet` and the language server's diagnostics. Tests: `tests/asar_spans.rs`
+  (define expansion shows `jmp !target`, not `jmp nowhere`; macro calls; unchanged line keeps its
+  column). **Decision:** references, rename, hover and the formatter for asar files were *not*
+  done: the language server's navigation works on the user's text with its own scanner (not on
+  spans from the lowerer), so it is a separate feature, not a span problem, and asar is not
+  formatted at all today (`fmt` is for native). If wanted it is its own plan.
