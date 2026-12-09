@@ -1865,9 +1865,10 @@ impl Lowerer<'_> {
             lenient: false,
             funcs: None,
         };
+        // (A name with no value yet, or a function only the assembler can answer.)
         matches!(
             expr.eval(&env, &mut false),
-            Err(crate::expr::EvalError::Undefined(_))
+            Err(crate::expr::EvalError::Undefined(_) | crate::expr::EvalError::UnknownFunction(_))
         )
         .then_some(expr)
     }

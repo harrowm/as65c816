@@ -70,6 +70,8 @@ pub(super) struct WlaState {
     /// Inside a `.RAMSECTION`: data directives reserve space.
     pub(super) in_ram: bool,
     /// The macro being read: its native name, its parameter names and the body so far.
+    /// How many defines have been bound to a value the assembler gives (`.DEFINE w accu()`).
+    pub(super) fresh_defines: usize,
     /// How many `.IF` blocks are open: the text is not read part by part inside one.
     pub(super) if_depth: usize,
     /// `.REPEAT` blocks being read, the innermost last.
@@ -785,13 +787,25 @@ impl Lowerer<'_> {
             },
             "invoke" => self.wla_invoke(plain, line, args, current),
             "elif" => self.wla_plain(plain, line, &format!(".elseif {args}")),
+            // An error when the assembler gets to it (so not in a branch it does not take).
             "fail" => {
-                let message = if args.trim().is_empty() {
-                    "\".FAIL\""
-                } else {
-                    args.trim()
+                let message = string_text(args).unwrap_or_else(|| ".FAIL".to_string());
+                self.wla_plain(plain, line, &format!(".assert 0, error, \"{message}\""));
+            }
+            // `.ASSERT expression[, action]`: the action is `warning`, `error` (the default),
+            // `ldwarning` or `lderror`; with one program the last two are the first two.
+            "assert" => {
+                let parts = split_arguments(args);
+                let condition = parts.first().cloned().unwrap_or_default();
+                let action = match parts.get(1).map(|a| a.to_ascii_lowercase()).as_deref() {
+                    Some("warning" | "ldwarning") => "warning",
+                    _ => "error",
                 };
-                self.wla_plain(plain, line, &format!(".error {message}"));
+                self.wla_plain(
+                    plain,
+                    line,
+                    &format!(".assert {condition}, {action}, \"assertion failed\""),
+                );
             }
             "db" | "byte" | "asc" | "ascii" | "dw" | "word" | "addr" | "dl" | "long" | "dd"
             | "dword" => {
@@ -1147,4 +1161,12 @@ pub(super) struct Repeat {
     pub body: Vec<(usize, String)>,
     /// How many `.REPEAT`s inside it are open.
     pub nested: usize,
+}
+
+/// The text of a string written in quotes.
+fn string_text(text: &str) -> Option<String> {
+    let t = text.trim();
+    t.strip_prefix('"')
+        .and_then(|t| t.strip_suffix('"'))
+        .map(str::to_string)
 }

@@ -535,3 +535,18 @@ Goal: every WLA-DX corpus program builds to the real ROM. Left: `operand_hint_te
   takes (probed: `.DW org()` after 20 bytes in a slot at `$8000` gives `$0014`).
   Also probed: a `.DSTRUCT` with no `VALUES` is not valid in the real tool (it reads the next line as a
   label), so it is not supported either. Test in `tests/wla_rom.rs`; `struct_test` off `EXPECTED_FAILURES`.
+
+* **X4 done (`state_functions_test` matches; 24 of 28).** The state functions are host functions
+  answered by the pass, never simulated by the lowerer: `accu()` / `index()` read the width analysis
+  at the statement being assembled (`Pass::stmt_index`), `align()` is the boundary of the last
+  `.ALIGN` (1 before any; it is a plain state, not restored by `.ENDS`), `get("section.alignment")`
+  is the open section's `ALIGN` (the real tool refuses it outside a section). The text rewrite is
+  `wla_macro::state_call` (any case, spaces inside the parentheses, never inside a string; unit tests).
+  `.IF accu() == n` is decided late (X2's `Item::Late`; an unknown *function* now makes a condition
+  late as an undefined name does). `.FAIL` and `.ASSERT expr[, warning|error|ldwarning|lderror]` are
+  native `.assert` text, so they fire only in a branch the assembler takes (probed: the second
+  argument is the action; `LDERROR` is the action, not a message). `.DEFINE name accu()` binds the
+  value *where the define is* (a fresh `Item::Assign`), while `.REDEF x CADDR - 2` stays text: the
+  real tool treats the two differently (both probed). `min(`/`max(` are calls in the native parser
+  (the evaluator already had them). Tests: 2 in `tests/wla_rom.rs`, 2 unit tests; `[definitions]`
+  (`LATE 1`) is passed as `-D` by the corpus runner. `state_functions_test` off `EXPECTED_FAILURES`.

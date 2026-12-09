@@ -505,6 +505,10 @@ struct Pass<'a> {
     sec: sections::SectionState,
     /// The `.if`s decided on this pass that are open (see `late_if.rs`).
     late: Vec<late_if::Frame>,
+    /// The statement being assembled (for the state functions `accu()` and `index()`).
+    stmt_index: usize,
+    /// The boundary of the last `.align` (WLA-DX's `align()`); 1 before any.
+    align_state: i64,
     /// asar's `base`: how far the addresses the program sees are from where the bytes go. And
     /// the positions `pushpc` saved.
     shift: i64,
@@ -702,6 +706,8 @@ impl<'a> Pass<'a> {
             operand_floor: 0,
             sec: sections::SectionState::new(placed),
             late: Vec::new(),
+            stmt_index: 0,
+            align_state: 1,
         };
         pass.widths = vec![(true, true); stmts.len()];
         if profile.track_widths {
@@ -731,6 +737,7 @@ impl<'a> Pass<'a> {
             pass.prescan(stmts);
         }
         for (index, stmt) in stmts.iter().enumerate() {
+            pass.stmt_index = index;
             if let Item::Late(part) = &stmt.item {
                 pass.late_if(part, stmt.loc);
             } else if !pass.late_skipping() {
@@ -863,6 +870,21 @@ impl<'a> Pass<'a> {
     fn rom_function(&self, name: &str, args: &[i64]) -> Option<Result<i64, EvalError>> {
         if name == "realbase" && args.is_empty() {
             return Some(Ok(self.pc - self.shift));
+        }
+        match (name, args) {
+            // The width of the accumulator or the index registers where the statement is.
+            ("wla_accu" | "wla_index", []) => {
+                let (m8, x8) = self
+                    .widths
+                    .get(self.stmt_index)
+                    .copied()
+                    .unwrap_or((true, true));
+                let eight = if name == "wla_accu" { m8 } else { x8 };
+                return Some(Ok(if eight { 8 } else { 16 }));
+            }
+            ("wla_align", []) => return Some(Ok(self.align_state)),
+            ("wla_section_alignment", []) => return Some(Ok(self.sec.section_alignment())),
+            _ => {}
         }
         if let ("wla_org", []) = (name, args) {
             // The offset in the slot (what `.ORG n` takes), not the address.
@@ -1755,6 +1777,7 @@ impl<'a> Pass<'a> {
         if unresolved {
             return;
         }
+        self.align_state = boundary;
         if !(1..=0x1_0000).contains(&boundary) {
             self.error(
                 "E0012",

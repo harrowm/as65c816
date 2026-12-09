@@ -71,6 +71,14 @@ impl SectionState {
         (slot, self.base)
     }
 
+    /// The alignment of the open section (`ALIGN n`), 1 outside one.
+    pub(super) fn section_alignment(&self) -> i64 {
+        match self.open {
+            Some((i, _)) if self.in_section() => i64::from(self.found[i].section.align.max(1)),
+            _ => 1,
+        }
+    }
+
     pub(super) fn new(placed: Rc<Vec<Placed>>) -> Self {
         SectionState {
             span: (0, 0x10000),

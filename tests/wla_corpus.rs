@@ -13,10 +13,6 @@ use std::process::Command;
 /// Programs that do not build to the same ROM yet, each with the reason.
 const EXPECTED_FAILURES: &[(&str, &str)] = &[
     (
-        "state_functions_test",
-        "the state functions accu(), index(), align() and `.assert` are not implemented",
-    ),
-    (
         "base_test_4",
         "several object files (out of scope: one program per build)",
     ),

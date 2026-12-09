@@ -320,7 +320,17 @@ pub fn is_native_call(name: &str) -> bool {
     NATIVE_MATH.contains(&name)
         || matches!(
             name,
-            "cycles" | "cycles_max" | "wla_slot" | "wla_base" | "wla_org"
+            "cycles"
+                | "cycles_max"
+                | "min"
+                | "max"
+                | "wla_slot"
+                | "wla_base"
+                | "wla_org"
+                | "wla_accu"
+                | "wla_index"
+                | "wla_align"
+                | "wla_section_alignment"
         )
 }
 

@@ -139,30 +139,72 @@ pub(super) fn split_arguments(args: &str) -> Vec<String> {
     out
 }
 
-/// `bank(x)` and `bankbyte(x)` are the bank (byte) of `x`: the same as `:(x)`.
+/// A call with no arguments that the assembler answers (`slot()`, `accu()`...), at the start of
+/// `rest`, in any case and with spaces inside the parentheses: the name the native parser reads it
+/// by, and how much of the text it took.
+fn state_call(rest: &str) -> Option<(&'static str, usize)> {
+    const CALLS: [(&str, &str); 6] = [
+        ("slot", "wla_slot"),
+        ("base", "wla_base"),
+        ("org", "wla_org"),
+        ("accu", "wla_accu"),
+        ("index", "wla_index"),
+        ("align", "wla_align"),
+    ];
+    for (word, native) in CALLS {
+        let Some(head) = rest
+            .get(..word.len())
+            .filter(|h| h.eq_ignore_ascii_case(word))
+        else {
+            continue;
+        };
+        let after = rest[head.len()..]
+            .trim_start()
+            .strip_prefix('(')?
+            .trim_start();
+        if let Some(tail) = after.strip_prefix(')') {
+            return Some((native, rest.len() - tail.len()));
+        }
+    }
+    // `get("section.alignment")`
+    let head = rest.get(..3).filter(|h| h.eq_ignore_ascii_case("get"))?;
+    let tail = rest[head.len()..]
+        .trim_start()
+        .strip_prefix('(')?
+        .trim_start();
+    let key = "\"section.alignment\"";
+    let tail = tail
+        .get(..key.len())
+        .filter(|k| k.eq_ignore_ascii_case(key))
+        .map(|k| &tail[k.len()..])?;
+    let tail = tail.trim_start().strip_prefix(')')?;
+    Some(("wla_section_alignment", rest.len() - tail.len()))
+}
+
+/// `bank(x)` and `bankbyte(x)` are the bank (byte) of `x`: the same as `:(x)`; `bankbyte()` is the
+/// bank here. The calls with no arguments that the assembler answers become host functions.
 pub(super) fn replace_bank_calls(text: &str) -> String {
     let lower = text.to_ascii_lowercase();
     let mut out = String::new();
     let mut i = 0;
-    'scan: while i < text.len() {
+    let mut quote = false;
+    while i < text.len() {
         let rest = &lower[i..];
-        // `slot()` and `base()` (no arguments) are asked of the assembler.
-        for (word, native) in [
-            ("slot()", "wla_slot()"),
-            ("base()", "wla_base()"),
-            ("org()", "wla_org()"),
-        ] {
-            if rest.starts_with(word) && (i == 0 || !is_word(text.as_bytes()[i - 1])) {
-                out.push_str(native);
-                i += word.len();
-                continue 'scan;
-            }
+        let at_word = i == 0 || !is_word(text.as_bytes()[i - 1]);
+        if text.as_bytes()[i] == b'"' {
+            quote = !quote;
         }
-        let name = ["bankbyte(", "bank("]
-            .into_iter()
-            .find(|n| rest.starts_with(n));
-        match name {
-            Some(n) if i == 0 || !is_word(text.as_bytes()[i - 1]) => {
+        if !quote && at_word {
+            if let Some((native, used)) = state_call(&text[i..]) {
+                out.push_str(native);
+                out.push_str("()");
+                i += used;
+                continue;
+            }
+            let name = ["bankbyte(", "bank("]
+                .into_iter()
+                .find(|n| rest.starts_with(n));
+            if let Some(n) = name {
                 let after = text[i + n.len()..].trim_start();
                 if let Some(rest) = after.strip_prefix(')') {
                     // `bankbyte()`: the bank the code here is in.
@@ -172,13 +214,45 @@ pub(super) fn replace_bank_calls(text: &str) -> String {
                     out.push_str(":(");
                     i += n.len();
                 }
-            }
-            _ => {
-                let ch = text[i..].chars().next().expect("in range");
-                out.push(ch);
-                i += ch.len_utf8();
+                continue;
             }
         }
+        let ch = text[i..].chars().next().expect("in range");
+        out.push(ch);
+        i += ch.len_utf8();
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn calls_with_no_arguments_are_host_functions_in_any_case_and_with_spaces() {
+        assert_eq!(replace_bank_calls("AcCu( ) == 8"), "wla_accu() == 8");
+        assert_eq!(
+            replace_bank_calls("InDeX()+align ( )"),
+            "wla_index()+wla_align()"
+        );
+        assert_eq!(
+            replace_bank_calls("get(\"section.alignment\")"),
+            "wla_section_alignment()"
+        );
+        assert_eq!(
+            replace_bank_calls("slot()+base()+org()"),
+            "wla_slot()+wla_base()+wla_org()"
+        );
+        assert_eq!(replace_bank_calls("bankbyte()"), ":*");
+        assert_eq!(replace_bank_calls("bank(x)"), ":(x)");
+    }
+
+    #[test]
+    fn a_longer_name_a_string_and_a_call_with_arguments_are_left_alone() {
+        assert_eq!(replace_bank_calls("read_align()"), "read_align()");
+        assert_eq!(replace_bank_calls("\"accu()\""), "\"accu()\"");
+        assert_eq!(replace_bank_calls("align(2)"), "align(2)");
+        assert_eq!(replace_bank_calls("get(\"other\")"), "get(\"other\")");
+        assert_eq!(replace_bank_calls("index"), "index");
+    }
 }

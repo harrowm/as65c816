@@ -637,3 +637,29 @@ fn struct_members_may_be_as_big_as_a_difference_of_labels_and_org_is_the_offset_
     ];
     assert_eq!(&r[..hex.len()], &hex[..]);
 }
+
+#[test]
+fn accu_and_index_are_the_widths_where_they_are_asked_and_an_if_on_them_is_decided_late() {
+    let r = rom(
+        ".BANK 0 SLOT 0\n.ORG 0\n.FUNCTION width_sum(n) n+accu()+index()\n.FUNCTION widest() max(accu(),index())\n.MACRO CHECK ARGS want\n .IF accu() == want\n  .DB 1\n .ELSE\n  .FAIL \"wrong width\"\n .ENDIF\n.ENDM\n.DB AcCu( ), InDeX( )\nCHECK 8\n.ACCU 16\nCHECK 16\n.DB accu(), index(), width_sum(1), widest()\n.DEFINE saved accu()\n.ACCU 8\n.INDEX 16\n.DB saved, accu(), index()\n.ASSERT accu() == 8 && index() == 16\n.ASSERT widest() == 16, LDERROR\nrep #$20\n.DB accu()\nsep #$20\n.DB accu()\n",
+    );
+    let want: Vec<u8> = vec![
+        0x08, 0x08, 0x01, 0x01, 0x10, 0x08, 0x19, 0x10, 0x10, 0x08, 0x10, 0xc2, 0x20, 0x10, 0xe2,
+        0x20, 0x08, 0x00,
+    ];
+    assert_eq!(&r[..want.len()], &want[..]);
+}
+
+#[test]
+fn align_is_the_last_alignment_asked_for_and_a_section_has_its_own() {
+    let r = rom(
+        ".BANK 0 SLOT 0\n.ORG 0\n.DB align()\n.ALIGN 16\n.DB align()\n.IF 0\n.ALIGN 128\n.ENDIF\n.DB align()\n.SECTION \"S\" FREE ALIGN 64\n .DB get(\"section.alignment\"), align()\n .ALIGN 8\n .DB align()\n.ENDS\n.DB align()\n",
+    );
+    // align() before any .ALIGN is 1; .ALIGN 16 pads to 16; the section (ALIGN 64) is at 64
+    // and holds 64, 16 and 8.
+    assert_eq!((r[0], r[0x10], r[0x11]), (1, 0x10, 0x10));
+    assert_eq!(&r[0x40..0x42], &[0x40, 0x10]);
+    assert_eq!(r[0x48], 8);
+    // The code after the section is at 0x12 plus the section's 9 bytes.
+    assert_eq!(r[0x1b], 8);
+}

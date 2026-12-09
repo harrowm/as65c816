@@ -101,6 +101,24 @@ impl Lowerer<'_> {
                     self.wla_flush(plain, current);
                 }
             }
+            // The state of the assembler where the define is (`.DEFINE w accu()`): kept as the
+            // value it has there.
+            None if [
+                "wla_accu",
+                "wla_index",
+                "wla_align",
+                "wla_section_alignment",
+            ]
+            .iter()
+            .any(|f| value.contains(f)) =>
+            {
+                self.wla.fresh_defines += 1;
+                let fresh = format!("wla_def{}_{name}", self.wla.fresh_defines);
+                if let Some(expr) = self.wla_expr(id, line, value) {
+                    self.wla_item(plain, line, Item::Assign(fresh.clone(), expr), current);
+                }
+                self.wla.text_defines.insert(name.to_string(), fresh);
+            }
             None => {
                 // Not a number yet (an address, `CADDR`): the name stands for the text, which is
                 // worked out where the name is used, as the real tool does.
