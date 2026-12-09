@@ -19,9 +19,11 @@ use crate::encode::encode;
 use crate::expr::{BinOp, Env, EvalError, Expr};
 use crate::layout::Layout;
 use crate::lower::{
-    Candidate, DataItem, Index, IndirectKind, Instr, Item, LinkKind, Loc, MessagePiece, Operand,
-    ParseCache, RomItem, SourceFile, Stmt, lower,
+    Candidate, DataItem, Index, IndirectKind, Instr, Item, LinkKind, Loc, Lowered, MessagePiece,
+    Operand, ParseCache, RomItem, SourceFile, Stmt, lower,
 };
+
+mod sections;
 use crate::object::{AddrSize, Ex, Export, Import, Object, Reloc, RelocKind, Section};
 use crate::opcodes_ext::Force;
 use crate::output::Image;
@@ -59,6 +61,8 @@ struct Config {
     profile: Profile,
     /// Segments whose bytes stay out of the image (see `Layout::uninitialised`).
     uninitialised: std::rc::Rc<HashSet<String>>,
+    /// Where the last pass's sections went (WLA-DX's dialect).
+    placed: std::rc::Rc<Vec<crate::placement::Placed>>,
 }
 
 /// What to assemble for.
@@ -263,6 +267,16 @@ fn assemble_once(
     cache: &mut ParseCache,
 ) -> (Assembly, Option<HashMap<usize, i64>>) {
     let lowered = lower(entry, loader, sink, &options.defines, probes, cache);
+    lay_out(entry, lowered, sink, options)
+}
+
+/// Lay out what was read: the passes, then the output.
+fn lay_out(
+    entry: &str,
+    lowered: Lowered,
+    sink: &mut dyn DiagnosticSink,
+    options: &Options,
+) -> (Assembly, Option<HashMap<usize, i64>>) {
     let mut result = Assembly {
         image: Image::new(),
         symbols: BTreeMap::new(),
@@ -303,6 +317,7 @@ fn assemble_once(
                 .map(|l| l.uninitialised.clone())
                 .unwrap_or_default(),
         ),
+        placed: std::rc::Rc::new(Vec::new()),
     };
     let mut config = config;
     let stmts = lowered.stmts;
@@ -330,7 +345,14 @@ fn assemble_once(
         let free_settled = free == config.free;
         let moved = free.pos != config.free.pos;
         config.free = free;
-        settled = free_settled && pass.symbols == symbols && !pass.grew && pass.sizes == sizes;
+        let placed = std::rc::Rc::new(pass.sec.plan().unwrap_or_default());
+        let placed_settled = placed == config.placed;
+        config.placed = placed;
+        settled = free_settled
+            && placed_settled
+            && pass.symbols == symbols
+            && !pass.grew
+            && pass.sizes == sizes;
         symbols = pass.symbols;
         sizes = pass.sizes;
         if moved {
@@ -368,6 +390,15 @@ fn assemble_once(
             "internal error: the final pass changed the layout",
         ));
         result.errors += 1;
+    }
+    if let Err(problems) = last.sec.plan() {
+        for problem in problems {
+            sink.report(Diagnostic::error("E0023", problem.to_string()));
+            result.errors += 1;
+        }
+    }
+    if last.sec.active() {
+        result.rom = Some(last.sec.take_rom());
     }
     result.image = last.image;
     if let Some(mut object) = last.object_out {
@@ -465,6 +496,8 @@ struct Pass<'a> {
     object: bool,
     /// What the back end does differently for the language that was read.
     profile: Profile,
+    /// Banks, slots and sections (WLA-DX's dialect).
+    sec: sections::SectionState,
     /// asar's `base`: how far the addresses the program sees are from where the bytes go. And
     /// the positions `pushpc` saved.
     shift: i64,
@@ -585,6 +618,7 @@ impl<'a> Pass<'a> {
             rom,
             free,
             uninitialised,
+            placed,
         } = config;
         let mut pass = Pass {
             cpu,
@@ -658,6 +692,7 @@ impl<'a> Pass<'a> {
             symex: HashMap::new(),
             object_out: None,
             reloc_sites: Vec::new(),
+            sec: sections::SectionState::new(placed),
         };
         pass.widths = vec![(true, true); stmts.len()];
         if profile.track_widths {
@@ -1018,6 +1053,9 @@ impl<'a> Pass<'a> {
         self.counters[0] += bytes.len() as i64;
         if self.object {
             self.secs[self.cur].bytes.extend_from_slice(bytes);
+        } else if self.sec.active() {
+            self.emit_banked(bytes, loc);
+            return;
         } else if self.profile.patch_rom {
             // asar patches a ROM file: each byte goes where the memory map says. (Where a bank of
             // a LoROM-like map ends, the next one starts at its $8000.)
@@ -1156,6 +1194,7 @@ impl<'a> Pass<'a> {
                 loc,
             ),
             Item::Rom(item) => self.rom_item(item, loc),
+            Item::Section(item) => self.section_item(item, loc),
             Item::Warnings(off) => self.warn_off.clone_from(off),
             Item::Message { warn, pieces } => {
                 if self.last && (!warn || self.warns("wwarn_command")) {

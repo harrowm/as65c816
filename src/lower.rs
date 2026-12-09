@@ -265,6 +265,50 @@ pub(crate) enum LinkKind {
     Global,
 }
 
+/// A section as the source declares it (WLA-DX's `.SECTION`): see [`crate::placement`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SectionDecl {
+    pub name: String,
+    pub kind: crate::placement::Kind,
+    /// `None`: the bank (or slot) in force when the section starts.
+    pub bank: Option<u32>,
+    pub slot: Option<u32>,
+    /// `ORG` (an offset in the bank) or `ORGA` (a CPU address, when `org_is_address`).
+    pub org: Option<Expr>,
+    pub org_is_address: bool,
+    pub align: u32,
+    pub offset: u32,
+    pub priority: i32,
+    /// A `.RAMSECTION`: it has addresses and no bytes.
+    pub ram: bool,
+    /// `RETURNORG`: when it ends, go back to where it started.
+    pub return_org: bool,
+}
+
+/// What a memory-mapped ROM (WLA-DX's dialect) needs: the map, where code goes and the sections.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(dead_code)] // until the WLA-DX front end makes them (plan_wla.md, W6)
+pub(crate) enum SectionItem {
+    /// `.MEMORYMAP` with `.ROMBANKS`: the slots and the banks.
+    Map(crate::placement::MemoryMap),
+    /// `.BANK n [SLOT m]`: code that follows (outside a section) is in this bank, from its start.
+    Bank {
+        bank: u32,
+        slot: Option<u32>,
+    },
+    /// `.SLOT n`.
+    Slot(u32),
+    /// `.BASE n`: the byte added to the bank number in a label's bank byte.
+    Base(u32),
+    /// `.ORG` (an offset in the bank) or `.ORGA` (a CPU address in the slot).
+    Org {
+        org: Expr,
+        is_address: bool,
+    },
+    Begin(SectionDecl),
+    End,
+}
+
 /// The items only asar's dialect makes: where code goes in a ROM and how it is mapped, free space,
 /// and the settings that go with them.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -368,6 +412,9 @@ pub(crate) enum Item {
     Instr(Instr),
     /// What patching a ROM needs (asar's dialect): see [`RomItem`].
     Rom(RomItem),
+    /// What WLA-DX's dialect makes: banks, slots and sections.
+    #[allow(dead_code)] // until the WLA-DX front end makes it
+    Section(SectionItem),
 }
 
 /// asar's `arch spc700-inline`: SPC code in the middle of a 65816 program, in blocks.

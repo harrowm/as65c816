@@ -287,3 +287,19 @@ independent and can be done in either order.
   is. **Decisions on unverified details:** sections are processed by priority, then size
   (biggest first), then source order, whatever their kind (matches the manual and every probe);
   `SEMISUBFREE` means "ends by the org". `ALIGN`/`OFFSET` are measured on the CPU address.
+* **W3 done.** `Item::Section(SectionItem)` (`Map`, `Bank`, `Slot`, `Base`, `Org{is_address}`,
+  `Begin(SectionDecl)`, `End`); pass side in `src/asm/sections.rs` (`SectionState`). A pass lays
+  out at the places the *previous* pass's `placement::place` gave (a guess the first time) and
+  measures each section; `lay_out` loops until the places stop changing (`Config::placed`), like
+  growing instructions. **Decisions:** (1) bytes go to a ROM vector in `Assembly::rom` (padded to
+  the map's size), not the sparse `Image`; the existing `emit` gets one new branch
+  (`sec.active()`), other dialects untouched. (2) Code after `.BANK`/`.ORG` outside any section is
+  a nameless FORCE section, so free sections keep clear of it; code with no `.ORG` or section is
+  an error (E0023). (3) A label's value is `((base + bank) << 16) | slot_start + org` (verified on
+  the real tool, `.BASE` included); `:label` (bank number) is the front end's, W5. (4) RAM sections
+  are placed by the same packer in banks of their own as big as the biggest slot, and emit no
+  bytes. (5) `RETURNORG` returns to a loose section at the place code was before. (6) Nesting,
+  `.ENDS` alone, `.BANK`/`.ORG` inside a section, a missing map, overlap, no room, bank overflow
+  are errors. (7) `assemble_once` split into `lower` + `lay_out` so a hand-built `Item` list can be
+  assembled (8 tests in `sections.rs`). `SectionItem`/`Item::Section` carry `allow(dead_code)`
+  until W6 constructs them.

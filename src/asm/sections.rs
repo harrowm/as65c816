@@ -1,0 +1,551 @@
+//! The pass's side of banks, slots and sections (WLA-DX's dialect). A pass lays code out where the
+//! *previous* pass's placement put each section (a guess, the first time), and measures how big
+//! each one came out; [`SectionState::plan`] then asks the placer for new places, and the passes
+//! go round until the places stop changing, as they do for instructions that grow.
+//!
+//! Code outside any section (after `.BANK` and `.ORG`) is a nameless section forced to that place,
+//! so that free sections keep clear of it.
+
+use std::rc::Rc;
+
+use super::{Loc, Pass};
+use crate::lower::{SectionDecl, SectionItem};
+use crate::placement::{self, Kind, MemoryMap, PlaceError, Placed};
+
+/// One section found in the program, with the size it came out at.
+struct Found {
+    section: placement::Section,
+    ram: bool,
+}
+
+pub(super) struct SectionState {
+    map: Option<MemoryMap>,
+    bank: u32,
+    slot: u32,
+    base: u32,
+    /// Where the last pass put each section, in the order they appear.
+    placed: Rc<Vec<Placed>>,
+    found: Vec<Found>,
+    /// The section being filled (an index into `found`), and the address it started at.
+    open: Option<(usize, i64)>,
+    /// Is the section being filled a `.RAMSECTION`?
+    ram: bool,
+    /// `RETURNORG` was asked for: where the code outside sections goes on from (bank, slot, offset).
+    returning: Option<(u32, u32, i64)>,
+    /// The ROM image: every bank, in order.
+    rom: Vec<u8>,
+    /// Code with nowhere to go has been reported.
+    reported: bool,
+}
+
+impl SectionState {
+    pub(super) fn new(placed: Rc<Vec<Placed>>) -> Self {
+        SectionState {
+            map: None,
+            bank: 0,
+            slot: 0,
+            base: 0,
+            placed,
+            found: Vec::new(),
+            open: None,
+            ram: false,
+            returning: None,
+            rom: Vec::new(),
+            reported: false,
+        }
+    }
+
+    /// Is there a memory map (so that bytes go by bank and section)?
+    pub(super) fn active(&self) -> bool {
+        self.map.is_some()
+    }
+
+    /// Is a named section open (rather than just code after `.ORG`)?
+    fn in_section(&self) -> bool {
+        self.open
+            .is_some_and(|(i, _)| !self.found[i].section.name.is_empty())
+    }
+
+    /// The places for the sections found by this pass. ROM sections go in the ROM banks; RAM ones
+    /// in banks of their own, each as big as the biggest slot.
+    pub(super) fn plan(&self) -> Result<Vec<Placed>, Vec<PlaceError>> {
+        let Some(map) = &self.map else {
+            return Ok(Vec::new());
+        };
+        let all = 0..self.found.len();
+        let rom: Vec<usize> = all.clone().filter(|&i| !self.found[i].ram).collect();
+        let ram: Vec<usize> = all.filter(|&i| self.found[i].ram).collect();
+        let mut out = vec![None; self.found.len()];
+        let mut errors = Vec::new();
+        let ram_banks = ram
+            .iter()
+            .map(|&i| self.found[i].section.bank as usize + 1)
+            .max()
+            .unwrap_or(0);
+        let ram_map = MemoryMap {
+            slots: map.slots.clone(),
+            default_slot: map.default_slot,
+            bank_sizes: vec![map.slots.iter().map(|s| s.size).max().unwrap_or(0); ram_banks],
+        };
+        for (which, using) in [(&rom, map), (&ram, &ram_map)] {
+            let sections: Vec<placement::Section> = which
+                .iter()
+                .map(|&i| self.found[i].section.clone())
+                .collect();
+            match placement::place(using, &sections) {
+                Ok(placed) => {
+                    for (&i, p) in which.iter().zip(placed) {
+                        out[i] = Some(p);
+                    }
+                }
+                Err(e) => errors.extend(e),
+            }
+        }
+        if errors.is_empty() {
+            Ok(out.into_iter().flatten().collect())
+        } else {
+            Err(errors)
+        }
+    }
+
+    /// The finished ROM, padded to the size the memory map gives.
+    pub(super) fn take_rom(&mut self) -> Vec<u8> {
+        let total: u64 = self
+            .map
+            .as_ref()
+            .map_or(0, |m| m.bank_sizes.iter().map(|&s| u64::from(s)).sum());
+        let mut rom = std::mem::take(&mut self.rom);
+        rom.resize(total as usize, 0);
+        rom
+    }
+}
+
+impl Pass<'_> {
+    /// Put the program counter where `bank`, `slot` and `org` are, and the file offset behind it.
+    fn go_to(&mut self, bank: u32, slot: u32, org: i64) {
+        let Some(map) = &self.sec.map else { return };
+        let start = map.slot(slot).map_or(0, |s| i64::from(s.start));
+        let address = ((i64::from(self.sec.base) + i64::from(bank)) << 16) | (start + org);
+        let file = map.rom_offset(bank, org as u32).map_or(0, |o| o as i64);
+        self.pc = address;
+        self.shift = address - file;
+        self.region_start = address;
+    }
+
+    /// Close the section (or the stretch of code outside one) that is open, recording its size.
+    fn close_section(&mut self) {
+        if let Some((index, start)) = self.sec.open.take() {
+            let size = (self.pc - start).max(0);
+            self.sec.found[index].section.size = size as u32;
+        }
+    }
+
+    /// Open a section and start laying out where it is placed.
+    fn open_section(&mut self, section: placement::Section, ram: bool) {
+        let index = self.sec.found.len();
+        let (bank, slot, org) = match self.sec.placed.get(index) {
+            Some(p) => (p.bank, p.slot, i64::from(p.org)),
+            None => (section.bank, section.slot, i64::from(section.org)),
+        };
+        self.sec.found.push(Found { section, ram });
+        self.sec.ram = ram;
+        self.go_to(bank, slot, org);
+        self.sec.open = Some((index, self.pc));
+    }
+
+    /// Start code outside a section, forced to this place.
+    fn open_loose(&mut self, bank: u32, slot: u32, org: u32) {
+        let mut section = placement::Section::new("", 0, Kind::Force);
+        section.bank = bank;
+        section.slot = slot;
+        section.org = org;
+        self.open_section(section, false);
+    }
+
+    pub(super) fn section_item(&mut self, item: &SectionItem, loc: Loc) {
+        match item {
+            SectionItem::Map(map) => {
+                self.sec.slot = map.default_slot;
+                self.sec.map = Some(map.clone());
+            }
+            _ if self.sec.map.is_none() => self.error(
+                "E0023",
+                "a memory map (`.MEMORYMAP`) must come before banks and sections",
+                loc,
+            ),
+            SectionItem::Base(base) => self.sec.base = *base,
+            SectionItem::Slot(slot) => self.sec.slot = *slot,
+            SectionItem::Bank { .. } | SectionItem::Org { .. } if self.sec.in_section() => {
+                self.error(
+                    "E0023",
+                    "`.BANK` and `.ORG` are not allowed inside a section",
+                    loc,
+                );
+            }
+            SectionItem::Bank { bank, slot } => {
+                self.close_section();
+                self.sec.bank = *bank;
+                if let Some(slot) = slot {
+                    self.sec.slot = *slot;
+                }
+            }
+            SectionItem::Org { org, is_address } => {
+                let Some((value, _)) = self.eval(org, loc) else {
+                    return;
+                };
+                self.close_section();
+                let Some(slot) = self.sec.map.as_ref().and_then(|m| m.slot(self.sec.slot)) else {
+                    self.error(
+                        "E0023",
+                        format!("slot {} does not exist", self.sec.slot),
+                        loc,
+                    );
+                    return;
+                };
+                let offset = if *is_address {
+                    value - i64::from(slot.start)
+                } else {
+                    value
+                };
+                if offset < 0 {
+                    self.error("E0012", format!("`.ORG` {value} is before the slot"), loc);
+                    return;
+                }
+                self.open_loose(self.sec.bank, self.sec.slot, offset as u32);
+            }
+            SectionItem::Begin(decl) => self.begin_section(decl, loc),
+            SectionItem::End => {
+                if !self.sec.in_section() {
+                    self.error("E0023", "`.ENDS` without a `.SECTION`", loc);
+                    return;
+                }
+                self.close_section();
+                if let Some((bank, slot, org)) = self.sec.returning.take() {
+                    self.sec.bank = bank;
+                    self.sec.slot = slot;
+                    self.open_loose(bank, slot, org as u32);
+                }
+            }
+        }
+    }
+
+    fn begin_section(&mut self, decl: &SectionDecl, loc: Loc) {
+        if self.sec.in_section() {
+            self.error("E0023", "sections cannot be nested", loc);
+            return;
+        }
+        // Where the code outside sections has got to, for RETURNORG.
+        let resume = self.sec.open.map(|(i, start)| {
+            let f = &self.sec.found[i].section;
+            (f.bank, f.slot, i64::from(f.org) + (self.pc - start))
+        });
+        self.close_section();
+        let bank = decl.bank.unwrap_or(self.sec.bank);
+        let slot = decl.slot.unwrap_or(self.sec.slot);
+        let Some(slot_info) = self.sec.map.as_ref().and_then(|m| m.slot(slot)) else {
+            self.error("E0023", format!("slot {slot} does not exist"), loc);
+            return;
+        };
+        let mut section = placement::Section::new(&decl.name, 0, decl.kind.clone());
+        section.bank = bank;
+        section.slot = slot;
+        section.align = decl.align;
+        section.offset = decl.offset;
+        section.priority = decl.priority;
+        if let Some(org) = &decl.org {
+            let Some((value, _)) = self.eval(org, loc) else {
+                return;
+            };
+            let offset = if decl.org_is_address {
+                value - i64::from(slot_info.start)
+            } else {
+                value
+            };
+            if offset < 0 {
+                self.error(
+                    "E0012",
+                    format!("section \"{}\" starts before its slot", decl.name),
+                    loc,
+                );
+                return;
+            }
+            section.org = offset as u32;
+        }
+        self.sec.returning = if decl.return_org { resume } else { None };
+        self.open_section(section, decl.ram);
+    }
+
+    /// Put bytes where the section (or the code outside any) is, in the ROM.
+    pub(super) fn emit_banked(&mut self, bytes: &[u8], loc: Loc) {
+        let advance = bytes.len() as i64;
+        if self.sec.open.is_none() {
+            if !self.sec.reported && self.last {
+                self.sec.reported = true;
+                self.error(
+                    "E0023",
+                    "code outside a section needs a `.BANK` and `.ORG` (or a `.SECTION`) first",
+                    loc,
+                );
+            }
+        } else if !self.sec.ram && self.last {
+            let file = self.pc - self.shift;
+            if self.past_bank(file, advance) {
+                self.error(
+                    "E0018",
+                    format!("the code at ${:06X} goes past the end of its bank", self.pc),
+                    loc,
+                );
+            } else {
+                let at = file as usize;
+                if self.sec.rom.len() < at + bytes.len() {
+                    self.sec.rom.resize(at + bytes.len(), 0);
+                }
+                self.sec.rom[at..at + bytes.len()].copy_from_slice(bytes);
+            }
+        }
+        if self.last && !bytes.is_empty() && !self.sec.ram {
+            let address = u32::try_from(self.pc).unwrap_or(u32::MAX);
+            self.listing.push(super::ListEntry {
+                loc,
+                address,
+                bytes: bytes.to_vec(),
+                cycles: self.pending_cycles.take(),
+            });
+        }
+        self.pc += advance;
+    }
+
+    /// Would `len` bytes at this file offset not fit in the bank it is in?
+    fn past_bank(&self, file: i64, len: i64) -> bool {
+        let Some(map) = &self.sec.map else {
+            return true;
+        };
+        match u64::try_from(file).ok().and_then(|f| map.bank_of(f)) {
+            Some((bank, _)) => {
+                let end =
+                    map.bank_start(bank).unwrap_or(0) + u64::from(map.bank_sizes[bank as usize]);
+                file + len > end as i64
+            }
+            None => true,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::diag::{Diagnostics, FileId};
+    use crate::expr::Expr;
+    use crate::lower::{Item, Lowered, Stmt};
+    use crate::placement::MemoryMap;
+
+    fn loc() -> Loc {
+        Loc {
+            file: FileId(0),
+            range: Default::default(),
+        }
+    }
+
+    fn num(n: i64) -> Expr {
+        Expr::Num {
+            value: n,
+            digits: None,
+        }
+    }
+
+    fn decl(name: &str, kind: Kind) -> SectionDecl {
+        SectionDecl {
+            name: name.to_string(),
+            kind,
+            bank: None,
+            slot: None,
+            org: None,
+            org_is_address: false,
+            align: 0,
+            offset: 0,
+            priority: 0,
+            ram: false,
+            return_org: false,
+        }
+    }
+
+    fn items(list: Vec<Item>) -> Vec<Stmt> {
+        list.into_iter()
+            .map(|item| Stmt { loc: loc(), item })
+            .collect()
+    }
+
+    type Built = (Vec<u8>, std::collections::BTreeMap<String, i64>);
+
+    /// Assemble a hand-built program; the ROM, or the messages.
+    fn run(list: Vec<Item>) -> Result<Built, Vec<String>> {
+        let lowered = Lowered {
+            files: Vec::new(),
+            stmts: items(list),
+            errors: 0,
+        };
+        let mut sink = Diagnostics::new();
+        let (assembly, _) =
+            super::super::lay_out("t", lowered, &mut sink, &super::super::Options::default());
+        let messages: Vec<String> = sink.into_vec().into_iter().map(|d| d.message).collect();
+        if assembly.errors > 0 {
+            return Err(messages);
+        }
+        Ok((assembly.rom.expect("a rom"), assembly.symbols))
+    }
+
+    fn map() -> Item {
+        Item::Section(SectionItem::Map(MemoryMap::uniform(2, 0x100, 0x8000)))
+    }
+
+    fn sec(i: SectionItem) -> Item {
+        Item::Section(i)
+    }
+
+    #[test]
+    fn force_and_free_sections_land_where_the_placer_puts_them() {
+        let mut a = decl("A", Kind::Force);
+        a.org = Some(num(0x10));
+        let rom = run(vec![
+            map(),
+            sec(SectionItem::Begin(a)),
+            Item::Bytes(vec![1, 1]),
+            sec(SectionItem::End),
+            sec(SectionItem::Begin(decl("B", Kind::Free))),
+            Item::Label("start".into()),
+            Item::Bytes(vec![2; 0x12]),
+            sec(SectionItem::End),
+        ])
+        .unwrap();
+        let (bytes, symbols) = rom;
+        assert_eq!(bytes.len(), 0x200);
+        assert_eq!(&bytes[..4], &[0, 0, 0, 0]);
+        assert_eq!(&bytes[0x10..0x12], &[1, 1]);
+        // B (18 bytes) cannot fit before A at $10, so it goes after it.
+        assert_eq!(&bytes[0x12..0x24], &[2; 0x12]);
+        assert_eq!(symbols["start"], 0x8012);
+    }
+
+    #[test]
+    fn code_after_bank_and_org_is_forced_and_the_bank_shows_in_the_address() {
+        let (bytes, symbols) = run(vec![
+            map(),
+            sec(SectionItem::Bank {
+                bank: 1,
+                slot: None,
+            }),
+            sec(SectionItem::Org {
+                org: num(0x20),
+                is_address: false,
+            }),
+            Item::Label("here".into()),
+            Item::Bytes(vec![9]),
+            sec(SectionItem::Org {
+                org: num(0x8040),
+                is_address: true,
+            }),
+            Item::Label("there".into()),
+            Item::Bytes(vec![8]),
+        ])
+        .unwrap();
+        assert_eq!(bytes[0x100 + 0x20], 9);
+        assert_eq!(bytes[0x100 + 0x40], 8);
+        assert_eq!(symbols["here"], 0x01_8020);
+        assert_eq!(symbols["there"], 0x01_8040);
+    }
+
+    #[test]
+    fn base_adds_to_the_bank_byte_and_returnorg_goes_back() {
+        let mut ret = decl("R", Kind::Free);
+        ret.return_org = true;
+        let (bytes, symbols) = run(vec![
+            map(),
+            sec(SectionItem::Base(0x80)),
+            sec(SectionItem::Bank {
+                bank: 1,
+                slot: None,
+            }),
+            sec(SectionItem::Org {
+                org: num(0x10),
+                is_address: false,
+            }),
+            Item::Bytes(vec![1]),
+            sec(SectionItem::Begin(ret)),
+            Item::Label("r".into()),
+            Item::Bytes(vec![7]),
+            sec(SectionItem::End),
+            Item::Bytes(vec![2]),
+        ])
+        .unwrap();
+        // Code goes on after the 1 at $10; the free section took the lowest room in bank 1 ($0).
+        assert_eq!(&bytes[0x110..0x112], &[1, 2]);
+        assert_eq!(bytes[0x100], 7);
+        assert_eq!(symbols["r"], 0x81_8000);
+    }
+
+    #[test]
+    fn ram_sections_have_addresses_and_no_bytes() {
+        let mut ram = decl("vars", Kind::Free);
+        ram.ram = true;
+        let (bytes, symbols) = run(vec![
+            map(),
+            sec(SectionItem::Begin(ram)),
+            Item::Label("v".into()),
+            Item::Bytes(vec![0xAA; 4]),
+            Item::Label("w".into()),
+            sec(SectionItem::End),
+        ])
+        .unwrap();
+        assert!(bytes.iter().all(|&b| b == 0));
+        assert_eq!(symbols["w"] - symbols["v"], 4);
+    }
+
+    #[test]
+    fn mistakes_are_reported() {
+        let err = |list| run(list).unwrap_err().join("|");
+        assert!(
+            err(vec![sec(SectionItem::Bank {
+                bank: 0,
+                slot: None
+            })])
+            .contains("memory map")
+        );
+        assert!(err(vec![map(), Item::Bytes(vec![1])]).contains("outside a section"));
+        assert!(err(vec![map(), sec(SectionItem::End)]).contains("`.ENDS`"));
+        assert!(
+            err(vec![
+                map(),
+                sec(SectionItem::Begin(decl("A", Kind::Free))),
+                sec(SectionItem::Begin(decl("B", Kind::Free))),
+            ])
+            .contains("nested")
+        );
+        let mut a = decl("A", Kind::Force);
+        a.org = Some(num(0));
+        let mut b = decl("B", Kind::Force);
+        b.org = Some(num(2));
+        assert!(
+            err(vec![
+                map(),
+                sec(SectionItem::Begin(a)),
+                Item::Bytes(vec![1; 4]),
+                sec(SectionItem::End),
+                sec(SectionItem::Begin(b)),
+                Item::Bytes(vec![1]),
+                sec(SectionItem::End),
+            ])
+            .contains("overlap")
+        );
+        let mut big = decl("Big", Kind::Force);
+        big.org = Some(num(0xFE));
+        assert!(
+            err(vec![
+                map(),
+                sec(SectionItem::Begin(big)),
+                Item::Bytes(vec![1; 4]),
+                sec(SectionItem::End),
+            ])
+            .contains("does not fit")
+        );
+    }
+}
