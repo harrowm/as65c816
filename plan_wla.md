@@ -371,3 +371,8 @@ independent and can be done in either order.
   the bank rule for label arithmetic (WLA's labels are 16-bit slot addresses in arithmetic; the bank
   is separate and only joins in a 24-bit use: our labels carry it, which `bank_number` shows).
   These are each a self-contained addition and are listed in the final section as follow-ups.
+* **W9 done.** `examples/wla-snes/main.s` (builds byte-identical to the real `wla-65816` + `wlalink`, and is
+  tested), CLI test for `--dialect wla` (and the clash with `--asar`), `docs/adding-a-dialect.md` table row,
+  README section. Decision: no golden-hash entry, since the example is checked against a computed
+  checksum in `tests/wla_rom.rs` instead. All phases W0-W9 are complete; the unimplemented items are
+  those listed in the W7 entry.

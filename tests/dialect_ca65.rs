@@ -133,6 +133,8 @@ fn the_dialect_flag_names_a_dialect_and_agrees_with_asar() {
     };
     assert!(run(&["--dialect", "ca65"]).status.success());
     assert!(run(&["--dialect", "native"]).status.success());
+    let clash_wla = run(&["--dialect", "wla", "--asar"]);
+    assert_eq!(clash_wla.status.code(), Some(2));
     let bad = run(&["--dialect", "tasm"]);
     assert!(!bad.status.success());
     assert!(String::from_utf8_lossy(&bad.stderr).contains("not a dialect"));

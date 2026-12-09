@@ -328,3 +328,53 @@ fn space_separated_data_items() {
     let r = rom(".BANK 0\n.ORG 0\n.db $00 $01 2+3 $04\n");
     assert_eq!(&r[..4], &[0, 1, 5, 4]);
 }
+
+#[test]
+fn the_wla_example_builds_a_valid_snes_rom() {
+    let source = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/wla-snes/main.s"),
+    )
+    .unwrap();
+    let r = build(&source).unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(r.len(), 0x10000);
+    assert_eq!(&r[0x7FC0..0x7FCE], b"WLA RED SCREEN");
+    assert_eq!(r[0x7FD5], 0x20); // LoROM, slow
+    // The reset vector points at `Start`, the first byte of bank 0 ($8000), which is `sei`.
+    assert_eq!(&r[0x7FFC..0x7FFE], &[0x00, 0x80]);
+    assert_eq!(r[0], 0x78);
+    // The checksum is the sum of every byte, with its own fields counted as $FFFF and $0000.
+    let stored = u16::from_le_bytes([r[0x7FDE], r[0x7FDF]]);
+    let mut image = r.clone();
+    image[0x7FDC..0x7FE0].copy_from_slice(&[0xFF, 0xFF, 0, 0]);
+    let sum: u32 = image.iter().map(|&b| u32::from(b)).sum();
+    assert_eq!(u32::from(stored), sum & 0xFFFF);
+}
+
+#[test]
+fn the_command_line_builds_a_wla_program_to_a_rom_file() {
+    use assert_cmd::Command;
+    let dir = std::env::temp_dir().join(format!("as65-wla-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = dir.join("t.s");
+    std::fs::write(&source, format!("{MAP}.BANK 0\n.ORG 0\n.db 1,2,3\n")).unwrap();
+    let out = dir.join("t.rom");
+    let run = |dialect: &str| {
+        Command::cargo_bin("as65c816")
+            .unwrap()
+            .arg("build")
+            .arg(&source)
+            .arg("--no-project")
+            .args(["--dialect", dialect])
+            .arg("-o")
+            .arg(&out)
+            .output()
+            .unwrap()
+    };
+    assert!(run("wla").status.success());
+    let rom = std::fs::read(&out).unwrap();
+    assert_eq!(rom.len(), 4 * 0x8000);
+    assert_eq!(&rom[..3], &[1, 2, 3]);
+    // The same text is not a program in native syntax.
+    assert!(!run("native").status.success());
+    std::fs::remove_dir_all(&dir).ok();
+}
