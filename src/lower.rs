@@ -460,7 +460,7 @@ pub(crate) fn lower(
         asar: asar::AsarState {
             anonymous: HashMap::new(),
             defines: HashMap::new(),
-            asar_macros: HashMap::new(),
+            macros: HashMap::new(),
             functions: HashMap::new(),
             fill_pattern: vec![0],
             pad_pattern: vec![0],
@@ -473,7 +473,7 @@ pub(crate) fn lower(
             ns_saved: Vec::new(),
             mapper: crate::rom::Mapper::default(),
             sublabels: Vec::new(),
-            asar_structs: HashMap::new(),
+            structs: HashMap::new(),
             char_table: HashMap::new(),
             xkas: false,
             macro_calls: 0,
@@ -3306,7 +3306,7 @@ impl Lowerer<'_> {
             ("sizeof" | "objectsize", 1) => {
                 let key = text_of(self, &args[0])?;
                 let key = key.trim();
-                let Some(&(_, size, object)) = self.asar.asar_structs.get(key) else {
+                let Some(&(_, size, object)) = self.asar.structs.get(key) else {
                     self.error("E0003", format!("there is no struct `{key}`"), Some(loc));
                     return None;
                 };

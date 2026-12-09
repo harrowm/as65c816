@@ -7,11 +7,27 @@
 /// The language a source file is written in.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Dialect {
-    /// This assembler's own syntax, a superset of ca65's (dotted or dotless directives).
+    /// This assembler's own syntax: ca65's plus our additions (dotless directives, `.assume`,
+    /// `.test`, `struct`/`repeat` spellings).
     #[default]
     Native,
+    /// Strictly ca65's: dotted directives only, and none of our additions.
+    Ca65,
     /// asar's: labels need their colon, directives have no dot, `!defines`, free space, patching.
     Asar,
+}
+
+impl std::str::FromStr for Dialect {
+    type Err = String;
+
+    fn from_str(name: &str) -> Result<Self, String> {
+        match name.to_ascii_lowercase().as_str() {
+            "native" => Ok(Dialect::Native),
+            "ca65" => Ok(Dialect::Ca65),
+            "asar" => Ok(Dialect::Asar),
+            _ => Err(format!("`{name}` is not a dialect: native, ca65 or asar")),
+        }
+    }
 }
 
 impl Dialect {
@@ -23,6 +39,12 @@ impl Dialect {
     /// The `dotless` spelling of directives is on offer (native syntax only).
     pub fn has_dotless_spelling(self) -> bool {
         self == Dialect::Native
+    }
+
+    /// Read as ca65 reads, with the ca65 rules for macros, scopes and expressions (the native
+    /// syntax and strict ca65, not asar).
+    pub fn is_ca65_family(self) -> bool {
+        self != Dialect::Asar
     }
 
     /// asar's `!defines` exist from the start (`!assembler`, `-D name=text`).
@@ -38,14 +60,14 @@ impl Dialect {
     /// ca65's macros: a call may leave out its last arguments, `@local` in an argument is the
     /// caller's, `.paramcount`, and `.define`d names and ca65's functions expand inside bodies.
     pub fn has_ca65_macro_rules(self) -> bool {
-        self == Dialect::Native
+        self.is_ca65_family()
     }
 
     /// The text put in front of a directive when one is written out in source (`.db`): ca65 has a
     /// dot, asar none.
     pub fn directive_prefix(self) -> &'static str {
         match self {
-            Dialect::Native => ".",
+            Dialect::Native | Dialect::Ca65 => ".",
             Dialect::Asar => "",
         }
     }
@@ -73,7 +95,7 @@ impl Dialect {
     /// Native rules for floating point in an expression (`sin`, `pi`; results cut toward zero
     /// unless a whole number give or take rounding), in place of asar's.
     pub fn has_ca65_float_math(self) -> bool {
-        self == Dialect::Native
+        self.is_ca65_family()
     }
 
     /// The differences in how a line is read into a syntax tree.
@@ -295,6 +317,7 @@ impl Dialect {
     pub fn directive_groups(self) -> &'static [DirectiveGroup] {
         match self {
             Dialect::Native => &[DirectiveGroup::Base, DirectiveGroup::Ours],
+            Dialect::Ca65 => &[DirectiveGroup::Base],
             Dialect::Asar => &[
                 DirectiveGroup::Base,
                 DirectiveGroup::Ours,
@@ -330,7 +353,7 @@ impl Dialect {
     /// The back end's behaviour for this dialect.
     pub fn profile(self) -> Profile {
         match self {
-            Dialect::Native => Profile {
+            Dialect::Native | Dialect::Ca65 => Profile {
                 patch_rom: false,
                 track_widths: true,
                 size_by_spelling: false,

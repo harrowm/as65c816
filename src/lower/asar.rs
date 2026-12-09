@@ -18,7 +18,7 @@ pub(super) struct AsarState {
     pub(super) spc_count: usize,
     /// asar's `!defines` (text), `macro`s and `function`s.
     pub(super) defines: HashMap<String, String>,
-    pub(super) asar_macros: HashMap<String, asar::AsarMacro>,
+    pub(super) macros: HashMap<String, asar::AsarMacro>,
     pub(super) functions: HashMap<String, (Vec<String>, String)>,
     /// asar's `fillbyte`/`fillword`/... and `padbyte`/...: the bytes `fill` and `pad` repeat.
     pub(super) fill_pattern: Vec<u8>,
@@ -37,7 +37,7 @@ pub(super) struct AsarState {
     pub(super) mapper: crate::rom::Mapper,
     pub(super) sublabels: Vec<String>,
     /// asar's structs: name -> (where the next one extends from, size, size with the extensions).
-    pub(super) asar_structs: HashMap<String, (i64, i64, i64)>,
+    pub(super) structs: HashMap<String, (i64, i64, i64)>,
     pub(super) cur_struct: Option<asar::AsarStruct>,
     /// asar's character table (`'a' = $01`), and the ones `pushtable` saved.
     pub(super) char_table: HashMap<char, i64>,
@@ -400,7 +400,7 @@ impl Lowerer<'_> {
 
     /// `name[index].member` of a struct: the member's address plus `index` objects.
     fn expand_struct_index(&self, text: &str) -> Option<String> {
-        if self.asar.asar_structs.is_empty() || !text.contains('[') {
+        if self.asar.structs.is_empty() || !text.contains('[') {
             return None;
         }
         let bytes = text.as_bytes();
@@ -416,7 +416,7 @@ impl Lowerer<'_> {
                     s -= 1;
                 }
                 let key = &text[s..i];
-                if let Some(&(_, _, object)) = self.asar.asar_structs.get(key) {
+                if let Some(&(_, _, object)) = self.asar.structs.get(key) {
                     // The matching bracket.
                     let mut depth = 0;
                     let mut close = None;
@@ -487,7 +487,7 @@ impl Lowerer<'_> {
                 .is_some_and(|w| w.eq_ignore_ascii_case("extends"))
             {
                 let parent = words.get(2).copied().unwrap_or("").to_string();
-                match self.asar.asar_structs.get(&parent) {
+                match self.asar.structs.get(&parent) {
                     Some(&(end, _, _)) => (format!("{parent}.{name}"), Some(parent), end),
                     None => {
                         self.error("E0003", format!("there is no struct `{parent}`"), Some(loc));
@@ -527,12 +527,12 @@ impl Lowerer<'_> {
             if let Some(s) = self.asar.cur_struct.take() {
                 let size = align * ((s.pos - s.base + align - 1) / align);
                 if let Some(parent) = &s.parent
-                    && let Some(entry) = self.asar.asar_structs.get_mut(parent)
+                    && let Some(entry) = self.asar.structs.get_mut(parent)
                     && entry.2 < entry.1 + size
                 {
                     entry.2 = entry.1 + size;
                 }
-                self.asar.asar_structs.insert(s.key, (s.pos, size, size));
+                self.asar.structs.insert(s.key, (s.pos, size, size));
             }
             return true;
         }
@@ -951,7 +951,7 @@ impl Lowerer<'_> {
         if variadic {
             params.pop();
         }
-        self.asar.asar_macros.insert(
+        self.asar.macros.insert(
             name.to_ascii_lowercase(),
             AsarMacro {
                 variadic,
@@ -1469,12 +1469,7 @@ impl Lowerer<'_> {
             Some((name, rest)) => (name.trim(), rest.trim_end().trim_end_matches(')')),
             None => (call.trim(), ""),
         };
-        let Some(def) = self
-            .asar
-            .asar_macros
-            .get(&name.to_ascii_lowercase())
-            .cloned()
-        else {
+        let Some(def) = self.asar.macros.get(&name.to_ascii_lowercase()).cloned() else {
             self.error("E0002", format!("unknown macro `{name}`"), Some(loc));
             return;
         };
@@ -1872,7 +1867,7 @@ impl Lowerer<'_> {
             (_, Some(_)) if !custom => {
                 Some("only the `custom` type of `spcblock` takes a fourth argument")
             }
-            (_, Some(name)) => match self.asar.asar_macros.get(&name.to_ascii_lowercase()) {
+            (_, Some(name)) => match self.asar.macros.get(&name.to_ascii_lowercase()) {
                 None => Some("the macro named for a custom `spcblock` does not exist"),
                 Some(m) if !m.variadic => Some(
                     "a custom `spcblock` macro must be variadic (end its arguments with `...`)",

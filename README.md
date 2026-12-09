@@ -231,6 +231,11 @@ constant, `-I dir` adds an include directory, `--error-format short` prints one 
 
 ## asar dialect
 
+`--dialect native|ca65|asar` chooses the language (native is the default; `ca65` is strictly ca65's: dotted
+directives, none of this assembler's additions; `--asar` is `--dialect asar`). The ROM-patching directives
+(`.freespace`, `.pushpc`, `.lorom`, ...) belong to asar: native and ca65 refuse them unless `--rom-directives`
+is given (native only). To add a dialect, see `docs/adding-a-dialect.md`.
+
 `--asar` reads asar's language and patches a ROM the way asar does (`Options::rom` is the ROM to
 patch; `Assembly::rom` is the result, and `build` writes it). Supported: directives without a dot,
 `!defines` (text, `#=` math, `?=`, `+=`), `if`/`elseif`/`else`, `while`, `for`, `macro` (including

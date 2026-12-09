@@ -223,6 +223,10 @@ struct BuildArgs {
     /// directives have no leading dot. Partial: see the README.
     #[arg(long)]
     asar: bool,
+    /// The language of the source: `native` (default: ca65 and our additions), `ca65` (strictly
+    /// ca65's: dotted directives, none of our additions) or `asar`. `--asar` is `--dialect asar`.
+    #[arg(long, value_parser = clap::value_parser!(as65c816::Dialect))]
+    dialect: Option<as65c816::Dialect>,
     /// Only the dotted spelling of directives, functions and operators (`.if`, `.strlen(s)`): by
     /// default the dot is optional (`if`, `strlen(s)`, `and`), and a reserved word wanted as a name
     /// is written `r#name`. Also `dotless = false` in the project file.
@@ -664,10 +668,14 @@ fn assemble_args(args: &BuildArgs) -> Result<as65c816::asm::Assembly, ExitCode> 
     }
     options.warn_unused |= args.warn_unused;
     options.rom_directives = args.rom_directives;
-    options.dialect = if args.asar {
-        as65c816::Dialect::Asar
-    } else {
-        as65c816::Dialect::Native
+    options.dialect = match (args.dialect, args.asar) {
+        (Some(dialect), false) => dialect,
+        (None, true) | (Some(as65c816::Dialect::Asar), true) => as65c816::Dialect::Asar,
+        (None, false) => as65c816::Dialect::Native,
+        (Some(_), true) => {
+            eprintln!("error: --asar and --dialect name different dialects");
+            std::process::exit(2);
+        }
     };
     if args.no_dotless {
         options.dotless = false;

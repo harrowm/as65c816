@@ -284,3 +284,27 @@ independent of each other and are done only if wanted.
   done: the language server's navigation works on the user's text with its own scanner (not on
   spans from the lowerer), so it is a separate feature, not a span problem, and asar is not
   formatted at all today (`fmt` is for native). If wanted it is its own plan.
+* **Phase 6 done (strict ca65, scoped to what is certain).** `Dialect::Ca65`: Base directives only
+  (our `Ours` family `.arch`/`.assume`/`.test`/`.endtest`/`.expect` refused with a message), dotted
+  spelling only (`has_dotless_spelling` is native-only), no ROM directives, the ca65 macro/float
+  rules (`is_ca65_family()`), the native front end and profile; `--dialect native|ca65|asar`
+  (`FromStr`), `--asar` kept and a clash is exit 2. **Decision on owner question 3:** build it, but
+  only refuse what is certainly ours. I did *not* chase "constructs ca65 rejects that native
+  accepts" beyond that (no `ca65` oracle was available here and guessing would refuse valid
+  programs): any stricter rule is added only with a test against real ca65. Test: every
+  `*-ca65.s` example builds to identical bytes with `--dialect native` and `--dialect ca65`.
+* **Phase 7 done.** `docs/adding-a-dialect.md`, README paragraph, CHANGELOG, and the redundant
+  `asar_` prefixes inside `AsarState` removed (`macros`, `structs`).
+
+## Result against the target
+
+| Target | Status |
+|---|---|
+| Native is the main path, one core `Item` list | done; back end never sees the dialect |
+| Dialect = front end (`Frontend`) | done for native/ca65/asar |
+| Semantic differences are data (`Profile`) | done; overridable per run |
+| Directives belong to a family, refused when off | done; table and list checked against each other |
+| Spans point at the user's text | diagnostics done; editor navigation for asar not done |
+| `AsarState` owned by the asar front end | not done (still a `Lowerer` field; see phase 4) |
+| Handler arms split into per-family files | not done (see phase 2) |
+| Strict ca65 mode | done for the certain subset |

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `--dialect native|ca65|asar` and `Dialect::Ca65`: a strict ca65 mode (dotted directives only; `.arch`, `.assume`, `.test`, `.expect` and the dotless spelling are refused). `--asar` still works.
+- Messages about asar text that was rewritten (a `!define` substituted, a macro expanded) point at the line as written.
+- Internal: `Dialect`, `Profile`, `ParserRules`, directive families, a `Frontend` trait and `Item::Rom`; see `docs/adding-a-dialect.md`.
 - **Changed:** native syntax no longer reads asar's ROM-patching directives (`.freespace`, `.pushpc`, `.base`, `.pad`, `.lorom` and the rest of that family); they were accepted by accident. They are an error with a message, and `--rom-directives` (`Options::rom_directives`) allows them. asar mode is unchanged.
 - New example `examples/rainbow`: all 256 colours of Super Hi-Res on screen at once (16 palettes by scanline band, 16 hues each), sliding.
 
