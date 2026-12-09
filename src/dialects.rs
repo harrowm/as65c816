@@ -4,6 +4,9 @@
 //! dialect asks the `Dialect` a question (`is_asar`, `starts_at_bank_origin`) rather than testing a
 //! flag, so a new dialect means a new variant and the questions it answers differently.
 
+use crate::expr::{BinOp, UnOp};
+use crate::syntax::SyntaxKind;
+
 /// The language a source file is written in.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Dialect {
@@ -13,6 +16,8 @@ pub enum Dialect {
     Native,
     /// Strictly ca65's: dotted directives only, and none of our additions.
     Ca65,
+    /// WLA-DX's (the 65816 assembler `wla-65816`). Being built: see `plan_wla.md`.
+    Wla,
     /// asar's: labels need their colon, directives have no dot, `!defines`, free space, patching.
     Asar,
 }
@@ -25,7 +30,10 @@ impl std::str::FromStr for Dialect {
             "native" => Ok(Dialect::Native),
             "ca65" => Ok(Dialect::Ca65),
             "asar" => Ok(Dialect::Asar),
-            _ => Err(format!("`{name}` is not a dialect: native, ca65 or asar")),
+            "wla" | "wla-dx" => Ok(Dialect::Wla),
+            _ => Err(format!(
+                "`{name}` is not a dialect: native, ca65, asar or wla"
+            )),
         }
     }
 }
@@ -67,7 +75,7 @@ impl Dialect {
     /// dot, asar none.
     pub fn directive_prefix(self) -> &'static str {
         match self {
-            Dialect::Native | Dialect::Ca65 => ".",
+            Dialect::Native | Dialect::Ca65 | Dialect::Wla => ".",
             Dialect::Asar => "",
         }
     }
@@ -108,15 +116,14 @@ impl Dialect {
             hash_labels: asar,
             colonless_labels: !asar,
             any_name_calls: asar,
-            bank_prefix: asar,
-            ca65_precedence: !asar,
+            expr: self.expr_rules(),
         }
     }
 }
 
 /// How a dialect's text is read into a syntax tree: the parser asks these, one at a time, where
 /// the languages differ.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug)]
 pub struct ParserRules {
     /// `+`, `--` alone on a line are anonymous labels, and `+`/`-` runs in an operand name them.
     pub anonymous_labels: bool,
@@ -131,10 +138,8 @@ pub struct ParserRules {
     pub colonless_labels: bool,
     /// Any name followed by `(` in an expression is a call (asar's user functions).
     pub any_name_calls: bool,
-    /// `:label` in an operand is the bank of the label.
-    pub bank_prefix: bool,
-    /// ca65's operator levels (`+ - |` looser than `* / & ^`), not asar's C-like ones.
-    pub ca65_precedence: bool,
+    /// The operators of expressions: which there are, how tightly they bind and what they mean.
+    pub expr: ExprRules,
 }
 
 /// Which family a directive belongs to. A dialect switches families on, and a directive of a family
@@ -318,6 +323,7 @@ impl Dialect {
         match self {
             Dialect::Native => &[DirectiveGroup::Base, DirectiveGroup::Ours],
             Dialect::Ca65 => &[DirectiveGroup::Base],
+            Dialect::Wla => &[DirectiveGroup::Base],
             Dialect::Asar => &[
                 DirectiveGroup::Base,
                 DirectiveGroup::Ours,
@@ -353,7 +359,7 @@ impl Dialect {
     /// The back end's behaviour for this dialect.
     pub fn profile(self) -> Profile {
         match self {
-            Dialect::Native | Dialect::Ca65 => Profile {
+            Dialect::Native | Dialect::Ca65 | Dialect::Wla => Profile {
                 patch_rom: false,
                 track_widths: true,
                 size_by_spelling: false,
@@ -368,6 +374,176 @@ impl Dialect {
                 oversize_is_error: false,
                 per_literal_is_operand: true,
                 default_origin: 0x8000,
+            },
+        }
+    }
+}
+
+/// One binary operator: the token that spells it, what it does, and its level (a higher level
+/// binds tighter; all are left-associative).
+#[derive(Clone, Copy, Debug)]
+pub struct BinaryOp {
+    pub token: SyntaxKind,
+    pub op: BinOp,
+    pub level: u8,
+}
+
+/// What a prefix operator does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Prefix {
+    Op(UnOp),
+    /// `!e`: 1 when `e` is 0.
+    LogicalNot,
+}
+
+/// The operators of a dialect's expressions as data: the parser reads the precedence from it and
+/// the lowerer the meaning, so a language that spells `^` as power or `#` as modulo (WLA-DX) is a
+/// table, not a branch.
+#[derive(Clone, Copy, Debug)]
+pub struct ExprRules {
+    pub binary: &'static [BinaryOp],
+    pub prefix: &'static [(SyntaxKind, Prefix)],
+}
+
+impl ExprRules {
+    /// The operator a token spells in an infix position, if it is one.
+    pub fn binary_op(&self, token: SyntaxKind) -> Option<BinaryOp> {
+        self.binary.iter().find(|b| b.token == token).copied()
+    }
+
+    /// What a token means in a prefix position, if it is an operator there.
+    pub fn prefix_op(&self, token: SyntaxKind) -> Option<Prefix> {
+        self.prefix
+            .iter()
+            .find(|(t, _)| *t == token)
+            .map(|&(_, p)| p)
+    }
+}
+
+const fn bin(token: SyntaxKind, op: BinOp, level: u8) -> BinaryOp {
+    BinaryOp { token, op, level }
+}
+
+/// ca65's: `+ - |` bind looser than `* / % & ^ << >>`, and comparisons looser still.
+static CA65_BINARY: &[BinaryOp] = &[
+    bin(SyntaxKind::OrOr, BinOp::LOr, 1),
+    bin(SyntaxKind::AndAnd, BinOp::LAnd, 2),
+    bin(SyntaxKind::Eq, BinOp::Eq, 3),
+    bin(SyntaxKind::EqEq, BinOp::Eq, 3),
+    bin(SyntaxKind::NotEq, BinOp::Ne, 3),
+    bin(SyntaxKind::Lt, BinOp::Lt, 3),
+    bin(SyntaxKind::Gt, BinOp::Gt, 3),
+    bin(SyntaxKind::LtEq, BinOp::Le, 3),
+    bin(SyntaxKind::GtEq, BinOp::Ge, 3),
+    bin(SyntaxKind::Plus, BinOp::Add, 4),
+    bin(SyntaxKind::Minus, BinOp::Sub, 4),
+    bin(SyntaxKind::Pipe, BinOp::Or, 4),
+    bin(SyntaxKind::Star, BinOp::Mul, 5),
+    bin(SyntaxKind::Slash, BinOp::Div, 5),
+    bin(SyntaxKind::Percent, BinOp::Mod, 5),
+    bin(SyntaxKind::Amp, BinOp::And, 5),
+    bin(SyntaxKind::Caret, BinOp::Xor, 5),
+    bin(SyntaxKind::Shl, BinOp::Shl, 5),
+    bin(SyntaxKind::Shr, BinOp::Shr, 5),
+    bin(SyntaxKind::StarStar, BinOp::Pow, 6),
+];
+
+/// asar's: C-like levels.
+static ASAR_BINARY: &[BinaryOp] = &[
+    bin(SyntaxKind::OrOr, BinOp::LOr, 1),
+    bin(SyntaxKind::AndAnd, BinOp::LAnd, 2),
+    bin(SyntaxKind::Eq, BinOp::Eq, 3),
+    bin(SyntaxKind::EqEq, BinOp::Eq, 3),
+    bin(SyntaxKind::NotEq, BinOp::Ne, 3),
+    bin(SyntaxKind::Lt, BinOp::Lt, 3),
+    bin(SyntaxKind::Gt, BinOp::Gt, 3),
+    bin(SyntaxKind::LtEq, BinOp::Le, 3),
+    bin(SyntaxKind::GtEq, BinOp::Ge, 3),
+    bin(SyntaxKind::Pipe, BinOp::Or, 4),
+    bin(SyntaxKind::Caret, BinOp::Xor, 5),
+    bin(SyntaxKind::Amp, BinOp::And, 6),
+    bin(SyntaxKind::Shl, BinOp::Shl, 7),
+    bin(SyntaxKind::Shr, BinOp::Shr, 7),
+    bin(SyntaxKind::Plus, BinOp::Add, 8),
+    bin(SyntaxKind::Minus, BinOp::Sub, 8),
+    bin(SyntaxKind::Star, BinOp::Mul, 9),
+    bin(SyntaxKind::Slash, BinOp::Div, 9),
+    bin(SyntaxKind::Percent, BinOp::Mod, 9),
+    bin(SyntaxKind::StarStar, BinOp::Pow, 10),
+];
+
+/// WLA-DX's (its manual's table): `^` is a power and `#` a modulo, both with `* /`; `~` is xor.
+/// Shifts bind looser than `+ -`, then relational, equality, `&`, `~`, `|`, `&&`, `||`.
+static WLA_BINARY: &[BinaryOp] = &[
+    bin(SyntaxKind::OrOr, BinOp::LOr, 1),
+    bin(SyntaxKind::AndAnd, BinOp::LAnd, 2),
+    bin(SyntaxKind::Pipe, BinOp::Or, 3),
+    bin(SyntaxKind::Tilde, BinOp::Xor, 4),
+    bin(SyntaxKind::Amp, BinOp::And, 5),
+    bin(SyntaxKind::EqEq, BinOp::Eq, 6),
+    bin(SyntaxKind::NotEq, BinOp::Ne, 6),
+    bin(SyntaxKind::Lt, BinOp::Lt, 7),
+    bin(SyntaxKind::Gt, BinOp::Gt, 7),
+    bin(SyntaxKind::LtEq, BinOp::Le, 7),
+    bin(SyntaxKind::GtEq, BinOp::Ge, 7),
+    bin(SyntaxKind::Shl, BinOp::Shl, 8),
+    bin(SyntaxKind::Shr, BinOp::Shr, 8),
+    bin(SyntaxKind::Plus, BinOp::Add, 9),
+    bin(SyntaxKind::Minus, BinOp::Sub, 9),
+    bin(SyntaxKind::Star, BinOp::Mul, 10),
+    bin(SyntaxKind::Slash, BinOp::Div, 10),
+    bin(SyntaxKind::Hash, BinOp::Mod, 10),
+    bin(SyntaxKind::Caret, BinOp::Pow, 10),
+];
+
+static CA65_PREFIX: &[(SyntaxKind, Prefix)] = &[
+    (SyntaxKind::Minus, Prefix::Op(UnOp::Neg)),
+    (SyntaxKind::Plus, Prefix::Op(UnOp::Plus)),
+    (SyntaxKind::Tilde, Prefix::Op(UnOp::Not)),
+    (SyntaxKind::Lt, Prefix::Op(UnOp::Low)),
+    (SyntaxKind::Gt, Prefix::Op(UnOp::High)),
+    (SyntaxKind::Caret, Prefix::Op(UnOp::Bank)),
+    (SyntaxKind::Bang, Prefix::LogicalNot),
+];
+
+/// asar's: ca65's, and `:label` is the bank of the label.
+static ASAR_PREFIX: &[(SyntaxKind, Prefix)] = &[
+    (SyntaxKind::Minus, Prefix::Op(UnOp::Neg)),
+    (SyntaxKind::Plus, Prefix::Op(UnOp::Plus)),
+    (SyntaxKind::Tilde, Prefix::Op(UnOp::Not)),
+    (SyntaxKind::Lt, Prefix::Op(UnOp::Low)),
+    (SyntaxKind::Gt, Prefix::Op(UnOp::High)),
+    (SyntaxKind::Caret, Prefix::Op(UnOp::Bank)),
+    (SyntaxKind::Bang, Prefix::LogicalNot),
+    (SyntaxKind::Colon, Prefix::Op(UnOp::Bank)),
+];
+
+/// WLA-DX's: `<` low byte, `>` high byte, `:` bank; `~` is not, and `^` is only a power.
+static WLA_PREFIX: &[(SyntaxKind, Prefix)] = &[
+    (SyntaxKind::Minus, Prefix::Op(UnOp::Neg)),
+    (SyntaxKind::Plus, Prefix::Op(UnOp::Plus)),
+    (SyntaxKind::Tilde, Prefix::Op(UnOp::Not)),
+    (SyntaxKind::Lt, Prefix::Op(UnOp::Low)),
+    (SyntaxKind::Gt, Prefix::Op(UnOp::High)),
+    (SyntaxKind::Colon, Prefix::Op(UnOp::Bank)),
+    (SyntaxKind::Bang, Prefix::LogicalNot),
+];
+
+impl Dialect {
+    /// The operators of this dialect's expressions.
+    pub fn expr_rules(self) -> ExprRules {
+        match self {
+            Dialect::Native | Dialect::Ca65 => ExprRules {
+                binary: CA65_BINARY,
+                prefix: CA65_PREFIX,
+            },
+            Dialect::Asar => ExprRules {
+                binary: ASAR_BINARY,
+                prefix: ASAR_PREFIX,
+            },
+            Dialect::Wla => ExprRules {
+                binary: WLA_BINARY,
+                prefix: WLA_PREFIX,
             },
         }
     }

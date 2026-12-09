@@ -17,7 +17,7 @@ pub(super) trait Frontend {
 /// The front end for a dialect.
 pub(super) fn for_dialect(dialect: Dialect) -> &'static dyn Frontend {
     match dialect {
-        Dialect::Native | Dialect::Ca65 => &NativeFrontend,
+        Dialect::Native | Dialect::Ca65 | Dialect::Wla => &NativeFrontend,
         Dialect::Asar => &AsarFrontend,
     }
 }

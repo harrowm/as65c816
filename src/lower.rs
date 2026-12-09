@@ -3512,13 +3512,9 @@ impl Lowerer<'_> {
                 ))
             }
             Unary => {
-                let op = match first_significant(node)?.kind() {
-                    Colon => UnOp::Bank,
-                    Minus => UnOp::Neg,
-                    Plus => UnOp::Plus,
-                    Tilde => UnOp::Not,
-                    Lt => UnOp::Low,
-                    Gt => UnOp::High,
+                let rules = self.cache.dialect.expr_rules();
+                let op = match rules.prefix_op(first_significant(node)?.kind()) {
+                    Some(crate::dialects::Prefix::Op(op)) => op,
                     _ => UnOp::Bank,
                 };
                 Some(Expr::Unary(
@@ -3527,27 +3523,12 @@ impl Lowerer<'_> {
                 ))
             }
             Binary => {
-                let op = match first_significant(node)?.kind() {
-                    Plus => BinOp::Add,
-                    Minus => BinOp::Sub,
-                    Star => BinOp::Mul,
-                    StarStar => BinOp::Pow,
-                    Percent => BinOp::Mod,
-                    Slash => BinOp::Div,
-                    Amp => BinOp::And,
-                    Pipe => BinOp::Or,
-                    Caret => BinOp::Xor,
-                    Shl => BinOp::Shl,
-                    Shr => BinOp::Shr,
-                    Eq | EqEq => BinOp::Eq,
-                    NotEq => BinOp::Ne,
-                    Lt => BinOp::Lt,
-                    Gt => BinOp::Gt,
-                    LtEq => BinOp::Le,
-                    GtEq => BinOp::Ge,
-                    AndAnd => BinOp::LAnd,
-                    _ => BinOp::LOr,
-                };
+                let op = self
+                    .cache
+                    .dialect
+                    .expr_rules()
+                    .binary_op(first_significant(node)?.kind())
+                    .map_or(BinOp::LOr, |b| b.op);
                 let mut operands = node.children();
                 let left = self.expr(&operands.next()?, loc)?;
                 let right = self.expr(&operands.next()?, loc)?;

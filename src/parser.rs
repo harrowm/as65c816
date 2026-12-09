@@ -686,7 +686,7 @@ impl<'a> Parser<'a> {
                 }
                 self.finish();
             }
-            Some(Minus | Plus | Tilde | Lt | Gt | Caret | Bang) => {
+            Some(kind) if self.rules.expr.prefix_op(kind).is_some() => {
                 self.start_at(checkpoint, Unary);
                 self.bump();
                 self.expr_bp(PREFIX_BP);
@@ -723,13 +723,6 @@ impl<'a> Parser<'a> {
                 }
                 self.skip_ws();
                 self.expect(RParen, "expected `)`");
-                self.finish();
-            }
-            Some(Colon) if self.rules.bank_prefix => {
-                // asar's `:label` is the bank of the label.
-                self.start_at(checkpoint, Unary);
-                self.bump();
-                self.expr_bp(PREFIX_BP);
                 self.finish();
             }
             Some(Ident | DotIdent) => {
@@ -792,33 +785,7 @@ const PREFIX_BP: u8 = 22;
 
 /// Left and right binding power of a binary operator (all left-associative).
 fn binding_power(kind: SyntaxKind, rules: ParserRules) -> Option<(u8, u8)> {
-    if rules.ca65_precedence {
-        // ca65's levels: `+ - |` bind looser than `* / % & ^ << >>`, and comparisons looser still.
-        let level = match kind {
-            OrOr => 1,
-            AndAnd => 2,
-            Eq | EqEq | NotEq | Lt | Gt | LtEq | GtEq => 3,
-            Plus | Minus | Pipe => 4,
-            Star | Slash | Percent | Amp | Caret | Shl | Shr => 5,
-            StarStar => 6,
-            _ => return None,
-        };
-        return Some((level * 2, level * 2 + 1));
-    }
-    let level = match kind {
-        OrOr => 1,
-        AndAnd => 2,
-        // A lone `=` compares too, as in ca65 (`.if debug = 1`).
-        Eq | EqEq | NotEq | Lt | Gt | LtEq | GtEq => 3,
-        Pipe => 4,
-        Caret => 5,
-        Amp => 6,
-        Shl | Shr => 7,
-        Plus | Minus => 8,
-        Star | Slash | Percent => 9,
-        StarStar => 10,
-        _ => return None,
-    };
+    let level = rules.expr.binary_op(kind)?.level;
     Some((level * 2, level * 2 + 1))
 }
 

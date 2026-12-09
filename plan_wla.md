@@ -258,3 +258,18 @@ independent and can be done in either order.
   `.ORGA` 16, `.BASE` 17, `.ASSERT` 15, `.STRUCT` 15, `.RAMSECTION` 8. Confirms that sections,
   memory maps, functions and macros are the bulk of the work; arrays, filters and file I/O are
   not used by this corpus.
+* **W1 done.** `dialects::ExprRules` (binary operator table `token -> (BinOp, level)` and prefix table
+  `token -> Prefix`), three static instances (ca65, asar, WLA-DX); `ParserRules::expr` replaces the
+  `ca65_precedence` and `bank_prefix` flags; the parser reads precedence and the prefix set from
+  the table, and the lowerer maps tokens to `BinOp`/`UnOp` from the same table. Existing
+  behaviour is unchanged (golden hashes, asar corpus, suite). **Decision:** `Dialect::Wla` is
+  added now as a provisional variant (native front end, native parser rules, only the WLA
+  `ExprRules` real) so the table is testable; its other answers are filled in by W5/W6.
+  `tests/wla_expr.rs` checks 20+ operator and precedence cases against values taken from the real
+  `wla-65816` (they agree with the manual's table). **Findings from probing the real tool:**
+  (1) WLA evaluates with real numbers and truncates at the end: `(5/2)*2` is 5, `7/2` is 3,
+  `10/2.5` is 4, `255.5` is 255. Our `Expr` is integer, so this is deferred to W5 (done as
+  constant folding in the lowerer for name-free expressions, as asar's float path does).
+  (2) `:value` is the *bank number*: the value divided by the ROM bank size (`:$021234` is 4 with
+  `$8000`-byte banks), not the high byte of the address. It needs the memory map (W6).
+  (3) `0x1F` and `1Fh` are accepted hex forms, `'a'` is a character.
