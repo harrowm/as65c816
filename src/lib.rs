@@ -21,6 +21,7 @@ pub mod asm;
 #[cfg(feature = "config")]
 pub mod config;
 pub mod diag;
+pub mod dialect;
 pub mod disasm;
 pub mod encode;
 pub mod expr;

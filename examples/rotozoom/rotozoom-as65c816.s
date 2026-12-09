@@ -18,73 +18,73 @@ SHR_SCB     = $E19D00
 SHR_PAL     = $E19E00
 
 ; ---- direct page: a struct whose offsets are the addresses -----------------
-.struct DP
-angle:      .byte                   ; rotation, 0..255 = a full turn
-zoom_idx:   .byte                   ; position on the zoom sine
-pal_offset: .word                   ; colour cycling, 0..31
-du_x:       .word                   ; the step for one pixel right (8.8 fixed point)
-dv_x:       .word
-du_y:       .word                   ; ... and for one scanline down
-dv_y:       .word
-row_u:      .word                   ; texture position at the start of the scanline
-row_v:      .word
-cur_u:      .word
-cur_v:      .word
-zoom:       .word
-sin_val:    .word
-cos_val:    .word
-tmp:        .word                   ; scratch for macros and Mul16
-keep:       .word                   ; CalcVectors' own
-mag:        .word                   ; Mul16's |a|, its product and the sign
-lo:         .word
-hi:         .word
-sign:       .word
-acc:        .word                   ; a screen word, built from four pixels
-acc2:       .word
-vram:       .word
-vram_end:   .word
-lines:      .word
-tp:         .word                   ; DrawText: text pointer, destination, the font row
-dst:        .word
-bits:       .word
-rows:       .word
-cidx:       .word
-.endstruct
+struct DP
+angle:      byte                   ; rotation, 0..255 = a full turn
+zoom_idx:   byte                   ; position on the zoom sine
+pal_offset: word                   ; colour cycling, 0..31
+du_x:       word                   ; the step for one pixel right (8.8 fixed point)
+dv_x:       word
+du_y:       word                   ; ... and for one scanline down
+dv_y:       word
+row_u:      word                   ; texture position at the start of the scanline
+row_v:      word
+cur_u:      word
+cur_v:      word
+zoom:       word
+sin_val:    word
+cos_val:    word
+tmp:        word                   ; scratch for macros and Mul16
+keep:       word                   ; CalcVectors' own
+mag:        word                   ; Mul16's |a|, its product and the sign
+lo:         word
+hi:         word
+sign:       word
+acc:        word                   ; a screen word, built from four pixels
+acc2:       word
+vram:       word
+vram_end:   word
+lines:      word
+tp:         word                   ; DrawText: text pointer, destination, the font row
+dst:        word
+bits:       word
+rows:       word
+cidx:       word
+endstruct
 
 ; ---- macros ---------------------------------------------------------------
-.macro mode16
+macro mode16
         rep #$30
-.endmacro
+endmacro
 
-.macro mode8
+macro mode8
         sep #$20
-.endmacro
+endmacro
 
-.macro neg                          ; A = -A
+macro neg                          ; A = -A
         eor #$FFFF
         inc a
-.endmacro
+endmacro
 
-.macro repeat_asl count             ; count shifts left
-        .repeat count
+macro repeat_asl count             ; count shifts left
+        repeat count
         asl a
-        .endrepeat
-.endmacro
+        endrepeat
+endmacro
 
-.macro mul16 value, scale           ; A = (value * scale) / 256, signed
+macro mul16 value, scale           ; A = (value * scale) / 256, signed
         lda value
         ldx scale
         jsr Mul16
-.endmacro
+endmacro
 
-.macro mullow value, scale          ; A = value * scale, the low 16 bits
+macro mullow value, scale          ; A = value * scale, the low 16 bits
         lda value
         ldx scale
         jsr MulLow
-.endmacro
+endmacro
 
 ; The texture index of the position (cur_u, cur_v): A = (v & 63) * 64 + (u & 63), then the colour.
-.macro texel
+macro texel
         lda DP::cur_v
         and #$3F00
         lsr a
@@ -97,9 +97,9 @@ cidx:       .word
         tax
         lda.l TEXTURE,x             ; (long: the data bank is the screen's while drawing)
         and #$000F
-.endmacro
+endmacro
 
-.macro step                         ; one pixel to the right
+macro step                         ; one pixel to the right
         clc
         lda DP::cur_u
         adc DP::du_x
@@ -108,32 +108,32 @@ cidx:       .word
         lda DP::cur_v
         adc DP::dv_x
         sta DP::cur_v
-.endmacro
+endmacro
 
 ; Pixel n of four (they make two bytes, written as one word): the first is the high nibble.
-.macro pixel n
+macro pixel n
         texel
-        .if n = 0
+        if n = 0
         repeat_asl 4
         sta DP::acc
-        .elseif n = 1
+        elseif n = 1
         ora DP::acc
         sta DP::acc
-        .elseif n = 2
+        elseif n = 2
         xba
         repeat_asl 4
         sta DP::acc2
-        .else
+        else
         xba
         ora DP::acc2
         ora DP::acc
         sta SHR_PIXELS,y
-        .endif
+        endif
         step
-.endmacro
+endmacro
 
 ; ---- the program ------------------------------------------------------------
-        .code
+        code
 Start:
         clc
         xce                         ; native mode
@@ -176,10 +176,10 @@ MainLoop:
         sec
         xce
         jsr $BF00             ; ProDOS 8: QUIT, back to the program that started this one
-        .byte $65
-        .word QuitParms
+        byte $65
+        word QuitParms
 QuitParms:
-        .byte 4, 0, 0, 0, 0, 0, 0
+        byte 4, 0, 0, 0, 0, 0, 0
 
 ; ---- Super Hi-Res on, palettes and screen cleared ---------------------------
 InitSHR:
@@ -236,12 +236,12 @@ BuildTexture:
         ldy DP::dst
         mode8
         lda GridColour,x
-        .repeat 8, k                ; the cell's top row and left column
+        repeat 8, k                ; the cell's top row and left column
         sta TEXTURE+k,y
-        .endrepeat
-        .repeat 7, k
+        endrepeat
+        repeat 7, k
         sta TEXTURE+64*(k+1),y
-        .endrepeat
+        endrepeat
         mode16
         inc DP::cidx
         lda DP::dst
@@ -286,13 +286,13 @@ DrawText:
 @row:   mode8
         lda Font,x
         sta DP::bits
-        .repeat 8, k                ; one font row: a pixel for each set bit, left to right
+        repeat 8, k                ; one font row: a pixel for each set bit, left to right
         asl DP::bits
         bcc :+
         lda #15
         sta k,y
         :
-        .endrepeat
+        endrepeat
         mode16
         inx
         tya
@@ -365,12 +365,12 @@ CalcVectors:
         rts
 
 ; ---- A * X for A signed and X from 0 to 1023: MulCore leaves |A| * X in hi:lo and the sign ----
-.macro with_sign                    ; negate A if the product was negative
+macro with_sign                    ; negate A if the product was negative
         ldx DP::sign
         beq @positive
         neg
 @positive:
-.endmacro
+endmacro
 
 Mul16:                              ; A = (A * X) / 256: bits 8..23 of the product
         jsr MulCore
@@ -466,62 +466,62 @@ RenderFrame:
         rts
 
 ; ---- tables, made while assembling ---------------------------------------------------
-        .rodata
+        rodata
 
 ; sin(i * 2pi/256) * 256, as Bhaskara's integer approximation (within one step): the half turn
 ; is 4096 p / (81920 - 4 p), where p = i (128 - i).
-.define BHASKARA(i) (4096 * ((i) * (128 - (i))) / (81920 - 4 * ((i) * (128 - (i)))))
+define BHASKARA(i) (4096 * ((i) * (128 - (i))) / (81920 - 4 * ((i) * (128 - (i)))))
 
 SinTable:
-        .repeat 256, i
-        .if i < 128
-        .word BHASKARA(i)
-        .else
-        .word -BHASKARA(i - 128)
-        .endif
-        .endrepeat
+        repeat 256, i
+        if i < 128
+        word BHASKARA(i)
+        else
+        word -BHASKARA(i - 128)
+        endif
+        endrepeat
 
 ; A colour wheel of 32 steps ($0RGB): each channel is a ramp up, a plateau and a ramp down.
-.macro channel out, phase           ; out = 0..15
-        out .set (((phase) .mod 192) - 96)
-        .if out < 0
-        out .set -out
-        .endif
-        out .set ((out - 32) * 15 / 32)
-        .if out < 0
-        out .set 0
-        .endif
-        .if out > 15
-        out .set 15
-        .endif
-.endmacro
+macro channel out, phase           ; out = 0..15
+        r#out .set (((phase) mod 192) - 96)
+        if out < 0
+        r#out .set -out
+        endif
+        r#out .set ((out - 32) * 15 / 32)
+        if out < 0
+        r#out .set 0
+        endif
+        if out > 15
+        r#out .set 15
+        endif
+endmacro
 
 RainbowLUT:
-        .repeat 32, h
+        repeat 32, h
         channel red, h * 6
         channel green, h * 6 + 128
         channel blue, h * 6 + 64
-        .word (red << 8) | (green << 4) | blue
-        .endrepeat
+        word (red << 8) | (green << 4) | blue
+        endrepeat
 
 ; The colour of a grid cell by (column + row), then the 8x8 font and the two lines of text.
 GridColour:
-        .repeat 15, i
-        .byte 1 + (i .mod 14)
-        .endrepeat
+        repeat 15, i
+        byte 1 + (i mod 14)
+        endrepeat
 
-Font:   .byte %00000000, %00000000, %00000000, %00000000, %00000000, %00000000, %00000000, %00000000 ; (blank)
-        .byte %00000000, %00000000, %00111100, %00000110, %00111110, %01100110, %00111110, %00000000 ; a
-        .byte %00000000, %00000000, %00111110, %01100000, %00111100, %00000110, %01111100, %00000000 ; s
-        .byte %00111100, %01100000, %01111100, %01100110, %01100110, %01100110, %00111100, %00000000 ; 6
-        .byte %01111110, %01100000, %01111100, %00000110, %00000110, %01100110, %00111100, %00000000 ; 5
-        .byte %00000000, %00000000, %00111100, %01100110, %01100000, %01100110, %00111100, %00000000 ; c
-        .byte %00111100, %01100110, %01100110, %00111100, %01100110, %01100110, %00111100, %00000000 ; 8
-        .byte %00011000, %00111000, %00011000, %00011000, %00011000, %00011000, %01111110, %00000000 ; 1
-        .byte %00000000, %00000000, %00000000, %01111110, %00000000, %00000000, %00000000, %00000000 ; -
-        .byte %00000000, %00000000, %01101100, %01110110, %01100000, %01100000, %01100000, %00000000 ; r
+Font:   byte %00000000, %00000000, %00000000, %00000000, %00000000, %00000000, %00000000, %00000000 ; (blank)
+        byte %00000000, %00000000, %00111100, %00000110, %00111110, %01100110, %00111110, %00000000 ; a
+        byte %00000000, %00000000, %00111110, %01100000, %00111100, %00000110, %01111100, %00000000 ; s
+        byte %00111100, %01100000, %01111100, %01100110, %01100110, %01100110, %00111100, %00000000 ; 6
+        byte %01111110, %01100000, %01111100, %00000110, %00000110, %01100110, %00111100, %00000000 ; 5
+        byte %00000000, %00000000, %00111100, %01100110, %01100000, %01100110, %00111100, %00000000 ; c
+        byte %00111100, %01100110, %01100110, %00111100, %01100110, %01100110, %00111100, %00000000 ; 8
+        byte %00011000, %00111000, %00011000, %00011000, %00011000, %00011000, %01111110, %00000000 ; 1
+        byte %00000000, %00000000, %00000000, %01111110, %00000000, %00000000, %00000000, %00000000 ; -
+        byte %00000000, %00000000, %01101100, %01110110, %01100000, %01100000, %01100000, %00000000 ; r
 
-TextA:  .byte 1, 2, 3, 4, 5, 6, 7, 3        ; a s 6 5 c 8 1 6
-TextB:  .byte 0, 0, 8, 9, 2, 0, 0, 0        ;     - r s
+TextA:  byte 1, 2, 3, 4, 5, 6, 7, 3        ; a s 6 5 c 8 1 6
+TextB:  byte 0, 0, 8, 9, 2, 0, 0, 0        ;     - r s
 
-        .assert * <= TEXTURE, error, "the program has grown into the texture"
+        assert * <= TEXTURE, error, "the program has grown into the texture"

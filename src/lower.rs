@@ -23,7 +23,7 @@ use crate::object::AddrSize;
 use m65c816_isa::opcodes::{Mnemonic, Mode};
 
 mod asar;
-mod ca65;
+pub(crate) mod ca65;
 
 /// Text that has been parsed, so that reading it again (the next round, or the same macro text
 /// again) does not repeat the work.
@@ -38,6 +38,8 @@ pub(crate) struct ParseCache {
     pub arch: Arch,
     /// Read asar's dialect.
     pub asar: bool,
+    /// Native syntax with the dots left off (see `dialect`).
+    pub dotless: bool,
     /// asar: the ROM being patched, for `read1()` and the like while reading.
     pub rom: Option<std::rc::Rc<[u8]>>,
     /// asar: text defines made before the program.
@@ -825,6 +827,9 @@ impl Lowerer<'_> {
             self.error("E0004", format!("`{}` is not valid UTF-8", loaded.name), at);
             return;
         };
+        if self.cache.dotless {
+            text = crate::dialect::dotless_to_dotted(&text);
+        }
         if !self.cache.asar && text.contains("/*") {
             // (ca65 needs `.feature c_comments` for this; without it `/*` is never valid anyway,
             // and the feature is switched on in the middle of a file, after its first comment.)
@@ -2056,9 +2061,18 @@ impl Lowerer<'_> {
             return self.other_cpu(node, name.text(), loc);
         }
         let Some(resolved) = names::lookup(name.text()) else {
+            let word = name.text().to_ascii_lowercase();
+            let hint = if crate::dialect::DIRECTIVES.contains(&word.as_str()) && !self.cache.dotless
+            {
+                format!(
+                    " (`{word}` is a directive: write `.{word}`, or drop `--no-dotless` / `dotless = false` to write it without the dot)"
+                )
+            } else {
+                String::new()
+            };
             self.error(
                 "E0002",
-                format!("unknown instruction `{}`", name.text()),
+                format!("unknown instruction `{}`{hint}", name.text()),
                 Some(loc),
             );
             return None;

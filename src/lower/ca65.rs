@@ -45,7 +45,7 @@ pub(super) enum Rewrite {
 const MAX_DEPTH: usize = 64;
 
 /// The pseudo-functions done here.
-const FUNCTIONS: &[&str] = &[
+pub(crate) const FUNCTIONS: &[&str] = &[
     "ident",
     "concat",
     "string",
@@ -83,7 +83,7 @@ const FUNCTIONS: &[&str] = &[
 const VARIABLES: &[&str] = &["version", "time", "cpu", "asize", "isize"];
 
 /// A keyword operator, as the symbols the expression parser knows.
-fn operator(name: &str) -> Option<&'static str> {
+pub(crate) fn operator(name: &str) -> Option<&'static str> {
     Some(match name {
         "and" => " && ",
         "or" => " || ",

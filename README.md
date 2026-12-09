@@ -277,6 +277,28 @@ long); `.b` and `.w` after the mnemonic force either. A Super FX `move` picks `i
 `lm` the same way. In an asar patch, `spcblock` writes the SPC upload blocks (a length and an address, then
 code that runs at that address). The disassembler, formatter and language server know the 65816 only.
 
+## Dotless directives
+
+ca65 writes directives with a dot (`.if`, `.proc`, `.strlen(s)`, `.and`). In the native syntax the
+dot is optional, and both spellings work (the examples are written without it; `--no-dotless`, or
+`dotless = false` in `as65c816.toml`, allows only the dotted spelling):
+
+```
+proc Show
+    if msg and not quiet
+        byte strlen("hi")
+    endif
+endproc
+```
+
+A word is only a keyword where a keyword can be: first on a statement (after any `label:`), a
+function name followed by `(`, an operator inside an expression. So `size = 4`, `data:` and
+`lda data` are still ordinary names (as is `out .set 3`). If a reserved word is wanted as a name in a keyword position,
+write `r#name` (`r#fill 4` calls a macro called `fill`). The pseudo-variables (`.cpu`, `.version`,
+`.time`, `.paramcount`, `.asize`, `.isize`) keep their dot. `as65c816 fmt --to-dotless FILE` and
+`--to-dotted` convert a file, adding `r#` where it is needed; the list of reserved words is
+`DIRECTIVES` in `src/dialect.rs`.
+
 ## Examples
 
 `examples/` has programs for the Apple IIgs's Super Hi-Res screen, each written in the three

@@ -93,6 +93,9 @@ pub struct Options {
     pub auto_import: bool,
     /// Read asar's dialect (see `parser::parse_with`). Default off.
     pub asar: bool,
+    /// The dotless spelling of the native syntax (see [`crate::dialect`]): `if` and `strlen(s)` as
+    /// well as `.if` and `.strlen(s)`. Default on; off makes a reserved word a plain name again.
+    pub dotless: bool,
     /// The CPU the code is for until a `.arch` (or asar's `arch`) says otherwise. Default 65816.
     pub arch: Arch,
     /// asar's dialect patches a ROM: this is the file as it was, for `read1()` and the like.
@@ -112,6 +115,7 @@ impl Default for Options {
             object: false,
             auto_import: false,
             asar: false,
+            dotless: true,
             arch: Arch::default(),
             rom: None,
         }
@@ -169,6 +173,7 @@ pub fn assemble(
     let mut probes: HashMap<usize, i64> = HashMap::new();
     let mut cache = ParseCache::new(options.asar);
     cache.arch = options.arch;
+    cache.dotless = options.dotless && !options.asar;
     cache.rom = options.rom.as_deref().map(Into::into);
     cache.text_defines = options.text_defines.clone();
     cache.auto_import = options.auto_import && options.object;

@@ -117,6 +117,18 @@ struct FmtArgs {
     /// Rewrite the files in place (default: print the result; one file only).
     #[arg(short, long)]
     write: bool,
+    /// The files are dotless: format them and keep them dotless.
+    #[arg(long, conflicts_with_all = ["to_dotless", "to_dotted"])]
+    dotless: bool,
+    /// Also rewrite the directives, functions and operators without their dots.
+    #[arg(long, conflicts_with = "to_dotted")]
+    to_dotless: bool,
+    /// Also rewrite a dotless file with the dots in (the ca65 spelling).
+    #[arg(long)]
+    to_dotted: bool,
+    /// With `--to-dotless` or `--to-dotted`: change only the spelling, and leave the layout.
+    #[arg(long)]
+    spelling_only: bool,
 }
 
 #[derive(Args)]
@@ -190,6 +202,11 @@ struct BuildArgs {
     /// directives have no leading dot. Partial: see the README.
     #[arg(long)]
     asar: bool,
+    /// Only the dotted spelling of directives, functions and operators (`.if`, `.strlen(s)`): by
+    /// default the dot is optional (`if`, `strlen(s)`, `and`), and a reserved word wanted as a name
+    /// is written `r#name`. Also `dotless = false` in the project file.
+    #[arg(long)]
+    no_dotless: bool,
     /// Make a relocatable object file for `link`, instead of an image.
     #[arg(long, conflicts_with_all = ["config", "omf"])]
     object: bool,
@@ -593,6 +610,9 @@ fn build(args: &BuildArgs) -> ExitCode {
         options.linear_widths = true;
     }
     options.asar = args.asar;
+    if args.no_dotless {
+        options.dotless = false;
+    }
     options.auto_import = args.auto_import;
     if args.object || args.omf.omf {
         // The layout is the linker's business (or the loader's).
@@ -742,7 +762,21 @@ fn fmt(args: &FmtArgs) -> ExitCode {
                 return ExitCode::from(2);
             }
         };
-        let formatted = format_source(&text);
+        let formatted = if args.dotless {
+            as65c816::dialect::dotted_to_dotless(&format_source(
+                &as65c816::dialect::dotless_to_dotted(&text),
+            ))
+        } else if args.to_dotless && args.spelling_only {
+            as65c816::dialect::dotted_to_dotless(&text)
+        } else if args.to_dotted && args.spelling_only {
+            as65c816::dialect::dotless_to_dotted(&text)
+        } else if args.to_dotless {
+            as65c816::dialect::dotted_to_dotless(&format_source(&text))
+        } else if args.to_dotted {
+            format_source(&as65c816::dialect::dotless_to_dotted(&text))
+        } else {
+            format_source(&text)
+        };
         if formatted != text {
             changed += 1;
         }

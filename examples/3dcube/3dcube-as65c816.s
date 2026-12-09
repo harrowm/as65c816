@@ -33,71 +33,71 @@ HALF_SIZE   = 45            ; Half the width of the cube
 ; ----------------------------------------------------------------------------
 ; Direct Page Variables: a struct whose offsets are the addresses ($00 - $7F)
 ; ----------------------------------------------------------------------------
-.struct DP
+struct DP
 ; 3D Rotation Angles (0-255 represents 0-360 degrees)
-ang_x:      .byte
-ang_y:      .byte
-ang_z:      .byte
+ang_x:      byte
+ang_y:      byte
+ang_z:      byte
 
 ; Angular Velocities (signed 8-bit)
-vel_x:      .byte
-vel_y:      .byte
-vel_z:      .byte
+vel_x:      byte
+vel_y:      byte
+vel_z:      byte
 
 ; Frame counter & PRNG state
-frame_cnt:  .word
-rng_seed:   .word
+frame_cnt:  word
+rng_seed:   word
 
 ; 3D Math Working Registers (16-bit)
-cur_x:      .word
-cur_y:      .word
-cur_z:      .word
-tmp_a:      .word
-tmp_b:      .word
-sin_val:    .word
-cos_val:    .word
+cur_x:      word
+cur_y:      word
+cur_z:      word
+tmp_a:      word
+tmp_b:      word
+sin_val:    word
+cos_val:    word
 
 ; Bresenham Line Drawing Variables
-line_x0:    .word
-line_y0:    .word
-line_x1:    .word
-line_y1:    .word
-dx:         .word
-dy:         .word
-sx:         .word
-sy:         .word
-err:        .word
-e2:         .word
-draw_col:   .byte           ; Color index (0-15)
-.endstruct
+line_x0:    word
+line_y0:    word
+line_x1:    word
+line_y1:    word
+dx:         word
+dy:         word
+sx:         word
+sy:         word
+err:        word
+e2:         word
+draw_col:   byte           ; Color index (0-15)
+endstruct
 
 ; ----------------------------------------------------------------------------
 ; Macros (all 16-bit unless it says otherwise)
 ; ----------------------------------------------------------------------------
-.macro asl_n count                  ; shift A left `count` times
-        .repeat count
+macro asl_n count                  ; shift A left `count` times
+        repeat count
         asl a
-        .endrepeat
-.endmacro
+        endrepeat
+endmacro
 
-.macro asr                          ; shift A right, keeping the sign
+macro asr                          ; shift A right, keeping the sign
         cmp #$8000
         ror a
-.endmacro
+endmacro
 
-.macro mul16 value, trig            ; A = value * trig / 256 (trig is 8.8 fixed point)
+macro mul16 value, trig            ; A = value * trig / 256 (trig is 8.8 fixed point)
         lda value
         ldx trig
         jsr Mul16
-.endmacro
+endmacro
 
-.macro minus lhs, rhs               ; A = lhs - rhs
+macro minus lhs, rhs               ; A = lhs - rhs
         lda lhs
         sec
         sbc rhs
-.endmacro
+endmacro
 
-.macro clear_words dest, bytes      ; fill `bytes` bytes at dest (in bank $E1) with 0
+macro clear_words dest, bytes      ; fill `bytes` bytes at dest (in bank $E1) with 0
         ldx #$0000
         lda #$0000
 @loop:  sta dest,x
@@ -105,10 +105,10 @@ draw_col:   .byte           ; Color index (0-15)
         inx
         cpx #bytes
         bcc @loop
-.endmacro
+endmacro
 
 ; Turn (u, v) by `angle`:  u' = u cos - v sin,  v' = u sin + v cos
-.macro rotate angle, u, v
+macro rotate angle, u, v
         lda angle
         and #$00FF
         jsr GetSinCos       ; sin_val and cos_val (8.8 fixed point)
@@ -126,10 +126,10 @@ draw_col:   .byte           ; Color index (0-15)
         sta v               ; v = the new v
         lda DP::tmp_a
         sta u
-.endmacro
+endmacro
 
 ; Weak perspective: dest[Y] = centre + coord + (coord * cur_z) / 512
-.macro project coord, centre, dest
+macro project coord, centre, dest
         lda DP::cur_z
         asl a               ; Scale Z to 8.8 fraction for perspective factor
         tax
@@ -142,10 +142,10 @@ draw_col:   .byte           ; Color index (0-15)
         clc
         adc #centre
         sta dest,y
-.endmacro
+endmacro
 
 ; Wait for Vertical Blank (prevents flicker & caps at 60 FPS)
-.macro wait_for_vbl
+macro wait_for_vbl
         sep #$20
 @in_vbl:
         lda RDVBLBAR
@@ -153,34 +153,34 @@ draw_col:   .byte           ; Color index (0-15)
 @wait:
         lda RDVBLBAR
         bpl @wait           ; Wait until next VBL starts
-.endmacro
+endmacro
 
-.macro draw_in colour               ; draw the cube in this colour (0 erases it); 8-bit A
+macro draw_in colour               ; draw the cube in this colour (0 erases it); 8-bit A
         lda #colour
         sta DP::draw_col
         jsr DrawCube
-.endmacro
+endmacro
 
 ; Add an angular velocity to an angle (8-bit)
-.macro advance angle, vel
+macro advance angle, vel
         lda angle
         clc
         adc vel
         sta angle
-.endmacro
+endmacro
 
 ; A new random angular velocity between -4 and +3 (8-bit)
-.macro new_velocity vel
+macro new_velocity vel
         jsr NextRand
         sep #$20
         and #$07
         sec
         sbc #$04
         sta vel
-.endmacro
+endmacro
 
 ; The projected position of a corner of an edge: edge table[Y] -> (x, y)
-.macro fetch_end table, px, py
+macro fetch_end table, px, py
         lda table,y
         and #$00FF
         asl a
@@ -189,12 +189,12 @@ draw_col:   .byte           ; Color index (0-15)
         sta px
         lda ProjY,x
         sta py
-.endmacro
+endmacro
 
 ; ----------------------------------------------------------------------------
 ; Program Code (Loaded at $002000)
 ; ----------------------------------------------------------------------------
-        .code
+        code
 
 Start:
         clc
@@ -251,10 +251,10 @@ MainLoop:
         sec
         xce                 ; Back to 6502 emulation mode
         jsr $BF00             ; ProDOS 8: QUIT, back to the program that started this one
-        .byte $65
-        .word QuitParms
+        byte $65
+        word QuitParms
 QuitParms:
-        .byte 4, 0, 0, 0, 0, 0, 0
+        byte 4, 0, 0, 0, 0, 0, 0
 
 ; ============================================================================
 ; InitSHR: Enable 320x200 Super Hi-Res Graphics & Set Palette
@@ -589,59 +589,59 @@ PlotPixel:
 ; ============================================================================
 ; Data Tables (Cube Geometry, Projected Buffer, 256-entry Sine Table)
 ; ============================================================================
-.rodata
+rodata
 ; The 8 corners of a cube centred on (0,0,0), numbered by their bits: x is bit 0 (shifted by one:
 ; corners 1, 2, 5, 6 are right), y is bit 1, z is bit 2. -HALF_SIZE for a 0 bit, +HALF_SIZE for a 1.
-.define SIDE(n) (HALF_SIZE * (2 * ((n) .bitand 1) - 1))
+define SIDE(n) (HALF_SIZE * (2 * ((n) bitand 1) - 1))
 
-CubeX:  .repeat 8, i
-        .word SIDE((i + 1) .shr 1)
-        .endrepeat
-CubeY:  .repeat 8, i
-        .word SIDE(i .shr 1)
-        .endrepeat
-CubeZ:  .repeat 8, i
-        .word SIDE(i .shr 2)
-        .endrepeat
+CubeX:  repeat 8, i
+        word SIDE((i + 1) shr 1)
+        endrepeat
+CubeY:  repeat 8, i
+        word SIDE(i shr 1)
+        endrepeat
+CubeZ:  repeat 8, i
+        word SIDE(i shr 2)
+        endrepeat
 
 ; The 12 edges, as pairs of corners (0..7): the bottom square (0-3), the top square (4-7) and the
 ; four pillars between them. Corner i + 1 follows corner i round a square.
 EdgeStart:
-        .repeat 12, i
-        .if i < 8
-        .byte i
-        .else
-        .byte i - 8
-        .endif
-        .endrepeat
+        repeat 12, i
+        if i < 8
+        byte i
+        else
+        byte i - 8
+        endif
+        endrepeat
 EdgeEnd:
-        .repeat 12, i
-        .if i < 8
-        .byte (i .bitand 4) + ((i + 1) .bitand 3)
-        .else
-        .byte i - 4
-        .endif
-        .endrepeat
+        repeat 12, i
+        if i < 8
+        byte (i bitand 4) + ((i + 1) bitand 3)
+        else
+        byte i - 4
+        endif
+        endrepeat
 
 ; 256-entry Signed 8.8 Fixed-Point Sine Table (sin(i * 2*pi / 256) * 256): one quarter turn is
 ; listed, and the rest of the turn is that quarter run backwards, then the same again negated.
-.define QUARTER 0, 6, 13, 19, 25, 31, 38, 44, 50, 56, 62, 68, 74, 80, 86, 92, 98, 104, 109, 115, 121, 126, 132, 137, 142, 147, 152, 157, 162, 167, 172, 177, 181, 185, 190, 194, 198, 202, 206, 209, 213, 216, 220, 223, 226, 229, 231, 234, 237, 239, 241, 243, 245, 247, 248, 250, 251, 252, 253, 254, 255, 255, 256, 256, 256
-.define ENTRY(k) .mid(2 * (k), 1, {QUARTER})   ; the k-th of those (the commas count as tokens)
+define QUARTER 0, 6, 13, 19, 25, 31, 38, 44, 50, 56, 62, 68, 74, 80, 86, 92, 98, 104, 109, 115, 121, 126, 132, 137, 142, 147, 152, 157, 162, 167, 172, 177, 181, 185, 190, 194, 198, 202, 206, 209, 213, 216, 220, 223, 226, 229, 231, 234, 237, 239, 241, 243, 245, 247, 248, 250, 251, 252, 253, 254, 255, 255, 256, 256, 256
+define ENTRY(k) mid(2 * (k), 1, {QUARTER})   ; the k-th of those (the commas count as tokens)
 
 SinTable:
-        .repeat 256, i
-        .if i <= 64
-        .word ENTRY(i)
-        .elseif i <= 128
-        .word ENTRY(128 - i)
-        .elseif i <= 192
-        .word -ENTRY(i - 128)
-        .else
-        .word -ENTRY(256 - i)
-        .endif
-        .endrepeat
+        repeat 256, i
+        if i <= 64
+        word ENTRY(i)
+        elseif i <= 128
+        word ENTRY(128 - i)
+        elseif i <= 192
+        word -ENTRY(i - 128)
+        else
+        word -ENTRY(256 - i)
+        endif
+        endrepeat
 
-        .assert * <= $2800, error, "the program has grown into the buffers"
-.bss
-ProjX:  .res 16             ; Projected 2D X coordinates for 8 vertices
-ProjY:  .res 16             ; Projected 2D Y coordinates for 8 vertices
+        assert * <= $2800, error, "the program has grown into the buffers"
+bss
+ProjX:  res 16             ; Projected 2D X coordinates for 8 vertices
+ProjY:  res 16             ; Projected 2D Y coordinates for 8 vertices

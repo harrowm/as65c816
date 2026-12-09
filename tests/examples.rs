@@ -592,6 +592,16 @@ fn the_banner_is_the_same_program_in_three_dialects_and_prints_its_messages() {
         &asar_options(),
     );
     assert!(warnings.is_empty(), "{warnings:?}");
+    // The native program is written without dots; with them it is the same program.
+    let mut dotted = banner_options();
+    dotted.dotless = false;
+    let (from_dotted, warnings) = build(
+        "banner-dotted.s",
+        &as65c816::dialect::dotless_to_dotted(&native),
+        &dotted,
+    );
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(from_dotted, from_native);
     assert_eq!(from_native.len(), 104);
     assert_eq!(from_ca65, from_native);
     assert_eq!(from_asar[..from_native.len()], from_native[..]);

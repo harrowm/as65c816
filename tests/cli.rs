@@ -1021,3 +1021,41 @@ fn a_load_file_that_cannot_be_made_is_an_error() {
     assert!(stderr.contains("could not make a load file"), "{stderr}");
     assert!(!dir.0.join("one.s16").exists());
 }
+
+#[test]
+fn dotless_is_the_default_and_can_be_turned_off() {
+    let dir = Scratch::new("dotless");
+    let source = dir.file("d.s", "  byte 1, 2\n");
+    as65c816().arg("build").arg(&source).assert().success();
+    as65c816()
+        .args(["build", "--no-dotless"])
+        .arg(&source)
+        .assert()
+        .failure();
+    dir.file("as65c816.toml", "dotless = false\n");
+    as65c816().arg("build").arg(&source).assert().failure();
+}
+
+#[test]
+fn fmt_converts_between_the_dotted_and_dotless_spellings() {
+    let dir = Scratch::new("fmt-dotless");
+    let source = dir.file("f.s", ".if 1 .and 1\n  .byte .strlen(\"ab\")\n.endif\n");
+    let out = as65c816()
+        .args(["fmt", "--to-dotless"])
+        .arg(&source)
+        .output()
+        .unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        text.contains("if 1 and 1") && text.contains("byte strlen(\"ab\")"),
+        "{text}"
+    );
+    let back = dir.file("g.s", &text);
+    let out = as65c816()
+        .args(["fmt", "--to-dotted"])
+        .arg(&back)
+        .output()
+        .unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(text.contains(".if 1 .and 1"), "{text}");
+}

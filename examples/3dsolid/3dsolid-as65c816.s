@@ -32,73 +32,73 @@ HALF_SIZE   = 45            ; Half the width of the cube
 ; ----------------------------------------------------------------------------
 ; Zero Page / Direct Page Variables ($00 - $59)
 ; ----------------------------------------------------------------------------
-        .zeropage
+        zeropage
 
 ; 3D Rotation Angles (0-255 represents 0-360 degrees)
-ang_x:      .res 1
-ang_y:      .res 1
-ang_z:      .res 1
+ang_x:      res 1
+ang_y:      res 1
+ang_z:      res 1
 
 ; Angular Velocities (signed 8-bit)
-vel_x:      .res 1
-vel_y:      .res 1
-vel_z:      .res 1
+vel_x:      res 1
+vel_y:      res 1
+vel_z:      res 1
 
 ; Frame counter & PRNG state
-frame_cnt:  .res 2
-rng_seed:   .res 2
+frame_cnt:  res 2
+rng_seed:   res 2
 
 ; 3D Math Working Registers (16-bit)
-cur_x:      .res 2
-cur_y:      .res 2
-cur_z:      .res 2
-tmp_a:      .res 2
-tmp_b:      .res 2
-sin_val:    .res 2
-cos_val:    .res 2
+cur_x:      res 2
+cur_y:      res 2
+cur_z:      res 2
+tmp_a:      res 2
+tmp_b:      res 2
+sin_val:    res 2
+cos_val:    res 2
 
 ; Edge walker: one projected edge, and how far along it we are
-line_x0:    .res 2
-line_y0:    .res 2
-line_x1:    .res 2
-line_y1:    .res 2
-dx:         .res 2
-dy:         .res 2
-sx:         .res 2
-err:        .res 2
-last_row:   .res 2
+line_x0:    res 2
+line_y0:    res 2
+line_x1:    res 2
+line_y1:    res 2
+dx:         res 2
+dy:         res 2
+sx:         res 2
+err:        res 2
+last_row:   res 2
 
 ; Face drawing
-draw_col:   .res 2          ; Colour index of the face (1-6)
-col_byte:   .res 2          ; The colour in both nibbles of a byte (two pixels)
-face_i:     .res 2          ; Offset of the current face in FaceVerts (4 per face)
-edge_n:     .res 2          ; Which of the face's four edges
-ymin:       .res 2          ; Topmost and bottommost scanlines of the face
-ymax:       .res 2
-row:        .res 2          ; Scanline being filled
-va_x:       .res 2          ; First three projected corners of the face...
-va_y:       .res 2
-vb_x:       .res 2
-vb_y:       .res 2
-vc_x:       .res 2
-vc_y:       .res 2
-e1x:        .res 2          ; ...and the two edges between them
-e1y:        .res 2
-e2x:        .res 2
-e2y:        .res 2
-mul_a:      .res 2          ; MulS working registers
-mul_b:      .res 2
-prod_a:     .res 2
-mask_l:     .res 2          ; Which nibbles of the first and last byte of a run are painted
-mask_r:     .res 2
-pmask:      .res 2
-old:        .res 2
+draw_col:   res 2          ; Colour index of the face (1-6)
+col_byte:   res 2          ; The colour in both nibbles of a byte (two pixels)
+face_i:     res 2          ; Offset of the current face in FaceVerts (4 per face)
+edge_n:     res 2          ; Which of the face's four edges
+ymin:       res 2          ; Topmost and bottommost scanlines of the face
+ymax:       res 2
+row:        res 2          ; Scanline being filled
+va_x:       res 2          ; First three projected corners of the face...
+va_y:       res 2
+vb_x:       res 2
+vb_y:       res 2
+vc_x:       res 2
+vc_y:       res 2
+e1x:        res 2          ; ...and the two edges between them
+e1y:        res 2
+e2x:        res 2
+e2y:        res 2
+mul_a:      res 2          ; MulS working registers
+mul_b:      res 2
+prod_a:     res 2
+mask_l:     res 2          ; Which nibbles of the first and last byte of a run are painted
+mask_r:     res 2
+pmask:      res 2
+old:        res 2
 
 ; ----------------------------------------------------------------------------
 ; Macro: FetchPoint
 ; Y = offset into FaceVerts of a corner; fetch its projected position.
 ; ----------------------------------------------------------------------------
-.macro FetchPoint px, py
+macro FetchPoint px, py
         lda FaceVerts,y
         and #$00FF
         asl a
@@ -107,66 +107,66 @@ old:        .res 2
         sta px
         lda ProjY,x
         sta py
-.endmacro
+endmacro
 
 ; ----------------------------------------------------------------------------
 ; Macros (all 16-bit unless it says otherwise)
 ; ----------------------------------------------------------------------------
-.macro neg                          ; A = -A
+macro neg                          ; A = -A
         eor #$FFFF
         inc a
-.endmacro
+endmacro
 
-.macro asl_n count                  ; shift A left `count` times
-        .repeat count
+macro asl_n count                  ; shift A left `count` times
+        repeat count
         asl a
-        .endrepeat
-.endmacro
+        endrepeat
+endmacro
 
-.macro asr                          ; shift A right, keeping the sign
+macro asr                          ; shift A right, keeping the sign
         cmp #$8000
         ror a
-.endmacro
+endmacro
 
-.macro abs16 var                    ; var = |var|
+macro abs16 var                    ; var = |var|
         lda var
         bpl @positive
         neg
         sta var
 @positive:
-.endmacro
+endmacro
 
-.macro mul16 value, trig            ; A = value * trig / 256 (trig is 8.8 fixed point)
+macro mul16 value, trig            ; A = value * trig / 256 (trig is 8.8 fixed point)
         lda value
         ldx trig
         jsr Mul16
-.endmacro
+endmacro
 
-.macro product lhs, rhs             ; A = lhs * rhs (low 16 bits)
+macro product lhs, rhs             ; A = lhs * rhs (low 16 bits)
         lda lhs
         ldx rhs
         jsr MulS
-.endmacro
+endmacro
 
-.macro minus lhs, rhs               ; A = lhs - rhs
+macro minus lhs, rhs               ; A = lhs - rhs
         lda lhs
         sec
         sbc rhs
-.endmacro
+endmacro
 
-.macro diff dest, lhs, rhs          ; dest = lhs - rhs
+macro diff dest, lhs, rhs          ; dest = lhs - rhs
         minus lhs, rhs
         sta dest
-.endmacro
+endmacro
 
-.macro swap_words first, second     ; exchange two words of memory
+macro swap_words first, second     ; exchange two words of memory
         ldx first
         lda second
         sta first
         stx second
-.endmacro
+endmacro
 
-.macro clear_words dest, bytes      ; fill `bytes` bytes at dest (in bank $E1) with 0
+macro clear_words dest, bytes      ; fill `bytes` bytes at dest (in bank $E1) with 0
         ldx #$0000
         lda #$0000
 @loop:  sta dest,x
@@ -174,10 +174,10 @@ old:        .res 2
         inx
         cpx #bytes
         bcc @loop
-.endmacro
+endmacro
 
 ; Turn (u, v) by `angle`:  u' = u cos - v sin,  v' = u sin + v cos
-.macro rotate angle, u, v
+macro rotate angle, u, v
         lda angle
         and #$00FF
         jsr GetSinCos       ; sin_val and cos_val (8.8 fixed point)
@@ -194,10 +194,10 @@ old:        .res 2
         sta v               ; v = the new v
         lda tmp_a
         sta u
-.endmacro
+endmacro
 
 ; Weak perspective: dest[Y] = centre + coord + (coord * cur_z) / 512
-.macro project coord, centre, dest
+macro project coord, centre, dest
         lda cur_z
         asl a               ; Scale Z to 8.8 fraction for perspective factor
         tax
@@ -210,30 +210,30 @@ old:        .res 2
         clc
         adc #centre
         sta dest,y
-.endmacro
+endmacro
 
 ; Add an angular velocity to an angle (8-bit)
-.macro advance angle, vel
+macro advance angle, vel
         lda angle
         clc
         adc vel
         sta angle
-.endmacro
+endmacro
 
 ; A new random angular velocity between -4 and +3 (8-bit)
-.macro new_velocity vel
+macro new_velocity vel
         jsr NextRand
         sep #$20
         and #$07
         sec
         sbc #$04
         sta vel
-.endmacro
+endmacro
 
 ; ----------------------------------------------------------------------------
 ; Program Code (Loaded at $002000)
 ; ----------------------------------------------------------------------------
-        .code
+        code
 
 Start:
         clc
@@ -301,10 +301,10 @@ MainLoop:
         sec
         xce                 ; Back to 6502 emulation mode
         jsr $BF00             ; ProDOS 8: QUIT, back to the program that started this one
-        .byte $65
-        .word QuitParms
+        byte $65
+        word QuitParms
 QuitParms:
-        .byte 4, 0, 0, 0, 0, 0, 0
+        byte 4, 0, 0, 0, 0, 0, 0
 
 ; ============================================================================
 ; InitSHR: Enable 320x200 Super Hi-Res Graphics & Set Palette
@@ -800,55 +800,55 @@ PaintByte:
 ; ============================================================================
 ; Data Tables (Cube Geometry, Faces, Palette, 256-entry Sine Table)
 ; ============================================================================
-.rodata
+rodata
 ; The 8 corners of a cube centred on (0,0,0), numbered by their bits: bit 0 (shifted by one: corners
 ; 1, 2, 5, 6 are right) is x, bit 1 is y, bit 2 is z. `-HALF_SIZE` for 0, `+HALF_SIZE` for 1.
-.define SIDE(n) (HALF_SIZE * (2 * ((n) .bitand 1) - 1))
+define SIDE(n) (HALF_SIZE * (2 * ((n) bitand 1) - 1))
 
-CubeX:  .repeat 8, i
-        .word SIDE((i + 1) .shr 1)
-        .endrepeat
-CubeY:  .repeat 8, i
-        .word SIDE(i .shr 1)
-        .endrepeat
-CubeZ:  .repeat 8, i
-        .word SIDE(i .shr 2)
-        .endrepeat
+CubeX:  repeat 8, i
+        word SIDE((i + 1) shr 1)
+        endrepeat
+CubeY:  repeat 8, i
+        word SIDE(i shr 1)
+        endrepeat
+CubeZ:  repeat 8, i
+        word SIDE(i shr 2)
+        endrepeat
 
 ; 6 Faces: four vertex indices each, counter-clockwise seen from outside the cube
 FaceVerts:
-        .byte 4, 5, 6, 7    ; front  (+Z)  red
-        .byte 0, 3, 2, 1    ; back   (-Z)  green
-        .byte 0, 4, 7, 3    ; left   (-X)  blue
-        .byte 1, 2, 6, 5    ; right  (+X)  yellow
-        .byte 0, 1, 5, 4    ; top    (-Y)  magenta
-        .byte 3, 7, 6, 2    ; bottom (+Y)  cyan
+        byte 4, 5, 6, 7    ; front  (+Z)  red
+        byte 0, 3, 2, 1    ; back   (-Z)  green
+        byte 0, 4, 7, 3    ; left   (-X)  blue
+        byte 1, 2, 6, 5    ; right  (+X)  yellow
+        byte 0, 1, 5, 4    ; top    (-Y)  magenta
+        byte 3, 7, 6, 2    ; bottom (+Y)  cyan
 
 ; Palette 0, colours 0-6 ($0RGB): black, red, green, blue, yellow, magenta, cyan
 .define RGB(r, g, b) (((r) .shl 8) .bitor ((g) .shl 4) .bitor (b))
 PaletteData:
-        .word RGB(0, 0, 0), RGB(15, 0, 0), RGB(0, 15, 0), RGB(0, 0, 15)
-        .word RGB(15, 15, 0), RGB(15, 0, 15), RGB(0, 15, 15)
+        word RGB(0, 0, 0), RGB(15, 0, 0), RGB(0, 15, 0), RGB(0, 0, 15)
+        word RGB(15, 15, 0), RGB(15, 0, 15), RGB(0, 15, 15)
 
 ; 256-entry Signed 8.8 Fixed-Point Sine Table (sin(i * 2*pi / 256) * 256): one quarter turn is
 ; listed, and the rest of the turn is that quarter run backwards, then the same again negated.
-.define QUARTER 0, 6, 13, 19, 25, 31, 38, 44, 50, 56, 62, 68, 74, 80, 86, 92, 98, 104, 109, 115, 121, 126, 132, 137, 142, 147, 152, 157, 162, 167, 172, 177, 181, 185, 190, 194, 198, 202, 206, 209, 213, 216, 220, 223, 226, 229, 231, 234, 237, 239, 241, 243, 245, 247, 248, 250, 251, 252, 253, 254, 255, 255, 256, 256, 256
-.define ENTRY(k) .mid(2 * (k), 1, {QUARTER})   ; the k-th of those (the commas count as tokens)
+define QUARTER 0, 6, 13, 19, 25, 31, 38, 44, 50, 56, 62, 68, 74, 80, 86, 92, 98, 104, 109, 115, 121, 126, 132, 137, 142, 147, 152, 157, 162, 167, 172, 177, 181, 185, 190, 194, 198, 202, 206, 209, 213, 216, 220, 223, 226, 229, 231, 234, 237, 239, 241, 243, 245, 247, 248, 250, 251, 252, 253, 254, 255, 255, 256, 256, 256
+define ENTRY(k) mid(2 * (k), 1, {QUARTER})   ; the k-th of those (the commas count as tokens)
 
 SinTable:
-        .repeat 256, i
-        .if i <= 64
-        .word ENTRY(i)
-        .elseif i <= 128
-        .word ENTRY(128 - i)
-        .elseif i <= 192
-        .word -ENTRY(i - 128)
-        .else
-        .word -ENTRY(256 - i)
-        .endif
-        .endrepeat
-.bss
-ProjX:  .res 16             ; Projected 2D X coordinates for 8 vertices
-ProjY:  .res 16             ; Projected 2D Y coordinates for 8 vertices
-SpanL:  .res 400            ; Leftmost x painted on each of the 200 scanlines
-SpanR:  .res 400            ; Rightmost x painted on each scanline
+        repeat 256, i
+        if i <= 64
+        word ENTRY(i)
+        elseif i <= 128
+        word ENTRY(128 - i)
+        elseif i <= 192
+        word -ENTRY(i - 128)
+        else
+        word -ENTRY(256 - i)
+        endif
+        endrepeat
+bss
+ProjX:  res 16             ; Projected 2D X coordinates for 8 vertices
+ProjY:  res 16             ; Projected 2D Y coordinates for 8 vertices
+SpanL:  res 400            ; Leftmost x painted on each of the 200 scanlines
+SpanR:  res 400            ; Rightmost x painted on each scanline

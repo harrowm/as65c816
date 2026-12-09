@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Native syntax: the dotless dialect, on by default (`--no-dotless`, or `dotless = false` in
+  `as65c816.toml`, allows only the dotted spelling). Directives, functions and keyword operators may be written without their dot (`if`, `proc`,
+  `strlen(s)`, `and`), and the dotted spelling keeps working. The way Rust reserves its keywords is
+  the model: a small set of words is reserved, only where a keyword can stand (the first word of a
+  statement, a function followed by `(`, an operator inside an expression), so `size = 4`,
+  `data:` and `lda data` are still names; a reserved word wanted as a name is written `r#name`.
+  `fmt --to-dotless` and `fmt --to-dotted` convert a file (adding `r#` where it is needed; with
+  `--spelling-only` the layout is left alone), and `fmt --dotless` formats a dotless file. With the
+  dialect off, a directive written without its dot says how to fix it. The native examples are
+  now written without dots.
+
 - asar dialect: `table "file"[,ltr|rtl]` character tables, and the floating point functions `sin`,
   `cos`, `tan`, `asin`/`arcsin`, `acos`/`arccos`, `atan`/`arctan`, `log`, `log2`, `log10`, `sqrt`
   (a result is cut off to a whole number, as a C cast does).

@@ -7,6 +7,7 @@
 //! arch = "65816"           # or "spc700" or "superfx": the CPU the code is for
 //! include = ["inc", "lib"] # where .include and .incbin look, relative to this file
 //! ca65_sizing = false      # size operands the way ca65 does
+//! dotless = true           # `if` and `strlen(s)` as well as `.if` and `.strlen(s)` (false: only dotted)
 //!
 //! [defines]                # like -D NAME=VALUE
 //! DEBUG = 1
@@ -33,6 +34,10 @@ use crate::layout::Layout;
 /// The file name looked for, in the source's directory and each one above it.
 pub const FILE_NAME: &str = "as65c816.toml";
 
+fn yes() -> bool {
+    true
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Settings {
@@ -43,6 +48,8 @@ struct Settings {
     include: Vec<String>,
     #[serde(default)]
     ca65_sizing: bool,
+    #[serde(default = "yes")]
+    dotless: bool,
     #[serde(default)]
     defines: std::collections::BTreeMap<String, i64>,
 }
@@ -56,6 +63,7 @@ pub struct Project {
     pub arch: Option<crate::arch::Arch>,
     pub include: Vec<String>,
     pub ca65_sizing: bool,
+    pub dotless: bool,
     pub defines: Vec<(String, i64)>,
     pub layout: Option<Layout>,
 }
@@ -102,6 +110,7 @@ impl Project {
                 .map(|d| relative(d).to_string_lossy().into_owned())
                 .collect(),
             ca65_sizing: settings.ca65_sizing,
+            dotless: settings.dotless,
             defines: settings.defines.into_iter().collect(),
             layout: (!layout.areas.is_empty() || !layout.segments.is_empty()).then_some(layout),
         })
@@ -149,6 +158,7 @@ impl Project {
         options.width_hints = !self.ca65_sizing;
         options.bank_relative_labels = self.ca65_sizing;
         options.linear_widths = self.ca65_sizing;
+        options.dotless = self.dotless;
         options
     }
 }
