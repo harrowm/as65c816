@@ -496,6 +496,8 @@ struct Pass<'a> {
     object: bool,
     /// What the back end does differently for the language that was read.
     profile: Profile,
+    /// The least class (0 direct, 1 absolute, 2 long) of an operand with no size given.
+    operand_floor: u8,
     /// Banks, slots and sections (WLA-DX's dialect).
     sec: sections::SectionState,
     /// asar's `base`: how far the addresses the program sees are from where the bytes go. And
@@ -692,6 +694,7 @@ impl<'a> Pass<'a> {
             symex: HashMap::new(),
             object_out: None,
             reloc_sites: Vec::new(),
+            operand_floor: 0,
             sec: sections::SectionState::new(placed),
         };
         pass.widths = vec![(true, true); stmts.len()];
@@ -1195,6 +1198,7 @@ impl<'a> Pass<'a> {
             ),
             Item::Rom(item) => self.rom_item(item, loc),
             Item::Section(item) => self.section_item(item, loc),
+            Item::OperandFloor(class) => self.operand_floor = *class,
             Item::Warnings(off) => self.warn_off.clone_from(off),
             Item::Message { warn, pieces } => {
                 if self.last && (!warn || self.warns("wwarn_command")) {
@@ -1839,6 +1843,17 @@ impl<'a> Pass<'a> {
                 _ => {}
             }
         }
+        if self.profile.suffix_sets_immediate
+            && let Some(force) = instr.suffix
+            && matches!(instr.operand, Operand::Immediate(_))
+        {
+            let wide = force != Force::Direct;
+            match chosen.mode {
+                Mode::ImmediateM => m8 = !wide,
+                Mode::ImmediateX => x8 = !wide,
+                _ => {}
+            }
+        }
         (m8, x8)
     }
 
@@ -1940,7 +1955,12 @@ impl<'a> Pass<'a> {
             self.emit(&[0x00], loc);
             return;
         }
-        let chosen = match self.select(instr, self.floors[index], loc) {
+        let floor = if instr.suffix.is_none() {
+            self.floors[index].max(self.operand_floor)
+        } else {
+            self.floors[index]
+        };
+        let chosen = match self.select(instr, floor, loc) {
             Ok(chosen) => chosen,
             Err(Fail::Reported) => return,
             Err(Fail::Error(code, message)) => {
@@ -2192,6 +2212,16 @@ impl<'a> Pass<'a> {
                                 Mode::Relative
                             };
                             return chosen(mode, 0, u8::from(long), true);
+                        }
+                        if self.profile.literal_branch_is_displacement
+                            && !expr.any_name(&|_| true)
+                            && !expr.uses_pc()
+                        {
+                            return if has(mn, Mode::Relative) {
+                                chosen(Mode::Relative, target, 0, true)
+                            } else {
+                                chosen(Mode::RelativeLong, target & 0xFFFF, floor, true)
+                            };
                         }
                         return self.branch(mn, target, unresolved, floor);
                     }

@@ -13,6 +13,8 @@ pub(super) type Line = (usize, String);
 pub(super) struct TextSyntax {
     /// `/* ... */` comments (they may cover several lines).
     pub block_comments: bool,
+    /// `//` comments.
+    pub slash_comments: bool,
     /// ` : ` between statements on one line.
     pub colon_separator: bool,
     /// A line that ends in `\` goes on with the next.
@@ -80,6 +82,23 @@ pub(super) fn statements_of(code: &str) -> Vec<String> {
     out
 }
 
+/// A line without its `//` comment (outside quotes).
+fn cut_slashes(line: &str) -> String {
+    let mut quote = false;
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'"' => quote = !quote,
+            b'\\' if quote => i += 1,
+            b'/' if !quote && bytes.get(i + 1) == Some(&b'/') => return line[..i].to_string(),
+            _ => {}
+        }
+        i += 1;
+    }
+    line.to_string()
+}
+
 /// Take `/* ... */` comments out of a text, keeping the line breaks so that line numbers stay
 /// right. Quotes are respected.
 fn strip_block_comments(text: &str) -> String {
@@ -145,6 +164,13 @@ pub(super) fn logical_lines(text: &str, syntax: &TextSyntax) -> Vec<Line> {
     let mut pending: Option<Line> = None;
     let mut joined: Option<(usize, String)> = None;
     for (n, raw) in text.lines().enumerate() {
+        let cut;
+        let raw = if syntax.slash_comments {
+            cut = cut_slashes(raw);
+            cut.as_str()
+        } else {
+            raw
+        };
         let code = match raw.trim_start().strip_prefix(";@") {
             Some(command)
                 if syntax.comment_commands && command.trim().eq_ignore_ascii_case("xkas") =>
@@ -212,6 +238,7 @@ mod tests {
 
     const ASAR: TextSyntax = TextSyntax {
         block_comments: false,
+        slash_comments: false,
         colon_separator: true,
         backslash_continues: true,
         comma_continues: true,
@@ -219,6 +246,7 @@ mod tests {
     };
     const PLAIN: TextSyntax = TextSyntax {
         block_comments: true,
+        slash_comments: true,
         colon_separator: false,
         backslash_continues: false,
         comma_continues: false,
@@ -263,6 +291,19 @@ mod tests {
                 (0, "a: b".to_string()),
                 (1, "mac \\1,".to_string()),
                 (2, "x".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn slash_comments_end_the_line_outside_quotes() {
+        let lines = logical_lines("a // x\n.db \"//\" // y\nb ; // z", &PLAIN);
+        assert_eq!(
+            lines,
+            vec![
+                (0, "a".to_string()),
+                (1, ".db \"//\"".to_string()),
+                (2, "b".to_string()),
             ]
         );
     }

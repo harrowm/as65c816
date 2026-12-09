@@ -286,7 +286,9 @@ independent and can be done in either order.
   is out of scope, so a second consumer in `link.rs` would be unused code. `Layout` stays as it
   is. **Decisions on unverified details:** sections are processed by priority, then size
   (biggest first), then source order, whatever their kind (matches the manual and every probe);
-  `SEMISUBFREE` means "ends by the org". `ALIGN`/`OFFSET` are measured on the CPU address.
+  `SEMISUBFREE` means "ends by the org". `ALIGN`/`OFFSET` are measured on the offset in the
+  bank (first guessed the CPU address; corrected in W5 from the `name_test` program, where a
+  FREE section with `ALIGN $12` lands at offset 18 of a `$8000` slot).
 * **W3 done.** `Item::Section(SectionItem)` (`Map`, `Bank`, `Slot`, `Base`, `Org{is_address}`,
   `Begin(SectionDecl)`, `End`); pass side in `src/asm/sections.rs` (`SectionState`). A pass lays
   out at the places the *previous* pass's `placement::place` gave (a guess the first time) and

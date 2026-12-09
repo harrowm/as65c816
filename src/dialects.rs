@@ -351,6 +351,11 @@ pub struct Profile {
     pub oversize_is_error: bool,
     /// `per $1234` takes the number as the operand itself, not as a place to go to.
     pub per_literal_is_operand: bool,
+    /// `.b` and `.w` on an immediate say how wide it is (`adc.w #1` is 16 bits whatever M says).
+    pub suffix_sets_immediate: bool,
+    /// A branch (`bra`, `beq`, `brl`, `per`) to a number with no name in it takes the number as the
+    /// displacement itself (`bra 5` is `80 05`), not as an address.
+    pub literal_branch_is_displacement: bool,
     /// Where an address counts from before any `org`.
     pub default_origin: u32,
 }
@@ -359,12 +364,24 @@ impl Dialect {
     /// The back end's behaviour for this dialect.
     pub fn profile(self) -> Profile {
         match self {
-            Dialect::Native | Dialect::Ca65 | Dialect::Wla => Profile {
+            Dialect::Native | Dialect::Ca65 => Profile {
                 patch_rom: false,
                 track_widths: true,
                 size_by_spelling: false,
                 oversize_is_error: true,
                 per_literal_is_operand: false,
+                suffix_sets_immediate: false,
+                literal_branch_is_displacement: false,
+                default_origin: 0,
+            },
+            Dialect::Wla => Profile {
+                patch_rom: false,
+                track_widths: true,
+                size_by_spelling: false,
+                oversize_is_error: true,
+                per_literal_is_operand: false,
+                suffix_sets_immediate: true,
+                literal_branch_is_displacement: true,
                 default_origin: 0,
             },
             Dialect::Asar => Profile {
@@ -373,6 +390,8 @@ impl Dialect {
                 size_by_spelling: true,
                 oversize_is_error: false,
                 per_literal_is_operand: true,
+                suffix_sets_immediate: false,
+                literal_branch_is_displacement: false,
                 default_origin: 0x8000,
             },
         }

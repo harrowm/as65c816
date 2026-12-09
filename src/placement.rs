@@ -95,7 +95,8 @@ pub struct Section {
     /// The offset in the bank: where a `Force` or `Overwrite` section is, where a `SemiFree` one
     /// starts looking, where a `SemiSubFree` one must end by.
     pub org: u32,
-    /// The CPU address of the section must be a multiple of this (0 and 1 mean no alignment)...
+    /// The offset of the section in its bank must be a multiple of this (0 and 1 mean no
+    /// alignment; the real `wlalink` aligns the offset, not the CPU address)...
     pub align: u32,
     /// ... plus this.
     pub offset: u32,
@@ -164,23 +165,22 @@ struct Want {
     /// The lowest start, and the end the section must be within.
     from: u32,
     limit: u32,
-    /// The CPU address of the start of the slot, for alignment.
-    slot_start: u32,
     align: u32,
     offset: u32,
 }
 
 impl Used {
     /// The lowest start, at or after `want.from` and with the section ending by `want.limit`,
-    /// where `want.size` bytes are free and the CPU address satisfies the alignment.
+    /// where `want.size` bytes are free and the offset satisfies the alignment.
     fn find(&self, bank: usize, want: &Want) -> Option<u32> {
         let mut start = want.from;
         loop {
             if want.align > 1 {
-                let address = want.slot_start + start;
-                let aligned = address.checked_sub(want.offset)?.div_ceil(want.align) * want.align
-                    + want.offset;
-                start = aligned - want.slot_start;
+                start = if start <= want.offset {
+                    want.offset
+                } else {
+                    (start - want.offset).div_ceil(want.align) * want.align + want.offset
+                };
             }
             let end = start.checked_add(want.size)?;
             if end > want.limit {
@@ -292,7 +292,6 @@ pub fn place(map: &MemoryMap, sections: &[Section]) -> Result<Vec<Placed>, Vec<P
                 size: s.size,
                 from,
                 limit,
-                slot_start: slot.start,
                 align: s.align,
                 offset: s.offset,
             };
@@ -393,7 +392,7 @@ mod tests {
     }
 
     #[test]
-    fn alignment_with_an_offset_is_by_cpu_address() {
+    fn alignment_with_an_offset_is_by_the_offset_in_the_bank() {
         let mut a = sec("A", 1, Kind::Free);
         a.align = 16;
         let mut b = sec("B", 1, Kind::Free);
@@ -404,7 +403,7 @@ mod tests {
         // Biggest first: F at 0, then A at the next multiple of 16, then B at address $8020.
         assert_eq!(at(&placed, 2), (0, 0));
         assert_eq!(at(&placed, 0), (0, 16));
-        assert_eq!(placed[1].address % 256, 32);
+        assert_eq!(placed[1].org % 256, 32);
     }
 
     #[test]

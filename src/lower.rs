@@ -27,6 +27,7 @@ mod asar;
 pub(crate) mod ca65;
 mod frontend;
 mod text;
+mod wla;
 
 /// Text that has been parsed, so that reading it again (the next round, or the same macro text
 /// again) does not repeat the work.
@@ -288,7 +289,6 @@ pub(crate) struct SectionDecl {
 
 /// What a memory-mapped ROM (WLA-DX's dialect) needs: the map, where code goes and the sections.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[allow(dead_code)] // until the WLA-DX front end makes them (plan_wla.md, W6)
 pub(crate) enum SectionItem {
     /// `.MEMORYMAP` with `.ROMBANKS`: the slots and the banks.
     Map(crate::placement::MemoryMap),
@@ -414,8 +414,10 @@ pub(crate) enum Item {
     /// What patching a ROM needs (asar's dialect): see [`RomItem`].
     Rom(RomItem),
     /// What WLA-DX's dialect makes: banks, slots and sections.
-    #[allow(dead_code)] // until the WLA-DX front end makes it
     Section(SectionItem),
+    /// WLA-DX's `.16BIT` (1) and `.24BIT` (2): an operand that is not given a size is at least
+    /// this big (an absolute or a long address). `.8BIT` (0) goes back to sizing by value.
+    OperandFloor(u8),
 }
 
 /// asar's `arch spc700-inline`: SPC code in the middle of a 65816 program, in blocks.
@@ -505,6 +507,7 @@ pub(crate) fn lower(
         no_cpu: false,
         anon_count: 0,
         mute: 0,
+        wla: wla::WlaState::default(),
         asar: asar::AsarState {
             anonymous: HashMap::new(),
             defines: HashMap::new(),
@@ -705,6 +708,8 @@ const MAX_EXPANSION_DEPTH: usize = 32;
 struct Lowerer<'a> {
     /// What only asar's dialect uses (see [`asar::AsarState`]).
     asar: asar::AsarState,
+    /// What only WLA-DX's dialect uses (see [`wla::WlaState`]).
+    wla: wla::WlaState,
     loader: &'a dyn SourceLoader,
     sink: &'a mut dyn DiagnosticSink,
     files: Vec<SourceFile>,

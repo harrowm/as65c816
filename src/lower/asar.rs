@@ -175,6 +175,7 @@ use super::text::{Line, TextSyntax, logical_lines, statements_of};
 /// asar's lines: `;` comments, ` : ` between statements, `\\` and `,` continue a statement.
 const SYNTAX: TextSyntax = TextSyntax {
     block_comments: false,
+    slash_comments: false,
     colon_separator: true,
     backslash_continues: true,
     comma_continues: true,

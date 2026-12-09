@@ -17,7 +17,8 @@ pub(super) trait Frontend {
 /// The front end for a dialect.
 pub(super) fn for_dialect(dialect: Dialect) -> &'static dyn Frontend {
     match dialect {
-        Dialect::Native | Dialect::Ca65 | Dialect::Wla => &NativeFrontend,
+        Dialect::Native | Dialect::Ca65 => &NativeFrontend,
+        Dialect::Wla => &WlaFrontend,
         Dialect::Asar => &AsarFrontend,
     }
 }
@@ -52,5 +53,16 @@ impl Frontend for AsarFrontend {
     fn read(&self, lowerer: &mut Lowerer, id: FileId, text: String, name: &str) {
         lowerer.files.push(SourceFile::new(name.to_string(), text));
         lowerer.asar_file(id, name);
+    }
+}
+
+/// WLA-DX's syntax: read a statement at a time; its memory directives become section items and the
+/// rest is passed on as native text.
+struct WlaFrontend;
+
+impl Frontend for WlaFrontend {
+    fn read(&self, lowerer: &mut Lowerer, id: FileId, text: String, name: &str) {
+        lowerer.files.push(SourceFile::new(name.to_string(), text));
+        lowerer.wla_file(id, name);
     }
 }
