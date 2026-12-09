@@ -31,6 +31,7 @@ pub mod freespace;
 pub mod ihex;
 pub mod layout;
 pub mod lexer;
+pub mod linediff;
 pub mod link;
 pub mod listing;
 pub mod lower;

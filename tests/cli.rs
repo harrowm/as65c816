@@ -1151,3 +1151,96 @@ fn fmt_indents_the_inside_of_blocks() {
         "    .repeat 4, i\n        .if i < 2\n            .byte i\n        .else\n            .byte 9\n        .endif\n    .endrepeat\n    lda #1\n"
     );
 }
+
+#[test]
+fn fmt_diff_shows_the_change_and_writes_nothing() {
+    let dir = Scratch::new("fmtdiff");
+    let messy = dir.file("a.s", " LDA   #1 ;x\n nop\n");
+    let assert = as65c816()
+        .args(["fmt", "--diff"])
+        .arg(&messy)
+        .assert()
+        .code(1);
+    let out = String::from_utf8(assert.get_output().stdout.clone()).unwrap();
+    assert!(out.contains("--- ") && out.contains("(formatted)"), "{out}");
+    assert!(
+        out.contains("- LDA   #1 ;x") && out.contains("+    lda #1"),
+        "{out}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&messy).unwrap(),
+        " LDA   #1 ;x\n nop\n"
+    );
+    // A file that is formatted has no diff, and exits 0.
+    let tidy = dir.file("b.s", "    nop\n");
+    let assert = as65c816()
+        .args(["fmt", "--diff"])
+        .arg(&tidy)
+        .assert()
+        .success();
+    assert!(assert.get_output().stdout.is_empty());
+}
+
+#[test]
+fn fmt_check_says_how_much_of_the_file_changes() {
+    let dir = Scratch::new("fmtpct");
+    let messy = dir.file("a.s", " LDA #1\n nop\n nop\n nop\n");
+    let assert = as65c816()
+        .args(["fmt", "--check"])
+        .arg(&messy)
+        .assert()
+        .code(1);
+    assert!(
+        stderr_of(&assert).contains("100% of its lines"),
+        "{}",
+        stderr_of(&assert)
+    );
+}
+
+#[test]
+fn fmt_write_refuses_to_change_most_of_a_long_file_without_force() {
+    let dir = Scratch::new("fmtguard");
+    // Thirty untidy lines: all of them change.
+    let source = dir.file("big.s", &" nop\n".repeat(30));
+    let assert = as65c816()
+        .args(["fmt", "--write"])
+        .arg(&source)
+        .assert()
+        .code(1);
+    let stderr = stderr_of(&assert);
+    assert!(
+        stderr.contains("100%") && stderr.contains("--force"),
+        "{stderr}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&source).unwrap(),
+        " nop\n".repeat(30)
+    );
+    // A higher limit, or --force, goes ahead.
+    as65c816()
+        .args(["fmt", "--write", "--max-change", "100"])
+        .arg(&source)
+        .assert()
+        .success();
+    assert_eq!(
+        std::fs::read_to_string(&source).unwrap(),
+        "    nop\n".repeat(30)
+    );
+    let again = dir.file("again.s", &" nop\n".repeat(30));
+    as65c816()
+        .args(["fmt", "--write", "--force"])
+        .arg(&again)
+        .assert()
+        .success();
+    assert_eq!(
+        std::fs::read_to_string(&again).unwrap(),
+        "    nop\n".repeat(30)
+    );
+    // A change to a small share of a long file is fine.
+    let mostly = dir.file("mostly.s", &format!("{} LDA #1\n", "    nop\n".repeat(40)));
+    as65c816()
+        .args(["fmt", "--write"])
+        .arg(&mostly)
+        .assert()
+        .success();
+}

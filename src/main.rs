@@ -114,8 +114,19 @@ struct FmtArgs {
     #[arg(required = true)]
     files: Vec<PathBuf>,
     /// Do not write anything; exit 1 if any file would change.
-    #[arg(long, conflicts_with = "write")]
+    #[arg(long, conflicts_with_all = ["write", "diff"])]
     check: bool,
+    /// Do not write anything; show what would change, and exit 1 if any file would.
+    #[arg(long, conflicts_with = "write")]
+    diff: bool,
+    /// With `--write`: refuse to rewrite a file when more than this percent of its lines would
+    /// change (the first format of an old file may touch most of it: look at `--diff` first). Files
+    /// shorter than 20 lines are always written.
+    #[arg(long, default_value_t = 30.0, value_name = "PERCENT")]
+    max_change: f64,
+    /// With `--write`: rewrite the file whatever share of it changes.
+    #[arg(long)]
+    force: bool,
     /// Rewrite the files in place (default: print the result; one file only).
     #[arg(short, long)]
     write: bool,
@@ -796,7 +807,7 @@ fn disasm(args: &DisasmArgs) -> ExitCode {
 }
 
 fn fmt(args: &FmtArgs) -> ExitCode {
-    if !args.check && !args.write && args.files.len() > 1 {
+    if !args.check && !args.write && !args.diff && args.files.len() > 1 {
         eprintln!("error: to format several files, use --write or --check");
         return ExitCode::from(2);
     }
@@ -828,24 +839,49 @@ fn fmt(args: &FmtArgs) -> ExitCode {
         } else {
             format_source(&text)
         };
+        let ops = as65c816::linediff::diff(&text, &formatted);
+        let percent = as65c816::linediff::percent_changed(&text, &ops);
         if formatted != text {
             changed += 1;
         }
         if args.check {
             if formatted != text {
-                eprintln!("would reformat `{}`", path.display());
+                eprintln!(
+                    "would reformat `{}` ({percent:.0}% of its lines)",
+                    path.display()
+                );
             }
+        } else if args.diff {
+            let shown = path.display().to_string();
+            print!(
+                "{}",
+                as65c816::linediff::unified(&ops, &shown, &format!("{shown} (formatted)"), 3)
+            );
         } else if args.write {
-            if formatted != text
-                && let Err(code) = write_file(path, formatted.as_bytes())
-            {
-                return code;
+            if formatted != text {
+                // (A short file is quick to look over: the guard is for files of 20 lines or more.)
+                if percent > args.max_change && !args.force && text.lines().count() >= 20 {
+                    eprintln!(
+                        "error: formatting `{}` would change {percent:.0}% of its lines (more than {:.0}%): \
+                         look at `fmt --diff`, then use `--force` to go ahead",
+                        path.display(),
+                        args.max_change
+                    );
+                    return ExitCode::from(1);
+                }
+                if let Err(code) = write_file(path, formatted.as_bytes()) {
+                    return code;
+                }
+                eprintln!(
+                    "formatted `{}` ({percent:.0}% of its lines)",
+                    path.display()
+                );
             }
         } else {
             print!("{formatted}");
         }
     }
-    if args.check && changed > 0 {
+    if (args.check || args.diff) && changed > 0 {
         return ExitCode::from(1);
     }
     ExitCode::SUCCESS
