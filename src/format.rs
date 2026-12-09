@@ -118,6 +118,16 @@ pub fn format_source(text: &str) -> String {
                     text = format!("{code}{}{c}", " ".repeat(pad));
                 }
                 formatted = format!("{}{text}", INDENT.repeat(depth));
+            } else if (depth > 0 || in_macro)
+                && !formatted.is_empty()
+                && !formatted.starts_with(char::is_whitespace)
+                && !formatted.starts_with(';')
+                && !formatted.contains('\n')
+                && line.children().any(|c| c.kind() == SyntaxKind::Assign)
+            {
+                // A `name = value` or `name .set value` is at the left edge on its own, but inside
+                // a block or a macro it is a statement like the rest.
+                formatted = indent_keeping_comment(&formatted, depth + 1, comment.as_deref());
             } else if member {
                 // (The statements inside a block already have one indent of their own.)
                 formatted = indent_keeping_comment(&formatted, depth + 1, comment.as_deref());
@@ -709,6 +719,17 @@ mod tests {
         assert_eq!(
             out.lines().next().unwrap(),
             ".macro clear_words dest, bytes  ; fill"
+        );
+    }
+
+    #[test]
+    fn an_assignment_inside_a_block_or_macro_is_indented() {
+        let out = fmt(
+            ".macro m x\n out .set 1\n .if out < 0\n out .set -out\n .endif\n.endmacro\n.repeat 2\nv = 3\n.endrepeat\nw = 4\n",
+        );
+        assert_eq!(
+            out,
+            ".macro m x\n    out .set 1\n    .if out < 0\n        out .set -out\n    .endif\n.endmacro\n    .repeat 2\n        v = 3\n    .endrepeat\nw = 4\n"
         );
     }
 

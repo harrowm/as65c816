@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `fmt`: a `name = value` or `name .set value` inside a block or a macro is indented with the code
+  around it, not left at the left edge.
+
 - Language server: formatting a native (dotless) file now formats it as `fmt --dotless` does; before, it
   was formatted as if it were ca65 text, which left it half done. `scripts/lsp_format.py` drives the
   server from the command line to try it.
