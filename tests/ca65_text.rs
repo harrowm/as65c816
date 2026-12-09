@@ -683,3 +683,12 @@ fn the_iigs_package_makes_tool_and_gsos_calls() {
         ]
     );
 }
+
+#[test]
+fn every_iigs_tool_set_has_its_standard_calls() {
+    let source = ".setcpu \"65816\"\n.macpack iigs\n.word _QDStartUp, _WindShutDown, _MenuVersion, _ResourceStatus, _TLBootInit\n";
+    assert_eq!(
+        bytes(source),
+        [0x04, 0x02, 0x0E, 0x03, 0x0F, 0x04, 0x1E, 0x06, 0x01, 0x01]
+    );
+}

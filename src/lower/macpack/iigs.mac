@@ -19,14 +19,177 @@ SHR_PALETTE = $E19E00
 TOOLBOX   = $E10000
 GSOS      = $E100A8
 
-; Some tool calls (function << 8 | tool set)
-_TLStartUp   = $0201
-_TLShutDown  = $0301
-_MMStartUp   = $0202
-_MMShutDown  = $0302
-_MTStartUp   = $0203
-_QDStartUp   = $0204
-_EMStartUp   = $0206
+; Tool calls (function << 8 | tool set)
+; Tool sets: every one has BootInit, StartUp, ShutDown, Version, Reset and Status as functions 1 to 6.
+_TLBootInit = $0101
+_TLStartUp = $0201
+_TLShutDown = $0301
+_TLVersion = $0401
+_TLReset = $0501
+_TLStatus = $0601
+
+_MMBootInit = $0102
+_MMStartUp = $0202
+_MMShutDown = $0302
+_MMVersion = $0402
+_MMReset = $0502
+_MMStatus = $0602
+
+_MTBootInit = $0103
+_MTStartUp = $0203
+_MTShutDown = $0303
+_MTVersion = $0403
+_MTReset = $0503
+_MTStatus = $0603
+
+_QDBootInit = $0104
+_QDStartUp = $0204
+_QDShutDown = $0304
+_QDVersion = $0404
+_QDReset = $0504
+_QDStatus = $0604
+
+_DeskBootInit = $0105
+_DeskStartUp = $0205
+_DeskShutDown = $0305
+_DeskVersion = $0405
+_DeskReset = $0505
+_DeskStatus = $0605
+
+_EMBootInit = $0106
+_EMStartUp = $0206
+_EMShutDown = $0306
+_EMVersion = $0406
+_EMReset = $0506
+_EMStatus = $0606
+
+_SchBootInit = $0107
+_SchStartUp = $0207
+_SchShutDown = $0307
+_SchVersion = $0407
+_SchReset = $0507
+_SchStatus = $0607
+
+_SoundBootInit = $0108
+_SoundStartUp = $0208
+_SoundShutDown = $0308
+_SoundVersion = $0408
+_SoundReset = $0508
+_SoundStatus = $0608
+
+_ADBBootInit = $0109
+_ADBStartUp = $0209
+_ADBShutDown = $0309
+_ADBVersion = $0409
+_ADBReset = $0509
+_ADBStatus = $0609
+
+_SANEBootInit = $010A
+_SANEStartUp = $020A
+_SANEShutDown = $030A
+_SANEVersion = $040A
+_SANEReset = $050A
+_SANEStatus = $060A
+
+_IMBootInit = $010B
+_IMStartUp = $020B
+_IMShutDown = $030B
+_IMVersion = $040B
+_IMReset = $050B
+_IMStatus = $060B
+
+_TextBootInit = $010C
+_TextStartUp = $020C
+_TextShutDown = $030C
+_TextVersion = $040C
+_TextReset = $050C
+_TextStatus = $060C
+
+_WindBootInit = $010E
+_WindStartUp = $020E
+_WindShutDown = $030E
+_WindVersion = $040E
+_WindReset = $050E
+_WindStatus = $060E
+
+_MenuBootInit = $010F
+_MenuStartUp = $020F
+_MenuShutDown = $030F
+_MenuVersion = $040F
+_MenuReset = $050F
+_MenuStatus = $060F
+
+_CtlBootInit = $0110
+_CtlStartUp = $0210
+_CtlShutDown = $0310
+_CtlVersion = $0410
+_CtlReset = $0510
+_CtlStatus = $0610
+
+_QDAuxBootInit = $0112
+_QDAuxStartUp = $0212
+_QDAuxShutDown = $0312
+_QDAuxVersion = $0412
+_QDAuxReset = $0512
+_QDAuxStatus = $0612
+
+_PMBootInit = $0113
+_PMStartUp = $0213
+_PMShutDown = $0313
+_PMVersion = $0413
+_PMReset = $0513
+_PMStatus = $0613
+
+_LEBootInit = $0114
+_LEStartUp = $0214
+_LEShutDown = $0314
+_LEVersion = $0414
+_LEReset = $0514
+_LEStatus = $0614
+
+_DialogBootInit = $0115
+_DialogStartUp = $0215
+_DialogShutDown = $0315
+_DialogVersion = $0415
+_DialogReset = $0515
+_DialogStatus = $0615
+
+_ScrapBootInit = $0116
+_ScrapStartUp = $0216
+_ScrapShutDown = $0316
+_ScrapVersion = $0416
+_ScrapReset = $0516
+_ScrapStatus = $0616
+
+_SFBootInit = $0117
+_SFStartUp = $0217
+_SFShutDown = $0317
+_SFVersion = $0417
+_SFReset = $0517
+_SFStatus = $0617
+
+_NSBootInit = $0119
+_NSStartUp = $0219
+_NSShutDown = $0319
+_NSVersion = $0419
+_NSReset = $0519
+_NSStatus = $0619
+
+_ListBootInit = $011C
+_ListStartUp = $021C
+_ListShutDown = $031C
+_ListVersion = $041C
+_ListReset = $051C
+_ListStatus = $061C
+
+_ResourceBootInit = $011E
+_ResourceStartUp = $021E
+_ResourceShutDown = $031E
+_ResourceVersion = $041E
+_ResourceReset = $051E
+_ResourceStatus = $061E
+
+; Other calls
 _NewHandle   = $0902
 _DisposeHandle = $1002
 _SysBeep     = $2C03

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `.macpack iigs`: BootInit/StartUp/ShutDown/Version/Reset/Status call numbers for 24 tool sets.
+  (The other calls are to be added from a source that can be checked.)
+
 - `.macpack snes` and `.macpack iigs`: register names and DMA/VRAM, toolbox and GS/OS call macros.
 
 - `.assume dp, X` / `.assume dbr, X` / `.assume off`: addresses are sized and encoded for the
