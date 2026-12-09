@@ -56,8 +56,8 @@ exclude_re = [
     'src/freespace\.rs:155:57: replace < with <= in Rom::try_pc',
     # Collecting a macro body that holds a `.rept`: whether the nesting depth counts it or not, the
     # collection ends at the `.endmacro`, and the depth is thrown away with it.
-    'src/lower\.rs:1186:50: replace && with \|\| in Lowerer<[^>]+>::run',
-    'src/lower\.rs:1193:38: replace match guard rept with true in Lowerer<[^>]+>::run',
+    'src/lower\.rs:1170:50: replace && with \|\| in Lowerer<[^>]+>::run',
+    'src/lower\.rs:1177:38: replace match guard rept with true in Lowerer<[^>]+>::run',
 ]
 # Do not mutate test code.
 exclude_globs = ["**/tests/**"]
