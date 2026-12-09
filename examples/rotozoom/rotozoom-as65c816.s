@@ -478,16 +478,16 @@ SinTable:
 
 ; A colour wheel of 32 steps ($0RGB): each channel is a ramp up, a plateau and a ramp down.
 macro channel out, phase           ; out = 0..15
-        r#out .set (((phase) mod 192) - 96)
+        out .set (((phase) mod 192) - 96)
         if out < 0
-            r#out .set -out
+            out .set -out
         endif
-        r#out .set ((out - 32) * 15 / 32)
+        out .set ((out - 32) * 15 / 32)
         if out < 0
-            r#out .set 0
+            out .set 0
         endif
         if out > 15
-            r#out .set 15
+            out .set 15
         endif
 endmacro
 

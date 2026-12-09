@@ -644,3 +644,29 @@ fn the_toolbox_example_builds_cleanly_and_its_unit_test_passes() {
         outcomes[0].failures
     );
 }
+
+#[test]
+fn the_native_examples_have_no_dotted_keywords_left() {
+    // Native syntax is dotless: giving every keyword its dot and taking the dots off again must
+    // give back the same text. A keyword still written with a dot comes back without it.
+    // (What stays dotted on purpose, such as `name .set value`, comes back dotted.)
+    for (dir, name) in [
+        ("banner", "banner-as65c816.s"),
+        ("rotozoom", "rotozoom-as65c816.s"),
+        ("3dcube", "3dcube-as65c816.s"),
+        ("3dsolid", "3dsolid-as65c816.s"),
+        ("toolbox", "toolbox-as65c816.s"),
+    ] {
+        let text = read(dir, name);
+        let converted =
+            as65c816::dialect::dotted_to_dotless(&as65c816::dialect::dotless_to_dotted(&text));
+        if converted != text {
+            let line = text
+                .lines()
+                .zip(converted.lines())
+                .position(|(a, b)| a != b)
+                .map_or(0, |i| i + 1);
+            panic!("{name}:{line} still has a dotted keyword");
+        }
+    }
+}

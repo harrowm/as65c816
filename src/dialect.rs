@@ -430,7 +430,13 @@ fn rewrite_escape_then_strip(text: &str) -> String {
         }
         // `fold_raw` of the original may have merged tokens; the loop below works on the
         // original tokens, so a raw name in the input is simply kept as written.
-        let simple = !tokens.iter().any(|t| t.text == "r");
+        // (A name that is just `r`, a macro parameter say, is not a raw name: only `r#name` is.)
+        let simple = !tokens.windows(3).any(|w| {
+            w[0].kind == K::Ident
+                && w[0].text == "r"
+                && w[1].kind == K::Hash
+                && w[2].kind == K::Ident
+        });
         for (i, t) in tokens.iter().enumerate() {
             if simple && strip.contains(&i) {
                 out.push_str(&t.text[1..]);
@@ -461,6 +467,14 @@ mod tests {
         let out = dotted_to_dotless_aligned(dotted, 32);
         let columns: Vec<usize> = out.lines().map(|l| l.find(';').unwrap()).collect();
         assert_eq!(columns, [32, 32], "{out}");
+    }
+
+    #[test]
+    fn a_parameter_named_r_does_not_stop_a_line_being_converted() {
+        assert_eq!(
+            dotted_to_dotless(".define RGB(r, g, b) (((r) .shl 8) .bitor (b))\n"),
+            "define RGB(r, g, b) (((r) shl 8) bitor (b))\n"
+        );
     }
 
     #[test]
