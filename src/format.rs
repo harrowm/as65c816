@@ -89,6 +89,11 @@ pub fn format_source(text: &str) -> String {
                 && !formatted.is_empty()
                 && !formatted.starts_with(char::is_whitespace)
                 && line.children().any(|c| c.kind() == SyntaxKind::Label);
+            let comment = line
+                .children_with_tokens()
+                .filter_map(NodeOrToken::into_token)
+                .find(|t| t.kind() == SyntaxKind::Comment)
+                .map(|t| t.text().trim_end().to_string());
             let word = statement_word(&formatted);
             let edge = is_macro_edge(&formatted)
                 && (!in_macro || matches!(word.as_str(), "endmacro" | "endmac"));
@@ -100,26 +105,30 @@ pub fn format_source(text: &str) -> String {
             if edge && formatted.starts_with(INDENT) {
                 let mut text = formatted.trim_start_matches(INDENT).to_string();
                 // The comment keeps its column: it was lined up before the indent came off.
-                let comment = line
-                    .children_with_tokens()
-                    .filter_map(NodeOrToken::into_token)
-                    .find(|t| t.kind() == SyntaxKind::Comment)
-                    .map(|t| t.text().trim_end().to_string());
-                if let Some(c) = comment
+                if let Some(c) = comment.clone()
                     && let Some(at) = text.strip_suffix(&c).map(str::len)
-                    && text[..at].ends_with(' ')
                 {
-                    text.insert_str(at - 1, INDENT);
+                    let code = text[..at].trim_end().to_string();
+                    let width = code.chars().count();
+                    let pad = if width < COMMENT_COLUMN - 1 {
+                        COMMENT_COLUMN - width
+                    } else {
+                        2
+                    };
+                    text = format!("{code}{}{c}", " ".repeat(pad));
                 }
                 formatted = format!("{}{text}", INDENT.repeat(depth));
             } else if member {
                 // (The statements inside a block already have one indent of their own.)
-                formatted = format!("{}{formatted}", INDENT.repeat(depth + 1));
+                formatted = indent_keeping_comment(&formatted, depth + 1, comment.as_deref());
             } else if formatted.starts_with(INDENT) {
-                formatted = format!("{}{formatted}", INDENT.repeat(depth));
+                formatted = indent_keeping_comment(&formatted, depth, comment.as_deref());
             } else if let Some((label, body)) = formatted.split_once('\n') {
                 // A label on its own line, then the statement that opens a block.
-                formatted = format!("{label}\n{}{body}", INDENT.repeat(depth));
+                formatted = format!(
+                    "{label}\n{}",
+                    indent_keeping_comment(body, depth, comment.as_deref())
+                );
             }
             depth += after;
             if opens_data_block(&formatted) {
@@ -196,6 +205,21 @@ fn member_label_widths(lines: &[SyntaxNode]) -> Vec<Option<usize>> {
         }
     }
     widths
+}
+
+/// `text` with `levels` more indents in front. A trailing comment that was lined up at its column
+/// stays there: the spaces before it give up as many as the indent took (but keep two).
+fn indent_keeping_comment(text: &str, levels: usize, comment: Option<&str>) -> String {
+    let extra = INDENT.len() * levels;
+    let mut body = text.to_string();
+    if let Some(c) = comment
+        && let Some(at) = body.strip_suffix(c).map(str::len)
+    {
+        let gap = body[..at].len() - body[..at].trim_end_matches(' ').len();
+        let give = extra.min(gap.saturating_sub(2));
+        body.replace_range(at - give..at, "");
+    }
+    format!("{}{body}", " ".repeat(extra))
 }
 
 /// The first word of a line's statement (after a label), lower case, without a dot.
@@ -671,6 +695,24 @@ mod tests {
     }
 
     #[test]
+    fn comments_stay_at_their_column_however_deep_the_line_is() {
+        let out = fmt(
+            ".repeat 2, i\n.if 1\n lda #1 ; deep\n.endif\n.endrepeat\n lda #1 ; top\n.struct S\nx: .word ; member\n.endstruct\n",
+        );
+        let columns: Vec<usize> = out.lines().filter_map(|l| l.find(';')).collect();
+        assert_eq!(columns, [32, 32, 32], "{out}");
+    }
+
+    #[test]
+    fn a_long_macro_line_keeps_two_spaces_before_its_comment() {
+        let out = fmt(".macro clear_words dest, bytes ; fill\n nop\n.endmacro\n");
+        assert_eq!(
+            out.lines().next().unwrap(),
+            ".macro clear_words dest, bytes  ; fill"
+        );
+    }
+
+    #[test]
     fn sections_and_defines_are_at_the_left_edge() {
         assert_eq!(
             fmt(" .rodata\n .define SIDE(n) (n)\n .segment \"CODE\"\n nop\n"),
@@ -691,7 +733,7 @@ mod tests {
     fn the_members_of_a_struct_line_up_by_the_longest_name() {
         assert_eq!(
             fmt(".struct S\nx: .word\nlong_name: .byte ; c\nmid: .word\n.endstruct\nafter: nop\n"),
-            ".struct S\n    x:         .word\n    long_name: .byte                ; c\n    mid:       .word\n.endstruct\nafter: nop\n"
+            ".struct S\n    x:         .word\n    long_name: .byte            ; c\n    mid:       .word\n.endstruct\nafter: nop\n"
         );
     }
 

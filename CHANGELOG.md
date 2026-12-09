@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `fmt`: a trailing comment stays at its column however deep the line is indented (inside blocks, struct
+  members, macro definitions), instead of moving right with the indent.
+
 - Fix: converting to dotless skipped any line that had a name `r` on it (a macro parameter, say), so
   `.define RGB(r, g, b) ...` kept its dots. Only `r#name` is a raw name.
 
