@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `cycles(Routine)` and `cycles_max(Routine)`: one label, counted to the first `rts`, `rtl` or `rti`
+  after it, so a routine needs no end label for its cycle budget.
+
 - `fmt`: a trailing comment stays at its column however deep the line is indented (inside blocks, struct
   members, macro definitions), instead of moving right with the indent.
 

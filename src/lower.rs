@@ -3109,6 +3109,36 @@ impl Lowerer<'_> {
             // The cycles from one label to another, in the order the code is written: the fewest
             // (`cycles`) or the most (`cycles_max`). The assembler keeps a running total at every
             // label, in a symbol of its own.
+            // With one label it runs to the first `rts`, `rtl` or `rti` after it, return included.
+            ("cycles" | "cycles_max", 1) => {
+                let (from, to) = if name == "cycles" {
+                    ("cyc", "cycr")
+                } else {
+                    ("cycx", "cycrx")
+                };
+                let Expr::Name(label) = self.expr(&args[0], loc)? else {
+                    self.error(
+                        "E0003",
+                        format!("`{name}` takes a label: `{name}(routine)`"),
+                        Some(loc),
+                    );
+                    return None;
+                };
+                let hide = |prefix: &str| {
+                    Expr::Name(
+                        label
+                            .split('\u{2}')
+                            .map(|c| format!("\u{4}{prefix}:{c}"))
+                            .collect::<Vec<_>>()
+                            .join("\u{2}"),
+                    )
+                };
+                Some(Expr::Binary(
+                    BinOp::Sub,
+                    Box::new(hide(to)),
+                    Box::new(hide(from)),
+                ))
+            }
             ("cycles" | "cycles_max", 2) => {
                 let prefix = if name == "cycles" { "cyc" } else { "cycx" };
                 let mut ends = Vec::new();

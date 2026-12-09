@@ -373,10 +373,9 @@ GetSinCos:
         sta DP::cos_val
         ply
         rts
-GetSinCosEnd:
 ; The turn is done for every corner of every frame, so it has a budget: `cycles_max` is the most the
-; code between two labels can take (the fewest is `cycles`). Over it, the build stops.
-        assert cycles_max(GetSinCos, GetSinCosEnd) <= 55, error, "GetSinCos has got slower"
+; code from a label to its `rts` can take (the fewest is `cycles`). Over it, the build stops.
+        assert cycles_max(GetSinCos) <= 55, error, "GetSinCos has got slower"
 
 ; Mul16: Signed 16-bit * 8.8 Fixed-Point Multiply -> (A * X) >> 8
 ; Preserves Y and every variable but dx / dy (the line drawing variables, idle

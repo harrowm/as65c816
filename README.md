@@ -335,6 +335,9 @@ that crosses a page, and a direct page register that is not page aligned. Use it
 adds `[2]` or `[3-4]` after the bytes of each instruction. Timing is that of the 65C816; a 6502 or
 65C02 program is timed in emulation mode, so its extra-cycle cases are approximate.
 
+With one label, `cycles(Routine)` and `cycles_max(Routine)` run from the label to the first `rts`,
+`rtl` or `rti` after it (the return is counted), so a routine needs no end label.
+
 ## Dotless directives
 
 ca65 writes directives with a dot (`.if`, `.proc`, `.strlen(s)`, `.and`). In the native syntax the

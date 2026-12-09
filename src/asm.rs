@@ -395,6 +395,8 @@ struct Pass<'a> {
     last: bool,
     /// The cycles of the instructions so far: the fewest and the most.
     cyc: (i64, i64),
+    /// Labels still waiting for the `rts`, `rtl` or `rti` that ends their routine.
+    open_ends: Vec<String>,
     /// The unit tests found (final pass).
     tests: Vec<TestCase>,
     /// `.assume`: the direct page register and the data bank register.
@@ -564,6 +566,7 @@ impl<'a> Pass<'a> {
             last,
             counters: [0; 2],
             cyc: (0, 0),
+            open_ends: Vec::new(),
             tests: Vec::new(),
             assume_dp: None,
             assume_dbr: None,
@@ -1076,6 +1079,7 @@ impl<'a> Pass<'a> {
                 // The cycles so far, for `cycles(from, to)`.
                 self.symbols.insert(format!("\u{4}cyc:{name}"), self.cyc.0);
                 self.symbols.insert(format!("\u{4}cycx:{name}"), self.cyc.1);
+                self.open_ends.push(name.clone());
                 self.labels.insert(name.clone());
                 if self.segment.is_some() || self.object {
                     self.relocatable.insert(name.clone());
@@ -1860,6 +1864,14 @@ impl<'a> Pass<'a> {
             crate::cycles::of_opcode(encoded.as_slice()[0], m8, x8, self.cpu != CpuLevel::W65C816);
         self.cyc.0 += i64::from(time.best);
         self.cyc.1 += i64::from(time.worst);
+        if matches!(encoded.as_slice()[0], 0x60 | 0x6B | 0x40) {
+            // A return: every label waiting for one ends its routine here (counting the return).
+            for name in std::mem::take(&mut self.open_ends) {
+                self.symbols.insert(format!("\u{4}cycr:{name}"), self.cyc.0);
+                self.symbols
+                    .insert(format!("\u{4}cycrx:{name}"), self.cyc.1);
+            }
+        }
         self.pending_cycles = Some((time.best, time.worst));
         self.emit(encoded.as_slice(), loc);
     }

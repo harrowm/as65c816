@@ -617,6 +617,17 @@ fn cycles_between_two_labels() {
 }
 
 #[test]
+fn cycles_of_one_label_run_to_its_return() {
+    // lda #1 (2), sta $10 (3, or 4), rts (6): the return is counted, and no end label is needed.
+    let source = ".setcpu \"65816\"\nstart:\n lda #1\n sta $10\n rts\n nop\n.byte cycles(start), cycles_max(start)\n";
+    assert_eq!(bytes(source), [0xA9, 1, 0x85, 0x10, 0x60, 0xEA, 11, 12]);
+    // The next routine ends at its own return, not the first one.
+    let two = ".setcpu \"65816\"\na:\n rts\nb:\n nop\n rtl\n.byte cycles(a), cycles(b)\n";
+    assert_eq!(bytes(two), [0x60, 0xEA, 0x6B, 6, 8]);
+    assert!(!codes(".byte cycles(1)\n").is_empty());
+}
+
+#[test]
 fn a_cycle_budget_can_be_asserted() {
     let ok = ".setcpu \"65816\"\nstart:\n nop\n nop\nfinish:\n.assert cycles(start, finish) <= 4, error, \"too slow\"\n";
     assert!(codes(ok).is_empty());
