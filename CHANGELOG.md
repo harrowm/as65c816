@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `fmt` indents the members of a `struct`, `union` or `enum` (they are labels, which stay in column 0 elsewhere).
+
 - `fmt` puts a label that is followed by a block opener (`Table: repeat 8, i`) on a line of its own.
 
 - `fmt` writes dotless directives with `, ` between arguments (`repeat 4, i`), as it does dotted ones.

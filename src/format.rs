@@ -35,6 +35,8 @@ pub fn format_source(text: &str) -> String {
     let mut arch = Arch::W65816;
     // How many blocks (`repeat`, `if`...) the line is inside.
     let mut depth = 0usize;
+    // For each open block: is it a `struct`, `union` or `enum`, whose members are labels?
+    let mut data_block: Vec<bool> = Vec::new();
     // Inside `; fmt: off` ... `; fmt: on`: lines are copied as they are.
     let mut off = false;
     for line in root.children() {
@@ -71,14 +73,28 @@ pub fn format_source(text: &str) -> String {
         };
         if !had_error {
             let (before, after) = block_change(&formatted);
+            for _ in 0..before {
+                data_block.pop();
+            }
             depth = depth.saturating_sub(before);
-            if formatted.starts_with(INDENT) {
+            let member = data_block.last() == Some(&true)
+                && (before, after) == (0, 0)
+                && !formatted.is_empty()
+                && !formatted.starts_with(char::is_whitespace)
+                && line.children().any(|c| c.kind() == SyntaxKind::Label);
+            if member {
+                // (The statements inside a block already have one indent of their own.)
+                formatted = format!("{}{formatted}", INDENT.repeat(depth + 1));
+            } else if formatted.starts_with(INDENT) {
                 formatted = format!("{}{formatted}", INDENT.repeat(depth));
             } else if let Some((label, body)) = formatted.split_once('\n') {
                 // A label on its own line, then the statement that opens a block.
                 formatted = format!("{label}\n{}{body}", INDENT.repeat(depth));
             }
             depth += after;
+            for _ in 0..after {
+                data_block.push(opens_data_block(&formatted));
+            }
         }
         if formatted.is_empty() {
             blank_run += 1;
@@ -122,6 +138,23 @@ fn format_switch(line: &SyntaxNode) -> Option<bool> {
         "fmt: on" => Some(true),
         _ => None,
     }
+}
+
+/// Does the line open a `struct`, `union` or `enum`?
+fn opens_data_block(line: &str) -> bool {
+    let line = line.trim_start();
+    let line = match line.split_once(':') {
+        Some((name, rest)) if !name.is_empty() && !name.contains(char::is_whitespace) => rest,
+        _ => line,
+    };
+    let word: String = line
+        .trim_start()
+        .trim_start_matches('.')
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .collect::<String>()
+        .to_ascii_lowercase();
+    matches!(word.as_str(), "struct" | "union" | "enum")
 }
 
 /// How a formatted line changes the nesting: how many levels it steps back before it (a line that
@@ -471,6 +504,14 @@ mod tests {
         assert_eq!(
             fmt("Cube: repeat 2, i ; two\n word i\n endrepeat\n lda #1\n"),
             "Cube:\n    repeat 2, i                 ; two\n        word i\n    endrepeat\n    lda #1\n"
+        );
+    }
+
+    #[test]
+    fn the_members_of_a_struct_are_indented() {
+        assert_eq!(
+            fmt(" struct Point\nx: word\ny:   word\n endstruct\nafter: nop\n"),
+            "    struct Point\n        x:  word\n        y:  word\n    endstruct\nafter: nop\n"
         );
     }
 

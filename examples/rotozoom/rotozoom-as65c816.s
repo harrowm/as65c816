@@ -14,36 +14,36 @@ SHR_OFFSET  = $2000                 ; offset in bank $E1
 
 ; ---- direct page: a struct whose offsets are the addresses -----------------
 struct DP
-angle:      byte                   ; rotation, 0..255 = a full turn
-zoom_idx:   byte                   ; position on the zoom sine
-pal_offset: word                   ; colour cycling, 0..31
-du_x:       word                   ; the step for one pixel right (8.8 fixed point)
-dv_x:       word
-du_y:       word                   ; ... and for one scanline down
-dv_y:       word
-row_u:      word                   ; texture position at the start of the scanline
-row_v:      word
-cur_u:      word
-cur_v:      word
-zoom:       word
-sin_val:    word
-cos_val:    word
-tmp:        word                   ; scratch for macros and Mul16
-keep:       word                   ; CalcVectors' own
-mag:        word                   ; Mul16's |a|, its product and the sign
-lo:         word
-hi:         word
-sign:       word
-acc:        word                   ; a screen word, built from four pixels
-acc2:       word
-vram:       word
-vram_end:   word
-lines:      word
-tp:         word                   ; DrawText: text pointer, destination, the font row
-dst:        word
-bits:       word
-rows:       word
-cidx:       word
+    angle:      byte                   ; rotation, 0..255 = a full turn
+    zoom_idx:   byte                   ; position on the zoom sine
+    pal_offset: word                   ; colour cycling, 0..31
+    du_x:       word                   ; the step for one pixel right (8.8 fixed point)
+    dv_x:       word
+    du_y:       word                   ; ... and for one scanline down
+    dv_y:       word
+    row_u:      word                   ; texture position at the start of the scanline
+    row_v:      word
+    cur_u:      word
+    cur_v:      word
+    zoom:       word
+    sin_val:    word
+    cos_val:    word
+    tmp:        word                   ; scratch for macros and Mul16
+    keep:       word                   ; CalcVectors' own
+    mag:        word                   ; Mul16's |a|, its product and the sign
+    lo:         word
+    hi:         word
+    sign:       word
+    acc:        word                   ; a screen word, built from four pixels
+    acc2:       word
+    vram:       word
+    vram_end:   word
+    lines:      word
+    tp:         word                   ; DrawText: text pointer, destination, the font row
+    dst:        word
+    bits:       word
+    rows:       word
+    cidx:       word
 endstruct
 
 ; ---- macros ---------------------------------------------------------------

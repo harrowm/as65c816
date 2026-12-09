@@ -28,40 +28,40 @@ HALF_SIZE   = 45            ; Half the width of the cube
 ; ----------------------------------------------------------------------------
 struct DP
 ; 3D Rotation Angles (0-255 represents 0-360 degrees)
-ang_x:      byte
-ang_y:      byte
-ang_z:      byte
+    ang_x:      byte
+    ang_y:      byte
+    ang_z:      byte
 
 ; Angular Velocities (signed 8-bit)
-vel_x:      byte
-vel_y:      byte
-vel_z:      byte
+    vel_x:      byte
+    vel_y:      byte
+    vel_z:      byte
 
 ; Frame counter & PRNG state
-frame_cnt:  word
-rng_seed:   word
+    frame_cnt:  word
+    rng_seed:   word
 
 ; 3D Math Working Registers (16-bit)
-cur_x:      word
-cur_y:      word
-cur_z:      word
-tmp_a:      word
-tmp_b:      word
-sin_val:    word
-cos_val:    word
+    cur_x:      word
+    cur_y:      word
+    cur_z:      word
+    tmp_a:      word
+    tmp_b:      word
+    sin_val:    word
+    cos_val:    word
 
 ; Bresenham Line Drawing Variables
-line_x0:    word
-line_y0:    word
-line_x1:    word
-line_y1:    word
-dx:         word
-dy:         word
-sx:         word
-sy:         word
-err:        word
-e2:         word
-draw_col:   byte           ; Color index (0-15)
+    line_x0:    word
+    line_y0:    word
+    line_x1:    word
+    line_y1:    word
+    dx:         word
+    dy:         word
+    sx:         word
+    sy:         word
+    err:        word
+    e2:         word
+    draw_col:   byte           ; Color index (0-15)
 endstruct
 
 ; ----------------------------------------------------------------------------
