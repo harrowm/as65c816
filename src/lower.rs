@@ -257,6 +257,9 @@ pub(crate) enum Item {
     /// `assert`: an error (or, for ca65's `warning`, a warning) if the condition is false.
     Assert(Expr, String, bool),
     /// `.test "name"`: a unit test starts here (run by `as65c816 test`).
+    /// `.assume dp, X` / `.assume dbr, X` / `.assume off`: what the direct page register and the
+    /// data bank register hold, so that addresses are sized and encoded to match.
+    Assume(String, Option<Expr>),
     TestStart(String),
     /// `.endtest`: the test's code ends here; the CPU stops when it gets to this address.
     TestEnd,
@@ -2427,6 +2430,7 @@ impl Lowerer<'_> {
             ".fillbyte" | ".fillword" | ".filllong" | ".filldword" | ".padbyte" | ".padword"
             | ".padlong" | ".paddword" => (1, 1),
             ".assert" => (1, usize::MAX),
+            ".assume" => (1, 2),
             ".test" => (1, 1),
             ".endtest" => (0, 0),
             ".expect" => (2, 3),
@@ -2669,6 +2673,24 @@ impl Lowerer<'_> {
                     _ => String::new(),
                 };
                 Some(Item::Assert(cond, message, warning))
+            }
+            ".assume" => {
+                let word = args[0].text().to_string().trim().to_ascii_lowercase();
+                match (word.as_str(), args.len()) {
+                    ("off", 1) => Some(Item::Assume(word, None)),
+                    ("dp" | "dbr", 2) => {
+                        let value = self.expr(&args[1], loc)?;
+                        Some(Item::Assume(word, Some(value)))
+                    }
+                    _ => {
+                        self.error(
+                            "E0003",
+                            "`.assume` is `.assume dp, address`, `.assume dbr, bank` or `.assume off`",
+                            Some(loc),
+                        );
+                        None
+                    }
+                }
             }
             ".test" => {
                 let title = self.string(&args[0])?;

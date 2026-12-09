@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `.assume dp, X` / `.assume dbr, X` / `.assume off`: addresses are sized and encoded for the
+  direct page and data bank registers the code sets up.
+
 - Unit tests in assembly: `.test`/`.endtest`/`.expect`, run on the CPU model by `as65c816 test`.
 
 - Cycle counts: `cycles(from, to)` and `cycles_max(from, to)` between two labels, and

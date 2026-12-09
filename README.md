@@ -286,6 +286,14 @@ its value. A result that is a whole number give or take rounding is that number;
 off toward zero, so use `round()` when you want it rounded:
 `.repeat 64, i` `.word round(sin(i * 2 * 3.14159265 / 64) * 256)` `.endrepeat`.
 
+## Assumed registers
+
+`.assume dp, $4300` says the direct page register holds `$4300`: `lda $4310` is then the two-byte
+`lda $10`, and an address outside the page (even `$10`) is absolute. `.assume dbr, $80` says the
+data bank is `$80`: `lda $802100` is the three-byte absolute `lda $2100`, other banks stay long.
+Jumps and `pea` are not changed. `.assume off` forgets both. (Assume what the code really sets up,
+with `phd`/`tcd` and `phb`/`plb`: the assembler does not check.)
+
 ## Unit tests
 
 Test code in the same file, on the CPU model: `.test "name"` starts one, `.endtest` ends it, and

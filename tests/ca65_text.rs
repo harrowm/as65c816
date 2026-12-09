@@ -624,3 +624,28 @@ fn a_cycle_budget_can_be_asserted() {
     assert!(!codes(&over).is_empty());
     assert!(!codes(".byte cycles(1, 2)\n").is_empty());
 }
+
+#[test]
+fn assume_dp_and_dbr_size_and_encode_addresses() {
+    let head = ".setcpu \"65816\"\n";
+    // In the direct page: the offset, two bytes. Outside it: absolute, even below $100.
+    assert_eq!(
+        bytes(&format!(
+            "{head}.assume dp, $4300\n lda $4310\n lda $2100\n lda $10\n"
+        )),
+        [0xA5, 0x10, 0xAD, 0x00, 0x21, 0xAD, 0x10, 0x00]
+    );
+    // In the data bank: the low 16 bits as an absolute address; elsewhere, long.
+    assert_eq!(
+        bytes(&format!(
+            "{head}.assume dbr, $80\n lda $802100\n lda $812100\n"
+        )),
+        [0xAD, 0x00, 0x21, 0xAF, 0x00, 0x21, 0x81]
+    );
+    // Jumps use the program bank, so the data bank is no help to them; `.assume off` stops it.
+    assert_eq!(
+        bytes(&format!("{head}.assume dp, $4300\n.assume off\n lda $10\n")),
+        [0xA5, 0x10]
+    );
+    assert!(!codes(&format!("{head}.assume foo, 1\n")).is_empty());
+}

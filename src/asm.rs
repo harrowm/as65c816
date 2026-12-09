@@ -397,6 +397,9 @@ struct Pass<'a> {
     cyc: (i64, i64),
     /// The unit tests found (final pass).
     tests: Vec<TestCase>,
+    /// `.assume`: the direct page register and the data bank register.
+    assume_dp: Option<i64>,
+    assume_dbr: Option<i64>,
     /// The cycles of the instruction being placed, for its listing row.
     pending_cycles: Option<(u8, u8)>,
     /// asar's `bytes` and `freespaceuse` counters.
@@ -562,6 +565,8 @@ impl<'a> Pass<'a> {
             counters: [0; 2],
             cyc: (0, 0),
             tests: Vec::new(),
+            assume_dp: None,
+            assume_dbr: None,
             pending_cycles: None,
             has_layout: bases.is_some(),
             uninitialised,
@@ -1286,6 +1291,14 @@ impl<'a> Pass<'a> {
                     }
                 }
             }
+            Item::Assume(what, value) => {
+                let value = value.as_ref().and_then(|e| self.eval(e, loc)).map(|(v, _)| v);
+                match (what.as_str(), value) {
+                    ("dp", v) => self.assume_dp = v,
+                    ("dbr", v) => self.assume_dbr = v.map(|b| b & 0xFF),
+                    _ => (self.assume_dp, self.assume_dbr) = (None, None),
+                }
+            }
             Item::TestStart(name) if self.last => {
                 self.tests.push(TestCase {
                     name: name.clone(),
@@ -1885,6 +1898,41 @@ impl<'a> Pass<'a> {
 
     // --- instruction selection ---
 
+    /// `.assume`: an address inside the direct page is its offset from the register (a direct
+    /// page operand); one in the data bank is its low 16 bits (an absolute operand). `plain` is a
+    /// form that could also be absolute, so that an address outside the direct page is made so.
+    fn assumed(
+        &self,
+        mn: Mnemonic,
+        value: i64,
+        unresolved: bool,
+        force: Option<Force>,
+        plain: bool,
+    ) -> (i64, Option<Force>) {
+        use Mnemonic::{JML, JMP, JSL, JSR, PEA};
+        if unresolved || force.is_some() || matches!(mn, JMP | JSR | JML | JSL | PEA) {
+            return (value, force);
+        }
+        if let Some(dp) = self.assume_dp {
+            if (dp..dp + 0x100).contains(&value) {
+                return (value - dp, Some(Force::Direct));
+            }
+            if plain && value <= 0xFF {
+                return (value, Some(Force::Absolute));
+            }
+        }
+        if let Some(bank) = self.assume_dbr
+            && value > 0xFFFF
+            && value >> 16 == bank
+        {
+            return (
+                value & 0xFFFF,
+                if plain { Some(Force::Absolute) } else { None },
+            );
+        }
+        (value, force)
+    }
+
     fn select(&mut self, instr: &Instr, floor: u8, loc: Loc) -> Result<Chosen, Fail> {
         let mn = instr.mnemonic;
         let chosen = |mode, operand, class, known| {
@@ -1966,6 +2014,7 @@ impl<'a> Pass<'a> {
                     Some(Index::S) => PLAIN_S,
                 };
                 let (value, unresolved) = value_of(self, expr)?;
+                let (value, force) = self.assumed(mn, value, unresolved, force, true);
                 sized(mn, list, value, !unresolved, self.hints(expr), force, floor)
             }
             Operand::Indirect { expr, kind } => {
@@ -1976,28 +2025,14 @@ impl<'a> Pass<'a> {
                     IndirectKind::StackY => IND_S_Y,
                 };
                 let (value, unresolved) = value_of(self, expr)?;
-                sized(
-                    mn,
-                    list,
-                    value,
-                    !unresolved,
-                    self.hints(expr),
-                    instr.suffix,
-                    floor,
-                )
+                let (value, force) = self.assumed(mn, value, unresolved, instr.suffix, false);
+                sized(mn, list, value, !unresolved, self.hints(expr), force, floor)
             }
             Operand::IndirectLong { expr, y } => {
                 let list = if *y { LONG_Y } else { LONG };
                 let (value, unresolved) = value_of(self, expr)?;
-                sized(
-                    mn,
-                    list,
-                    value,
-                    !unresolved,
-                    self.hints(expr),
-                    instr.suffix,
-                    floor,
-                )
+                let (value, force) = self.assumed(mn, value, unresolved, instr.suffix, false);
+                sized(mn, list, value, !unresolved, self.hints(expr), force, floor)
             }
             Operand::BlockMove(source, destination) => {
                 if !has(mn, Mode::BlockMove) {

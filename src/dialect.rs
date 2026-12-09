@@ -40,6 +40,7 @@ pub const DIRECTIVES: &[&str] = &[
     "fatal",
     "out",
     "assert",
+    "assume",
     "test",
     "endtest",
     "expect",
