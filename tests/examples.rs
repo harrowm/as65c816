@@ -672,6 +672,23 @@ fn the_native_examples_have_no_dotted_keywords_left() {
 }
 
 #[test]
+fn the_native_solid_cube_works_its_sine_table_out_with_sin() {
+    let source = read("3dsolid", "3dsolid-as65c816.s");
+    assert!(
+        source.contains("round(sin("),
+        "the table is no longer worked out by sin()"
+    );
+    let (native, warnings) = build("3dsolid-as65c816.s", &source, &ca65_options());
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let (from_ca65, _) = build(
+        "3dsolid-ca65.s",
+        &read("3dsolid", "3dsolid-ca65.s"),
+        &ca65_options(),
+    );
+    assert_eq!(native, from_ca65);
+}
+
+#[test]
 fn the_native_3d_cube_works_its_sine_table_out_with_sin() {
     // The native program computes the table with `round(sin(...) * 256)`; the ca65 and asar
     // versions list a quarter turn by hand. All three must come out byte for byte the same (which
