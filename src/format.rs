@@ -41,7 +41,9 @@ pub fn format_source(text: &str) -> String {
     let mut data_block: Vec<bool> = Vec::new();
     // Inside `; fmt: off` ... `; fmt: on`: lines are copied as they are.
     let mut off = false;
-    for line in root.children() {
+    let lines: Vec<SyntaxNode> = root.children().collect();
+    let widths = member_label_widths(&lines);
+    for (index, line) in lines.into_iter().enumerate() {
         match format_switch(&line) {
             Some(false) if !off => {
                 // The marker line itself is formatted, then nothing is until the next marker.
@@ -71,7 +73,7 @@ pub fn format_source(text: &str) -> String {
         let mut formatted = if had_error {
             raw_line(&line)
         } else {
-            format_line(&line, arch)
+            format_line(&line, arch, widths[index])
         };
         if !had_error {
             let (before, after) = block_change(&formatted);
@@ -156,6 +158,34 @@ fn format_switch(line: &SyntaxNode) -> Option<bool> {
         "fmt: on" => Some(true),
         _ => None,
     }
+}
+
+/// For each line: if it is a member of a `struct`, `union` or `enum`, how wide its label column is,
+/// so that the members of one block line up (the longest label and a space).
+fn member_label_widths(lines: &[SyntaxNode]) -> Vec<Option<usize>> {
+    let mut widths = vec![None; lines.len()];
+    let mut start = None;
+    let mut longest = 0;
+    for (i, line) in lines.iter().enumerate() {
+        let text = line.text().to_string();
+        if start.is_none() && opens_data_block(text.trim_end()) {
+            start = Some(i + 1);
+            longest = 0;
+        } else if start.is_some() && ends_data_block(&text) {
+            for w in &mut widths[start.take().unwrap_or(i)..i] {
+                if w.is_some() {
+                    *w = Some(longest + 1);
+                }
+            }
+        } else if start.is_some()
+            && let Some(label) = line.children().find(|c| c.kind() == SyntaxKind::Label)
+        {
+            let name = join(leaves(&label), false, false, false);
+            longest = longest.max(name.len());
+            widths[i] = Some(0);
+        }
+    }
+    widths
 }
 
 /// Is the line the start or the end of a definition (a `macro`, `struct`, `union` or `enum`)? Those
@@ -323,7 +353,7 @@ fn join(
     out
 }
 
-fn format_line(line: &SyntaxNode, arch: Arch) -> String {
+fn format_line(line: &SyntaxNode, arch: Arch, label_width: Option<usize>) -> String {
     use SyntaxKind::*;
     let mut label = String::new();
     let mut body = String::new();
@@ -364,7 +394,7 @@ fn format_line(line: &SyntaxNode, arch: Arch) -> String {
         // `label: code` — the code starts at column 4, or after a space if the label is longer.
         format!(
             "{label:<width$}{body}",
-            width = (label.len() + 1).max(INDENT.len())
+            width = label_width.unwrap_or(label.len() + 1).max(INDENT.len())
         )
     };
     if let Some(comment) = comment {
@@ -578,6 +608,14 @@ mod tests {
     fn a_macro_line_keeps_its_comment_column() {
         let out = fmt(".macro m x ; the comment\n nop\n.endmacro\n");
         assert_eq!(out.lines().next().unwrap().find(';'), Some(32), "{out}");
+    }
+
+    #[test]
+    fn the_members_of_a_struct_line_up_by_the_longest_name() {
+        assert_eq!(
+            fmt(".struct S\nx: .word\nlong_name: .byte ; c\nmid: .word\n.endstruct\nafter: nop\n"),
+            ".struct S\n    x:         .word\n    long_name: .byte                ; c\n    mid:       .word\n.endstruct\nafter: nop\n"
+        );
     }
 
     #[test]

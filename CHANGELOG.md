@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `fmt` lines up the members of each `struct`, `union` or `enum` by the longest member name.
+
 - `fmt` writes `struct`, `union` and `enum` at the left edge too, with their members one indent in.
 
 - `fmt` writes a macro definition at the left edge with its body one indent in, and a dotless file's
