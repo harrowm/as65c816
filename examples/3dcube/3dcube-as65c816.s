@@ -591,13 +591,16 @@ rodata
 ; corners 1, 2, 5, 6 are right), y is bit 1, z is bit 2. -HALF_SIZE for a 0 bit, +HALF_SIZE for a 1.
 define SIDE(n) (HALF_SIZE * (2 * ((n) bitand 1) - 1))
 
-CubeX:  repeat 8, i
+CubeX:
+        repeat 8, i
             word SIDE((i + 1) shr 1)
         endrepeat
-CubeY:  repeat 8, i
+CubeY:
+        repeat 8, i
             word SIDE(i shr 1)
         endrepeat
-CubeZ:  repeat 8, i
+CubeZ:
+        repeat 8, i
             word SIDE(i shr 2)
         endrepeat
 

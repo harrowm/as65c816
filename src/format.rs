@@ -74,6 +74,9 @@ pub fn format_source(text: &str) -> String {
             depth = depth.saturating_sub(before);
             if formatted.starts_with(INDENT) {
                 formatted = format!("{}{formatted}", INDENT.repeat(depth));
+            } else if let Some((label, body)) = formatted.split_once('\n') {
+                // A label on its own line, then the statement that opens a block.
+                formatted = format!("{label}\n{}{body}", INDENT.repeat(depth));
             }
             depth += after;
         }
@@ -261,6 +264,10 @@ fn format_line(line: &SyntaxNode, arch: Arch) -> String {
         label
     } else if label.is_empty() {
         format!("{INDENT}{body}")
+    } else if block_change(&body) == (0, 1) {
+        // A label in front of `repeat`, `if`...: the label is a line of its own, so that the block
+        // lines up like any other.
+        format!("{label}\n{INDENT}{body}")
     } else {
         // `label: code` — the code starts at column 4, or after a space if the label is longer.
         format!(
@@ -278,7 +285,7 @@ fn format_line(line: &SyntaxNode, arch: Arch) -> String {
                 comment
             };
         } else {
-            let width = code.chars().count();
+            let width = code.rsplit('\n').next().map_or(0, |l| l.chars().count());
             let pad = if width < COMMENT_COLUMN - 1 {
                 COMMENT_COLUMN - width
             } else {
@@ -462,8 +469,8 @@ mod tests {
     #[test]
     fn a_block_opened_after_a_label_indents_its_body() {
         assert_eq!(
-            fmt("Cube: repeat 2, i\n word i\n endrepeat\n lda #1\n"),
-            "Cube: repeat 2, i\n        word i\n    endrepeat\n    lda #1\n"
+            fmt("Cube: repeat 2, i ; two\n word i\n endrepeat\n lda #1\n"),
+            "Cube:\n    repeat 2, i                 ; two\n        word i\n    endrepeat\n    lda #1\n"
         );
     }
 
