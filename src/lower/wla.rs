@@ -28,6 +28,9 @@ pub(super) struct WlaState {
     /// `.ROMBANKMAP`: the size of each bank, in order (when given instead of `.ROMBANKSIZE`).
     bank_list: Vec<u32>,
     in_bank_map: bool,
+    /// `.ASCIITABLE`: the mapping now in force, and whether its lines are being read.
+    ascii: super::wla_ascii::AsciiTable,
+    in_ascii: bool,
     /// The size of the group of banks being described in `.ROMBANKMAP`.
     group_size: u32,
     /// `.ROMBANKSIZE` and `.ROMBANKS`.
@@ -233,7 +236,7 @@ impl Lowerer<'_> {
 
     /// Expand calls of `.FUNCTION`s in a statement (a call may use another function).
     fn wla_expand_functions(&self, stmt: &str) -> String {
-        let mut text = replace_bank_calls(stmt);
+        let mut text = self.wla.ascii.replace_calls(&replace_bank_calls(stmt));
         for _ in 0..16 {
             let Some(next) = self.wla_expand_once(&text) else {
                 break;
@@ -316,6 +319,18 @@ impl Lowerer<'_> {
             match defs.get(word.as_str()) {
                 Some(value) => out.push_str(value),
                 None if dotted.contains(word.as_str()) => out.push_str(&word.replace('.', "__")),
+                // A size suffix after a dotted name: `a.b.w`.
+                None if word.len() > 2
+                    && word.as_bytes()[word.len() - 2] == b'.'
+                    && matches!(
+                        word.as_bytes()[word.len() - 1].to_ascii_lowercase(),
+                        b'b' | b'w' | b'l'
+                    )
+                    && dotted.contains(&word[..word.len() - 2]) =>
+                {
+                    out.push_str(&word[..word.len() - 2].replace('.', "__"));
+                    out.push_str(&word[word.len() - 2..]);
+                }
                 // `CADDR` is the address of the statement, as `*` is in native syntax.
                 None if word.eq_ignore_ascii_case("caddr") => out.push('*'),
                 None => out.push_str(word),
@@ -342,6 +357,7 @@ impl Lowerer<'_> {
 
     fn wla_statement(&mut self, plain: &mut Plain, line: usize, raw: &str, current: &str) {
         let id = plain.id;
+        let at_margin = !raw.starts_with(char::is_whitespace);
         let raw = raw.trim();
         // A macro being recorded takes every line up to `.ENDM`.
         if let Some((_, _, body)) = &mut self.wla.open_macro {
@@ -375,11 +391,36 @@ impl Lowerer<'_> {
             }
             return;
         }
+        if self.wla.in_ascii {
+            if raw.to_ascii_lowercase().starts_with(".enda") {
+                self.wla.in_ascii = false;
+            } else {
+                let mut table = std::mem::take(&mut self.wla.ascii);
+                let result = table.map_line(raw, &mut |t| self.wla_value(id, line, t));
+                self.wla.ascii = table;
+                if let Err(message) = result {
+                    self.wla_error(id, line, message);
+                }
+            }
+            return;
+        }
+        if raw.eq_ignore_ascii_case(".asciitable") {
+            self.wla.in_ascii = true;
+            return;
+        }
         if self.wla_type_line(plain, line, raw, current) {
             return;
         }
         if let Some(block) = self.wla.block {
             self.wla_block_line(id, line, raw, block);
+            return;
+        }
+        // `.UNDEFINE NAME` names the define, so it is read before the defines are substituted.
+        let lower = raw.to_ascii_lowercase();
+        if lower.starts_with(".undefine ") || lower.starts_with(".undef ") {
+            let name = raw.split_whitespace().nth(1).unwrap_or("");
+            // (A numeric define is a native constant, which stays.)
+            self.wla.text_defines.remove(name);
             return;
         }
         let substituted = self.wla_expand_functions(&self.wla_substitute(raw));
@@ -392,6 +433,27 @@ impl Lowerer<'_> {
         }
         if stmt.is_empty() {
             return;
+        }
+        // A word at the margin that is no instruction or macro, alone or before one, is a label
+        // with no colon.
+        if at_margin && !self.wla.in_ram {
+            let (word, rest) = split_word(stmt);
+            let (next, _) = split_word(rest.trim_start());
+            if word.bytes().all(is_word)
+                && !word.as_bytes()[0].is_ascii_digit()
+                && m65c816_isa::names::lookup(word).is_none()
+                && !self.wla.macros.contains_key(word)
+                && (rest.trim().is_empty()
+                    || next.starts_with('.')
+                    || m65c816_isa::names::lookup(next.split('.').next().unwrap_or("")).is_some()
+                    || self.wla.macros.contains_key(next))
+            {
+                self.wla_plain(plain, line, &format!("{}:", wla_label(word)));
+                stmt = rest.trim();
+                if stmt.is_empty() {
+                    return;
+                }
+            }
         }
         // Once the map is complete, anything that follows may need it.
         if self.wla.banks > 0 && !stmt.to_ascii_lowercase().starts_with(".rombank") {
@@ -724,8 +786,35 @@ impl Lowerer<'_> {
                 self.wla.in_ram = false;
                 self.wla_item(plain, line, Item::Section(SectionItem::End), current);
             }
-            "define" | "def" | "equ" | "redefine" | "redef" => {
-                self.wla_define(plain, line, args, current)
+            "define" | "def" | "equ" => self.wla_define(plain, line, args, current, false),
+            "redefine" | "redef" => self.wla_define(plain, line, args, current, true),
+            "dbm" | "dwm" | "dlm" => {
+                // `.DBM macro a, b, ...`: for each argument the macro is run, and what it left in
+                // `_out` (by `.REDEFINE _out ...`) is written as a byte, word or long.
+                let (name, list) = split_word(args);
+                let (name, list) = (name.trim_end_matches(','), list.trim_start_matches(','));
+                let native = match word {
+                    "dbm" => ".byte",
+                    "dwm" => ".word",
+                    _ => ".faraddr",
+                };
+                if !self.wla.macros.contains_key(name) {
+                    self.wla_error(id, line, format!("`{name}` is not a macro"));
+                    return;
+                }
+                // A string is one item per character; `\2` is the number of the item.
+                let mut items = Vec::new();
+                for argument in split_arguments(list) {
+                    match argument.strip_prefix('"').and_then(|a| a.strip_suffix('"')) {
+                        Some(text) => items.extend(text.bytes().map(|b| b.to_string())),
+                        None => items.push(argument),
+                    }
+                }
+                for (index, item) in items.iter().enumerate() {
+                    let arguments = format!("{item}, {index}");
+                    self.wla_call_macro(plain, line, name, &arguments, current);
+                    self.wla_plain(plain, line, &format!("{native} _out"));
+                }
             }
             "function" => {
                 let (name_args, body) = match args.find(')') {
@@ -770,7 +859,10 @@ impl Lowerer<'_> {
                     _ => ".dword",
                 };
                 // (A list may end in a comma, and its items may be separated by spaces alone.)
-                let list = space_separated(args.trim_end_matches(','));
+                let mut list = space_separated(args.trim_end_matches(','));
+                if matches!(word, "asc" | "ascii") {
+                    list = self.wla.ascii.translate_list(&list);
+                }
                 self.wla_plain(plain, line, &format!("{native} {list}"));
             }
             "dsb" | "ds" => {
@@ -793,7 +885,8 @@ impl Lowerer<'_> {
             }
             "rept" | "repeat" => self.wla_plain(plain, line, &format!(".repeat {args}")),
             "endr" => self.wla_plain(plain, line, ".endrepeat"),
-            "if" | "ifdef" | "ifndef" | "else" | "endif" | "incbin" => {
+            "incbin" => self.wla_incbin(plain, line, args, current),
+            "if" | "ifdef" | "ifndef" | "else" | "endif" => {
                 self.wla_plain(plain, line, stmt);
             }
             // Messages for the person at the terminal; they do not change the ROM.
@@ -822,7 +915,14 @@ impl Lowerer<'_> {
         }
     }
 
-    fn wla_define(&mut self, plain: &mut Plain, line: usize, args: &str, current: &str) {
+    fn wla_define(
+        &mut self,
+        plain: &mut Plain,
+        line: usize,
+        args: &str,
+        current: &str,
+        redefine: bool,
+    ) {
         let (name, value) = split_word(args);
         let value = value.strip_prefix('=').unwrap_or(value).trim();
         if value.starts_with('"') {
@@ -833,7 +933,12 @@ impl Lowerer<'_> {
             return;
         }
         let value = if value.is_empty() { "0" } else { value };
-        self.wla_item_assign(plain, line, name, value, current);
+        if redefine {
+            // A symbol that may be given a new value: each use sees the latest one.
+            self.wla_plain(plain, line, &format!("{name} := {value}"));
+        } else {
+            self.wla_item_assign(plain, line, name, value, current);
+        }
     }
 
     fn wla_item_assign(
@@ -994,7 +1099,11 @@ fn wla_instruction(stmt: &str) -> String {
             && (bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b')')
         {
             let suffix = operand[i + 1..i + 2].to_ascii_lowercase();
-            let rest = format!("{}{}", &operand[..i], &operand[i + 2..]);
+            let mut rest = format!("{}{}", &operand[..i], &operand[i + 2..]);
+            // `(expr).w,X` is an expression in parentheses, not an indirect operand.
+            if bytes[i - 1] == b')' && closes_first_paren(&operand[..i]) {
+                rest = format!("0+{rest}");
+            }
             return format!("{word}.{suffix} {rest}");
         }
     }
@@ -1200,4 +1309,88 @@ fn space_separated(args: &str) -> String {
         }
     }
     items.join(", ")
+}
+
+/// Whether the `)` at the end of `text` closes the `(` it starts with.
+fn closes_first_paren(text: &str) -> bool {
+    let mut depth = 0;
+    for (i, c) in text.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return i + 1 == text.len() && text.starts_with('(');
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+impl Lowerer<'_> {
+    /// `.INCBIN "file" [SKIP n] [READ n] [SWAP] [FSIZE name]`: the file's bytes, here.
+    fn wla_incbin(&mut self, plain: &mut Plain, line: usize, args: &str, current: &str) {
+        let id = plain.id;
+        let args = args.trim();
+        let Some(rest) = args.strip_prefix('"') else {
+            self.wla_error(id, line, ".INCBIN needs a file name in quotes");
+            return;
+        };
+        let (file, rest) = rest.split_once('"').unwrap_or((rest, ""));
+        let (mut skip, mut read, mut swap, mut fsize) = (0usize, None, false, None);
+        let mut words = rest.split_whitespace();
+        while let Some(word) = words.next() {
+            match word.to_ascii_lowercase().as_str() {
+                "skip" | "read" => {
+                    let value = words.next().unwrap_or("0");
+                    let Some(n) = self.wla_value(id, line, value) else {
+                        return;
+                    };
+                    if word.eq_ignore_ascii_case("skip") {
+                        skip = n.max(0) as usize;
+                    } else {
+                        read = Some(n.max(0) as usize);
+                    }
+                }
+                "swap" => swap = true,
+                "fsize" => fsize = words.next().map(str::to_string),
+                // `FILTER` and `TRIM`... are not read: said, not guessed.
+                other => {
+                    self.wla_error(id, line, format!(".INCBIN does not take `{other}` here"));
+                    return;
+                }
+            }
+        }
+        let loaded = match self.loader.load(file, Some(current)) {
+            Ok(loaded) => loaded,
+            Err(e) => {
+                let loc = self.wla_loc(id, line);
+                self.error("E0004", e.to_string(), Some(loc));
+                return;
+            }
+        };
+        let bytes = loaded.bytes;
+        if let Some(name) = fsize {
+            // The size of the file itself, before SKIP and READ.
+            self.wla_plain(plain, line, &format!("{name} = {}", bytes.len()));
+        }
+        let end = read.map_or(bytes.len(), |r| skip.saturating_add(r));
+        if skip > bytes.len() || end > bytes.len() {
+            self.wla_error(
+                id,
+                line,
+                format!("`{}` has only {} byte(s)", loaded.name, bytes.len()),
+            );
+            return;
+        }
+        let mut data = bytes[skip..end].to_vec();
+        if swap {
+            for pair in data.as_chunks_mut::<2>().0 {
+                pair.swap(0, 1);
+            }
+        }
+        self.wla_item(plain, line, Item::Bytes(data), current);
+    }
 }

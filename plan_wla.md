@@ -377,3 +377,26 @@ independent and can be done in either order.
   checksum in `tests/wla_rom.rs` instead. All phases W0-W9 are complete; the unimplemented items are
   those listed in the W7 entry.
   (Correction: the golden list walks every `examples/*/*.s` in native dialect, so the WLA example is recorded there as `does-not-build`, which pins that native refuses it; the WLA build is pinned by `tests/wla_rom.rs`.)
+* **Follow-up round (the first six of the remaining eight).** Corpus: 19 of 31 match (was 16).
+  - `asciitable_test`: `.ASCIITABLE`/`MAP`, `.ASC`, `asc()`. New module `src/lower/wla_ascii.rs`
+    (pure, unit-tested). Decision: only `.ASC` and `asc()` use the table; strings in `.db` do not
+    (checked against the real tool).
+  - `dlm_test`: `.DBM/.DWM/.DLM` (a string is one item per character; `\2` is the item number) and
+    `.REDEF/.REDEFINE` (native `name := value`, which can be set again).
+  - `bank_number`: the labels model. A new profile flag `labels_split_bank` (WLA): a label's value is
+    its 16-bit slot address; its bank, slot start and slot size are kept as three extra symbols (names
+    no program can write, as the cycle counts already are) in `src/asm/label_banks.rs`. `:expr` is
+    rewritten before evaluation to bank + one per slot's worth past the slot start (found by probing
+    the real tool: `:(t+$18000)` for `t` in bank 2 is 5, not 4); a 24-bit field or long operand that
+    holds a label gets the bank added; a `.DEFINE` made from a label, and `name = * + n` (RAM
+    section members), keep the bank. The program counter in expressions and branch distances is
+    16-bit under the flag. Native, ca65 and asar are untouched.
+  - Smaller: `struct.member` offsets, `(expr).w,X` as an expression (not indirect), a dotted name with a
+    size suffix, margin labels without a colon, `.INCBIN SKIP/READ/SWAP/FSIZE`, `.UNDEFINE`,
+    `RETURNORG` on a RAM section stops it advancing the loose org.
+  - **Not done, and why my earlier "small" estimate was wrong:** `operand_hint_test` also needs
+    `.DBSIN` (floating point), `.TABLE/.DATA/.ROW`, `.DSL`, `.EXPORT` of members; `macro_test_1`
+    (500 lines) needs computed label names, `str.length`, `.REDEF` with CADDR; `macro_test_2` needs
+    `.REPEAT .. INDEX`, `\?1` argument types, `.KEEP`; `state_functions_test` needs `.IF` on the
+    assembler state, `max()`, `get("section.alignment")`, `.FAIL`, `.ASSERT`, `.ALIGN` state. Each is
+    a family of features, not one.

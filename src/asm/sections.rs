@@ -19,6 +19,8 @@ struct Found {
 }
 
 pub(super) struct SectionState {
+    /// The slot the open section is in: its start and size.
+    span: (i64, i64),
     map: Option<MemoryMap>,
     bank: u32,
     slot: u32,
@@ -37,6 +39,9 @@ pub(super) struct SectionState {
     ram: bool,
     /// `RETURNORG` was asked for: where the code outside sections goes on from (bank, slot, offset).
     returning: Option<(u32, u32, i64)>,
+    /// The RAM section that is open was not asked to return (`RETURNORG`): when it ends, the code
+    /// outside sections goes on after the bytes it reserved.
+    ram_advances: bool,
     /// The ROM image: every bank, in order.
     rom: Vec<u8>,
     /// Bytes to put in the finished ROM (file offset, byte), and where to put the checksum.
@@ -47,8 +52,14 @@ pub(super) struct SectionState {
 }
 
 impl SectionState {
+    /// Where the slot the code is in starts and how long it is (a slot with no map: all of 64K).
+    pub(super) fn slot_span(&self) -> (i64, i64) {
+        self.span
+    }
+
     pub(super) fn new(placed: Rc<Vec<Placed>>) -> Self {
         SectionState {
+            span: (0, 0x10000),
             map: None,
             bank: 0,
             slot: 0,
@@ -60,6 +71,7 @@ impl SectionState {
             open: None,
             ram: false,
             returning: None,
+            ram_advances: false,
             rom: Vec::new(),
             patches: Vec::new(),
             checksum_at: None,
@@ -184,6 +196,10 @@ impl Pass<'_> {
         let start = map.slot(slot).map_or(0, |s| i64::from(s.start));
         let address = ((i64::from(self.sec.base) + i64::from(bank)) << 16) | (start + org);
         let file = map.rom_offset(bank, org as u32).map_or(0, |o| o as i64);
+        let span = map
+            .slot(slot)
+            .map_or((0, 0x10000), |s| (i64::from(s.start), i64::from(s.size)));
+        self.sec.span = span;
         self.pc = address;
         self.shift = address - file;
         self.region_start = address;
@@ -300,7 +316,7 @@ impl Pass<'_> {
                     // (The real assembler counts the bytes a RAM section reserves as if they were
                     // in the ROM: the code that follows goes on after them.)
                     let skipped = index
-                        .filter(|&i| self.sec.found[i].ram)
+                        .filter(|&i| self.sec.found[i].ram && self.sec.ram_advances)
                         .map_or(0, |i| i64::from(self.sec.found[i].section.size));
                     self.sec.bank = bank;
                     self.sec.slot = slot;
@@ -358,6 +374,7 @@ impl Pass<'_> {
             }
             section.org = offset as u32;
         }
+        self.sec.ram_advances = decl.ram && !decl.return_org;
         // (A RAM section never moves the place in the ROM, whatever RETURNORG says.)
         self.sec.returning = if decl.return_org || decl.ram {
             resume

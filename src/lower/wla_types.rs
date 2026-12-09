@@ -157,6 +157,11 @@ impl Lowerer<'_> {
                     def.size = def.size.max(size);
                 }
                 self.wla_plain(plain, line, &format!("_sizeof_{name} = {}", def.size));
+                // `struct.member` is the member's offset from the start of the struct.
+                for m in &def.members {
+                    let full = self.wla_define_dotted(&format!("{name}.{}", m.name));
+                    self.wla_plain(plain, line, &format!("{full} = {}", m.offset));
+                }
                 self.wla.types.structs.insert(name, def);
             } else if let Some((members, added)) = self.wla_line_members(plain, line, raw, def.size)
             {

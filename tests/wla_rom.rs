@@ -378,3 +378,90 @@ fn the_command_line_builds_a_wla_program_to_a_rom_file() {
     assert!(!run("native").status.success());
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn struct_members_are_offsets_and_a_parenthesised_operand_with_a_suffix_is_an_expression() {
+    // From the real tool: `(e).w,X` is absolute indexed (`bd`), not indirect.
+    let r = rom(".STRUCT ins\na dw\nbb db\nc dw\n.ENDST\n.BANK 0\n.ORG 0\n\
+         lda (ins.c+1).w,X\nlda ins.bb.w,X\n.dw ins.c\n");
+    assert_eq!(&r[..8], &[0xBD, 4, 0, 0xBD, 2, 0, 3, 0]);
+}
+
+#[test]
+fn a_word_at_the_margin_is_a_label_even_without_a_colon() {
+    let r = rom(".BANK 0\n.ORG 0\nstart\n nop\nnext lda #1\n bra start\n.dw next\n");
+    assert_eq!(&r[..7], &[0xEA, 0xA9, 1, 0x80, 0xFB, 1, 0x80]);
+}
+
+#[test]
+fn incbin_takes_skip_read_swap_and_fsize() {
+    let mut loader = MemoryLoader::new();
+    loader.insert(
+        "t.s",
+        format!(
+            "{MAP}.BANK 0\n.ORG 0\n.INCBIN \"d.bin\" SKIP 1 READ 4 SWAP FSIZE size\n.db size\n"
+        )
+        .as_bytes(),
+    );
+    loader.insert("d.bin", [9, 1, 2, 3, 4, 5]);
+    let mut sink = Diagnostics::new();
+    let mut options = Options::default();
+    options.dialect = Dialect::Wla;
+    let assembly = assemble("t.s", &loader, &mut sink, &options);
+    assert!(assembly.succeeded());
+    assert_eq!(&assembly.rom.unwrap()[..5], &[2, 1, 4, 3, 6]);
+}
+
+#[test]
+fn undefine_forgets_a_text_define() {
+    let r = rom(".DEFINE W \"A\"\n.BANK 0\n.ORG 0\n.db W\n.UNDEFINE W\n.DEFINE W \"B\"\n.db W\n");
+    assert_eq!(&r[..2], b"AB");
+}
+
+#[test]
+fn an_ascii_table_changes_asc_and_asc_calls_from_where_it_is_read() {
+    // From the real tool: strings in `.db` are not mapped; `.asc` and `asc()` are, with the
+    // table in force at that point.
+    let r = rom(".BANK 0\n.ORG 0\n.asc \"AB\"\n.db asc('A')\n\
+         .ASCIITABLE\nMAP \"A\" TO \"Z\" = 0\nMAP '\\n' = $50\n.ENDA\n\
+         .asc \"AB\"\n.db \"AB\", asc('B') + 1, asc('\\n'), asc($a), '\\n'\nand asc('A')\n");
+    assert_eq!(
+        &r[..13],
+        &[65, 66, 65, 0, 1, 65, 66, 2, 0x50, 0x50, 10, 0x25, 0]
+    );
+}
+
+#[test]
+fn a_label_is_its_slot_address_and_its_bank_is_kept_apart() {
+    // From the real tool (a label at $8010 in bank 2): arithmetic sees the 16-bit address, a long
+    // field gets the bank added, and `:` goes up by one bank for each slot's worth added.
+    let r = rom(".BANK 2\n.ORG $10\nt: nop\n.BANK 0\n.ORG 0\n\
+         .dw (t - $8000) >> 3\n.dl t\n.dl t+$8000\n.dl t-$8000\n\
+         .db :t, :(t), bank(t), :t+1, :(t+$8000), :(t+$18000)\n\
+         jml t\njsl t+1\nlda.l t\nlda t\n.dw t\n");
+    assert_eq!(&r[..2], &[2, 0]);
+    assert_eq!(&r[2..5], &[0x10, 0x80, 2]);
+    assert_eq!(&r[5..8], &[0x10, 0x00, 3]);
+    assert_eq!(&r[8..11], &[0x10, 0x00, 2]);
+    assert_eq!(&r[11..17], &[2, 2, 2, 3, 3, 5]);
+    assert_eq!(&r[17..21], &[0x5C, 0x10, 0x80, 2]);
+    assert_eq!(&r[21..25], &[0x22, 0x11, 0x80, 2]);
+    assert_eq!(&r[25..29], &[0xAF, 0x10, 0x80, 2]);
+    assert_eq!(&r[29..34], &[0xAD, 0x10, 0x80, 0x10, 0x80]);
+}
+
+#[test]
+fn a_constant_defined_from_a_label_keeps_its_bank() {
+    let r =
+        rom(".BANK 1\n.ORG 0\nt: nop\n.DEFINE K t+1\n.BANK 0\n.ORG 0\n.dw K\n.db :K, bank(K)\n");
+    assert_eq!(&r[..4], &[1, 0x80, 1, 1]);
+}
+
+#[test]
+fn the_bank_of_the_counter_and_of_ram_labels_follow_the_same_rule() {
+    let r = rom(
+        ".BASE $20\n.RAMSECTION \"r\" BANK $7E SLOT 0 RETURNORG\nv DB\nw DB\n.ENDS\n\
+         .BANK 0\n.ORG $100\n.db :v, :w, :CADDR, v, w\n",
+    );
+    assert_eq!(&r[0x100..0x105], &[0x9E, 0x9E, 0x20, 0x00, 0x01]);
+}

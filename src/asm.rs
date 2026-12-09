@@ -23,6 +23,7 @@ use crate::lower::{
     Operand, ParseCache, RomItem, SourceFile, Stmt, lower,
 };
 
+mod label_banks;
 mod sections;
 use crate::object::{AddrSize, Ex, Export, Import, Object, Reloc, RelocKind, Section};
 use crate::opcodes_ext::Force;
@@ -1002,11 +1003,19 @@ impl<'a> Pass<'a> {
     fn eval(&mut self, expr: &Expr, loc: Loc) -> Option<(i64, bool)> {
         let mut unresolved = false;
         let funcs = |name: &str, args: &[i64]| self.rom_function(name, args);
+        let split = self.profile.labels_split_bank;
         let env = Env {
             symbols: &self.symbols,
-            pc: self.pc,
+            pc: self.label_pc(),
             lenient: !self.last,
             funcs: Some(&funcs),
+        };
+        let rewritten;
+        let expr = if split {
+            rewritten = label_banks::rewrite(expr, &self.symbols, (self.pc, self.sec.slot_span()));
+            &rewritten
+        } else {
+            expr
         };
         match expr.eval(&env, &mut unresolved) {
             Ok(value) => Some((value, unresolved)),
@@ -1018,6 +1027,15 @@ impl<'a> Pass<'a> {
                 self.error("E0016", e.to_string(), loc);
                 None
             }
+        }
+    }
+
+    /// The program counter as a label sees it: with its bank kept apart, the address in the slot.
+    fn label_pc(&self) -> i64 {
+        if self.profile.labels_split_bank {
+            self.pc & 0xFFFF
+        } else {
+            self.pc
         }
     }
 
@@ -1151,7 +1169,13 @@ impl<'a> Pass<'a> {
                 if let Some((id, _)) = self.in_block {
                     self.label_block.insert(name.clone(), id);
                 }
-                self.define(name, self.pc, loc);
+                if self.profile.labels_split_bank {
+                    self.define(name, self.pc & 0xFFFF, loc);
+                    let slot = self.sec.slot_span();
+                    label_banks::define(&mut self.symbols, name, self.pc, slot);
+                } else {
+                    self.define(name, self.pc, loc);
+                }
                 // The cycles so far, for `cycles(from, to)`.
                 self.symbols.insert(format!("\u{4}cyc:{name}"), self.cyc.0);
                 self.symbols.insert(format!("\u{4}cycx:{name}"), self.cyc.1);
@@ -1172,6 +1196,15 @@ impl<'a> Pass<'a> {
                 }
             }
             Item::Assign(name, expr) => {
+                if self.profile.labels_split_bank {
+                    if expr.uses_pc() {
+                        // `name = * + 2` is an address here, like a label.
+                        let slot = self.sec.slot_span();
+                        label_banks::define(&mut self.symbols, name, self.pc, slot);
+                    } else {
+                        label_banks::inherit(&mut self.symbols, name, expr);
+                    }
+                }
                 if let Some((value, _)) = self.eval(expr, loc) {
                     self.define(name, value, loc);
                     // A constant made from an address stays an expression for the linker.
@@ -1319,13 +1352,21 @@ impl<'a> Pass<'a> {
     /// the one chosen is evaluated (and any mistake in it reported) for real.
     fn peek(&self, expr: &Expr) -> Option<(i64, bool)> {
         let funcs = |name: &str, args: &[i64]| self.rom_function(name, args);
+        let split = self.profile.labels_split_bank;
         let env = Env {
             symbols: &self.symbols,
-            pc: self.pc,
+            pc: self.label_pc(),
             lenient: !self.last,
             funcs: Some(&funcs),
         };
         let mut unresolved = false;
+        let rewritten;
+        let expr = if split {
+            rewritten = label_banks::rewrite(expr, &self.symbols, (self.pc, self.sec.slot_span()));
+            &rewritten
+        } else {
+            expr
+        };
         expr.eval(&env, &mut unresolved)
             .ok()
             .map(|value| (value, unresolved))
@@ -1386,12 +1427,17 @@ impl<'a> Pass<'a> {
                 .iter()
                 .map(|f| usize::from(f.width))
                 .sum::<usize>();
-        let next = self.pc + length as i64;
+        let next = self.label_pc() + length as i64;
         let mut bytes = cand.bytes.clone();
         for field in &cand.fields {
             let Some((value, unresolved)) = self.eval(&field.expr, loc) else {
                 self.pc += length as i64;
                 return;
+            };
+            let value = if self.profile.labels_split_bank && field.width == 3 {
+                value + label_banks::bank_to_add(&self.symbols, &field.expr)
+            } else {
+                value
             };
             let at = bytes.len();
             let bits = 8 * u32::from(field.width);
@@ -1672,6 +1718,11 @@ impl<'a> Pass<'a> {
                             loc,
                         );
                     }
+                    let value = if self.profile.labels_split_bank && width == 3 {
+                        value + label_banks::bank_to_add(&self.symbols, expr)
+                    } else {
+                        value
+                    };
                     bytes.extend_from_slice(&value.to_le_bytes()[..usize::from(width)]);
                 }
             }
@@ -2012,6 +2063,16 @@ impl<'a> Pass<'a> {
         }
         let reloc = self.reloc_expr(instr, chosen.mode);
         let (m8, x8) = self.immediate_widths(index, instr, &chosen);
+        // A long operand that holds an address: the label is its 16-bit address, so the bank is added.
+        let operand = match &instr.operand {
+            Operand::Plain { expr, .. }
+                if self.profile.labels_split_bank
+                    && m65c816_isa::opcodes::length(opcode, m8, x8) == 4 =>
+            {
+                chosen.operand + label_banks::bank_to_add(&self.symbols, expr)
+            }
+            _ => chosen.operand,
+        };
         let encoded = match encode(
             chosen.mnemonic,
             chosen.mode,
@@ -2023,9 +2084,9 @@ impl<'a> Pass<'a> {
                 && expr.any_name(&|_| true)
             {
                 // asar keeps the low 16 bits of a computed immediate.
-                chosen.operand & 0xFFFF
+                operand & 0xFFFF
             } else {
-                chosen.operand
+                operand
             },
             m8,
             x8,
@@ -2288,7 +2349,7 @@ impl<'a> Pass<'a> {
         unresolved: bool,
         floor: u8,
     ) -> Result<Chosen, Fail> {
-        let pc = self.pc;
+        let pc = self.label_pc();
         if has(mn, Mode::Relative) && floor == 0 {
             let disp = wrap_in_bank(target - (pc + 2), target, pc + 2);
             if unresolved || (-128..=127).contains(&disp) {
