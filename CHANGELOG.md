@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `fmt` writes `segment`, `code`, `data`, `rodata`, `bss`, `zeropage`, `define`, `macpack`, `setcpu`,
+  `include` and `assert` at the left edge (inside a macro body they keep their indent), and indents a
+  line it cannot parse (one that calls a `define`d function) like its neighbours instead of piling the
+  block indent onto its old one.
+
 - `fmt` lines up the members of each `struct`, `union` or `enum` by the longest member name.
 
 - `fmt` writes `struct`, `union` and `enum` at the left edge too, with their members one indent in.

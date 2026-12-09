@@ -39,6 +39,8 @@ pub fn format_source(text: &str) -> String {
     let mut depth = 0usize;
     // For each open block: is it a `struct`, `union` or `enum`, whose members are labels?
     let mut data_block: Vec<bool> = Vec::new();
+    // Inside a macro definition, whose body keeps its own indent whatever it contains?
+    let mut in_macro = false;
     // Inside `; fmt: off` ... `; fmt: on`: lines are copied as they are.
     let mut off = false;
     let lines: Vec<SyntaxNode> = root.children().collect();
@@ -71,11 +73,11 @@ pub fn format_source(text: &str) -> String {
             .descendants()
             .any(|n| n.kind() == SyntaxKind::ErrorNode);
         let mut formatted = if had_error {
-            raw_line(&line)
+            raw_statement(&line)
         } else {
             format_line(&line, arch, widths[index])
         };
-        if !had_error {
+        if !had_error || formatted.starts_with(INDENT) {
             let (before, after) = block_change(&formatted);
             if ends_data_block(&formatted) {
                 data_block.pop();
@@ -87,7 +89,15 @@ pub fn format_source(text: &str) -> String {
                 && !formatted.is_empty()
                 && !formatted.starts_with(char::is_whitespace)
                 && line.children().any(|c| c.kind() == SyntaxKind::Label);
-            if is_macro_edge(&formatted) && formatted.starts_with(INDENT) {
+            let word = statement_word(&formatted);
+            let edge = is_macro_edge(&formatted)
+                && (!in_macro || matches!(word.as_str(), "endmacro" | "endmac"));
+            match word.as_str() {
+                "macro" | "mac" => in_macro = true,
+                "endmacro" | "endmac" => in_macro = false,
+                _ => {}
+            }
+            if edge && formatted.starts_with(INDENT) {
                 let mut text = formatted.trim_start_matches(INDENT).to_string();
                 // The comment keeps its column: it was lined up before the indent came off.
                 let comment = line
@@ -188,8 +198,51 @@ fn member_label_widths(lines: &[SyntaxNode]) -> Vec<Option<usize>> {
     widths
 }
 
-/// Is the line the start or the end of a definition (a `macro`, `struct`, `union` or `enum`)? Those
-/// are written at the left edge, with the body one indent in, and are not nested blocks.
+/// The first word of a line's statement (after a label), lower case, without a dot.
+fn statement_word(line: &str) -> String {
+    let line = line.trim_start();
+    let line = match line.split_once(':') {
+        Some((name, rest)) if !name.is_empty() && !name.contains(char::is_whitespace) => rest,
+        _ => line,
+    };
+    line.trim_start()
+        .trim_start_matches('.')
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .collect::<String>()
+        .to_ascii_lowercase()
+}
+
+/// The statements written at the left edge: definitions (`macro`, `struct`, `union`, `enum` and
+/// their ends) and the directives that say where things go or what they are called.
+const EDGE_WORDS: &[&str] = &[
+    "macro",
+    "mac",
+    "endmacro",
+    "endmac",
+    "struct",
+    "union",
+    "enum",
+    "endstruct",
+    "endunion",
+    "endenum",
+    "segment",
+    "code",
+    "data",
+    "rodata",
+    "bss",
+    "zeropage",
+    "define",
+    "macpack",
+    "setcpu",
+    "include",
+    "assert",
+];
+
+/// Is the line the start or the end of a definition (a `macro`, `struct`, `union` or `enum`), or one
+/// of the directives that say where things go or what they are called (`segment`, `code`, `data`,
+/// `rodata`, `bss`, `zeropage`, `define`, `macpack`, `setcpu`, `include`, `assert`)? Those are written at the
+/// left edge; a definition has its body one indent in. None of them is a nested block.
 fn is_macro_edge(line: &str) -> bool {
     let line = line.trim_start();
     let line = match line.split_once(':') {
@@ -203,19 +256,7 @@ fn is_macro_edge(line: &str) -> bool {
         .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
         .collect::<String>()
         .to_ascii_lowercase();
-    matches!(
-        word.as_str(),
-        "macro"
-            | "mac"
-            | "endmacro"
-            | "endmac"
-            | "struct"
-            | "union"
-            | "enum"
-            | "endstruct"
-            | "endunion"
-            | "endenum"
-    )
+    EDGE_WORDS.contains(&word.as_str())
 }
 
 /// Does the line end a `struct`, `union` or `enum`?
@@ -295,6 +336,17 @@ fn arch_directive(line: &SyntaxNode) -> Option<Arch> {
 
 fn raw_line(line: &SyntaxNode) -> String {
     line.text().to_string().trim_end().to_string()
+}
+
+/// A line the formatter does not understand (it calls a `define`d function, say): its text is kept
+/// as written, but it is indented like the lines around it.
+fn raw_statement(line: &SyntaxNode) -> String {
+    let text = raw_line(line);
+    if text.starts_with(char::is_whitespace) && !text.trim().is_empty() {
+        format!("{INDENT}{}", text.trim_start())
+    } else {
+        text
+    }
 }
 
 fn leaves(node: &SyntaxNode) -> impl Iterator<Item = SyntaxToken> {
@@ -611,6 +663,31 @@ mod tests {
     }
 
     #[test]
+    fn nothing_inside_a_macro_goes_to_the_left_edge() {
+        assert_eq!(
+            fmt(".macro m\n.assert 1 = 1\n.define X 1\n.endmacro\n.assert 2 = 2\n"),
+            ".macro m\n    .assert 1 = 1\n    .define X 1\n.endmacro\n.assert 2 = 2\n"
+        );
+    }
+
+    #[test]
+    fn sections_and_defines_are_at_the_left_edge() {
+        assert_eq!(
+            fmt(" .rodata\n .define SIDE(n) (n)\n .segment \"CODE\"\n nop\n"),
+            ".rodata\n.define SIDE(n) (n)\n.segment \"CODE\"\n    nop\n"
+        );
+    }
+
+    #[test]
+    fn a_line_that_is_not_understood_is_indented_with_its_neighbours() {
+        let out = fmt(".repeat 2, i\n            .word ENTRY(i) @@\n.endrepeat\n");
+        assert_eq!(
+            out,
+            "    .repeat 2, i\n        .word ENTRY(i) @@\n    .endrepeat\n"
+        );
+    }
+
+    #[test]
     fn the_members_of_a_struct_line_up_by_the_longest_name() {
         assert_eq!(
             fmt(".struct S\nx: .word\nlong_name: .byte ; c\nmid: .word\n.endstruct\nafter: nop\n"),
@@ -786,7 +863,11 @@ mod tests {
 
     #[test]
     fn lines_with_errors_are_left_alone() {
-        assert_eq!(fmt(" lda $10 $20   \n nop\n"), " lda $10 $20\n    nop\n");
+        // (Its text is kept as written; only the indent is the formatter's.)
+        assert_eq!(
+            fmt(" lda   $10 $20   \n nop\n"),
+            "    lda   $10 $20\n    nop\n"
+        );
     }
 
     #[test]
