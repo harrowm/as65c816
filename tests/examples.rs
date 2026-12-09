@@ -622,7 +622,12 @@ fn the_toolbox_example_builds_cleanly_and_its_unit_test_passes() {
     let mut loader = MemoryLoader::new();
     loader.insert("toolbox-as65c816.s", text.as_bytes());
     let mut sink = Diagnostics::new();
-    let plain = assemble("toolbox-as65c816.s", &loader, &mut sink, &Options::default());
+    let plain = assemble(
+        "toolbox-as65c816.s",
+        &loader,
+        &mut sink,
+        &Options::default(),
+    );
     assert!(plain.succeeded());
     assert!(sink.iter().next().is_none(), "the program warns");
     // With the stand-in toolbox: the test block runs on the CPU model.
@@ -633,5 +638,9 @@ fn the_toolbox_example_builds_cleanly_and_its_unit_test_passes() {
     assert!(assembly.succeeded());
     let outcomes = as65c816::testrun::run(&assembly);
     assert_eq!(outcomes.len(), 1);
-    assert!(outcomes[0].failures.is_empty(), "{:?}", outcomes[0].failures);
+    assert!(
+        outcomes[0].failures.is_empty(),
+        "{:?}",
+        outcomes[0].failures
+    );
 }

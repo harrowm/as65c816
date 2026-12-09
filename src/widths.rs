@@ -352,7 +352,12 @@ impl Analysis<'_> {
                 self.preds[b].retain(|p| !matches!(p, Pred::Fall(q) if *q == b - 1));
             }
             if self.preds[b].is_empty() {
-                if self.blocks[b].label.is_none() {
+                // A label with no code after it, that nothing goes to (an end marker for
+                // `cycles()`, say), is not a way in either.
+                let bare = self.stmts[self.blocks[b].start..self.blocks[b].end]
+                    .iter()
+                    .all(|st| !matches!(st.item, Item::Instr(_)));
+                if self.blocks[b].label.is_none() || bare {
                     self.preds[b].push(Pred::Stale(b - 1));
                     stale[b] = true;
                 } else {

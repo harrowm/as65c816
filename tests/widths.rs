@@ -285,3 +285,10 @@ fn paths_with_different_numbers_of_pushes_are_a_warning() {
         "{found:?}"
     );
 }
+
+#[test]
+fn a_label_that_only_marks_the_end_of_a_routine_does_not_unsettle_the_next_one() {
+    // `done` is only named in a `cycles()` call: nothing branches to it, and it is no way in.
+    let source = " rep #$30\n jsr first\n jsr second\n rts\nfirst: lda #1\n rts\ndone:\nsecond: lda #2\n rts\n";
+    assert!(warnings(source).is_empty(), "{:?}", warnings(source));
+}
