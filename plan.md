@@ -790,7 +790,10 @@ A list was made from the features modern assemblers (ca65, asar, WLA-DX, 64tass,
 ORCA/M) have, and from what forum threads ask for. The starred items were chosen as the phase. Each
 is done as: code, tests, a commit, then the next. (The unstarred ones are parked below.)
 
-Order and what each means:
+Order and what each means (all eight are done and committed, as of Dec 2026; the notes record what
+was built where it differs from the first idea — `.assume` takes `dp, X` not `dp = X`, `.test` blocks
+run until `.endtest`, and `.expect` checks them; `.assume` does not yet warn about accesses that
+cannot work):
 
 1. **Math in native syntax** (`sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `sqrt`, `log`, `log2`,
    `log10`, `pow`; a result is cut to a whole number as asar's are): sine and perspective tables

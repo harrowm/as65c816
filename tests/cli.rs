@@ -1107,3 +1107,17 @@ fn unit_tests_run_on_the_cpu_model() {
     );
     as65c816().arg("test").arg(&good).assert().success();
 }
+
+#[test]
+fn unit_tests_check_every_register_and_report_runaways() {
+    let dir = Scratch::new("unit2");
+    let source = dir.file(
+        "r.s",
+        ".setcpu \"65816\"\n.org $8000\n.test \"regs\"\n ldx #1\n ldy #2\n sec\n lda #0\n.expect x, 1\n.expect y, 2\n.expect s, $01FF\n.expect d, 0\n.expect dbr, 0\n.expect pbr, 0\n.expect carry, 1\n.expect zero, 1\n.expect p, $33\n.expect pc, $8007\n.expect mem16, $8000, $01A2\n.endtest\n.test \"loops\"\nforever: bra forever\n.endtest\n.test \"wrong memory\"\n.expect mem, $8000, 0\n.endtest\n",
+    );
+    let out = as65c816().arg("test").arg(&source).assert().code(1);
+    let text = String::from_utf8(out.get_output().stdout.clone()).unwrap();
+    assert!(text.contains("ok   regs"), "{text}");
+    assert!(text.contains("did not reach `.endtest`"), "{text}");
+    assert!(text.contains("expected mem($8000) = 0, got 162"), "{text}");
+}
