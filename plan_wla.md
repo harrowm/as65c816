@@ -235,3 +235,26 @@ independent and can be done in either order.
 3. Do W4 (shared text pre-processor) now, or build WLA-DX's text handling directly and unify
    later? Recommendation: now. Doing it later costs a rewrite of two front ends instead of one.
 4. Is `Dialect::Wla` the right name? (`--dialect wla`, WLA-DX being the tool family.)
+
+---
+
+## Progress log (decisions made while executing)
+
+* **Decisions on section 7 (owner said go ahead):** `wla-dx` v10.8 is installed
+  (`/opt/homebrew/bin/wla-65816`, `wlalink`), so it is the oracle; the other three decisions are
+  accepted as recommended (scope as in section 4; W4 done now; `Dialect::Wla`, `--dialect wla`).
+* **W0 done.** `tests/wla_corpus.rs` (needs `WLA_TESTS_DIR` = a checkout's `tests/65816`, and the
+  tools on the `PATH`; does nothing otherwise). Because the real tools are installed it does *not*
+  rely on the `@BT` comments: it builds each program with `wla-65816` + `wlalink` and compares the
+  whole ROM with ours, byte for byte, which is stricter and covers the header and checksum.
+  28 of the 31 programs build with the real tools (the other three are written to be refused);
+  `EXPECTED_FAILURES` lists all 28 now and must only shrink (the test also fails if a listed
+  program starts to match). Four of them use several object files (`base_test_4`,
+  `calculation_test`, `function_test`, `sizeof_test`): **decision:** they stay out of scope for
+  the single-program build and are listed with that reason; revisit in W9 if the project
+  path makes it cheap. `wla_dx_programs_directive_survey` counts directives in the corpus; the
+  measured top of the list: `.DB` 984, `.DEFINE` 493, `.BANK` 66, `.ORG` 61, `.ENDS`/`.SECTION`
+  57/49, `.FUNCTION` 46, `.DW` 71, `.MACRO` 70, `.ROMBANKS` 31, `.MEMORYMAP` 32, `.LOROM` 16,
+  `.ORGA` 16, `.BASE` 17, `.ASSERT` 15, `.STRUCT` 15, `.RAMSECTION` 8. Confirms that sections,
+  memory maps, functions and macros are the bulk of the work; arrays, filters and file I/O are
+  not used by this corpus.
