@@ -33,6 +33,10 @@ pub(super) struct WlaState {
     /// `.ASCIITABLE`: the mapping now in force, and whether its lines are being read.
     pub(super) ascii: super::wla_ascii::AsciiTable,
     pub(super) in_ascii: bool,
+    /// `.TABLE`: the columns now in force, where `.DATA` and `.ROW` write.
+    pub(super) table: Option<super::wla_table::Table>,
+    /// How many sections have been opened: a `_label` is local to its section.
+    pub(super) sections_opened: usize,
     /// The size of the group of banks being described in `.ROMBANKMAP`.
     pub(super) group_size: u32,
     /// `.ROMBANKSIZE` and `.ROMBANKS`.
@@ -717,6 +721,64 @@ impl Lowerer<'_> {
                     _ => self.wla_error(id, line, format!("`.{word}` takes a count and a value")),
                 }
             }
+            "dbsin" | "dbcos" | "dwsin" | "dwcos" => {
+                let wave = if word.ends_with("sin") {
+                    super::wla_math::Wave::Sin
+                } else {
+                    super::wla_math::Wave::Cos
+                };
+                let parts: Vec<&str> = args.split(',').collect();
+                match super::wla_math::table(wave, &parts) {
+                    Ok(values) => {
+                        let native = if word.starts_with("db") {
+                            ".byte"
+                        } else {
+                            ".word"
+                        };
+                        let list: Vec<String> = values.iter().map(i64::to_string).collect();
+                        self.wla_plain(plain, line, &format!("{native} {}", list.join(", ")));
+                    }
+                    Err(message) => self.wla_error(id, line, format!("`.{word}` {message}")),
+                }
+            }
+            "table" => match super::wla_table::Table::parse(args) {
+                Ok(table) => self.wla.table = Some(table),
+                Err(message) => self.wla_error(id, line, format!("`.table`: {message}")),
+            },
+            "data" | "row" => {
+                let values = split_arguments(args.trim_end_matches(','));
+                let Some(table) = self.wla.table.as_mut() else {
+                    self.wla_error(id, line, format!("`.{word}` needs a `.table` first"));
+                    return;
+                };
+                match table.write(&values) {
+                    Ok(lines) => {
+                        for l in lines {
+                            self.wla_plain(plain, line, &l);
+                        }
+                    }
+                    Err(message) => self.wla_error(id, line, format!("`.{word}`: {message}")),
+                }
+            }
+            "dsw" | "dsl" | "dsd" => {
+                let parts: Vec<&str> = args
+                    .split(|c: char| c == ',' || c.is_whitespace())
+                    .filter(|p| !p.is_empty())
+                    .collect();
+                let native = match word {
+                    "dsw" => ".word",
+                    "dsl" => ".faraddr",
+                    _ => ".dword",
+                };
+                match parts.as_slice() {
+                    [n, v] => {
+                        self.wla_plain(plain, line, &format!(".repeat {n}"));
+                        self.wla_plain(plain, line, &format!("{native} {v}"));
+                        self.wla_plain(plain, line, ".endrepeat");
+                    }
+                    _ => self.wla_error(id, line, format!("`.{word}` takes a count and a value")),
+                }
+            }
             "include" | "inc" => {
                 // Read at once, so that what it defines is known to what follows.
                 self.wla_flush(plain, current);
@@ -732,6 +794,8 @@ impl Lowerer<'_> {
             }
             // Messages for the person at the terminal; they do not change the ROM.
             "print" | "printt" | "printv" => {}
+            // What is exported is visible to the linker; with one program there is none.
+            "export" => {}
             "accu" | "index" | "8bit" | "16bit" | "24bit" | "wdc" | "nowdc" => {
                 self.wla_width(plain, line, word, args, current);
             }
@@ -862,6 +926,9 @@ impl Lowerer<'_> {
             Item::Section(SectionItem::Begin(decl)),
             current,
         );
+        // The `_labels` of a section are its own: a new section starts a new scope for them.
+        self.wla.sections_opened += 1;
+        self.scope = format!("\u{3}wla{}", self.wla.sections_opened);
     }
 }
 

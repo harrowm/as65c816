@@ -110,6 +110,11 @@ impl Lowerer<'_> {
         for (_, text) in &body {
             let mut text = text.replace("\\@", &call.to_string());
             for k in (1..=values.len().min(9)).rev() {
+                // `:\1` is the bank of the whole argument (`:(a+1)`), not of its first name.
+                let grouped = format!(":({})", values[k - 1]);
+                if !values[k - 1].bytes().all(is_word) {
+                    text = text.replace(&format!(":\\{k}"), &grouped);
+                }
                 text = text.replace(&format!("\\{k}"), &values[k - 1]);
             }
             if !params.is_empty() {

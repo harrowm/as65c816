@@ -21,10 +21,6 @@ const EXPECTED_FAILURES: &[(&str, &str)] = &[
         ".REPEAT ... INDEX, `\\?1` argument types, .KEEP and `.UNDEFINE a, b` inside macros are not implemented",
     ),
     (
-        "operand_hint_test",
-        ".DBSIN (floating point), .TABLE/.DATA/.ROW, .DSL and .EXPORT of struct members are not implemented",
-    ),
-    (
         "state_functions_test",
         "the state functions accu(), index(), align() and `.assert` are not implemented",
     ),

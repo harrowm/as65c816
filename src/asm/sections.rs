@@ -321,6 +321,25 @@ impl Pass<'_> {
                     self.sec.bank = bank;
                     self.sec.slot = slot;
                     self.open_loose(bank, slot, (org + skipped) as u32);
+                } else if let Some(i) = index.filter(|&i| {
+                    matches!(
+                        self.sec.found[i].section.kind,
+                        Kind::Force | Kind::Overwrite
+                    ) && !self.sec.found[i].ram
+                }) {
+                    // A section placed by hand, closed with no `RETURNORG`: the code outside
+                    // sections goes on where it ended.
+                    let (bank, slot, org) = match self.sec.placed.get(i) {
+                        Some(p) => (p.bank, p.slot, p.org),
+                        None => {
+                            let f = &self.sec.found[i].section;
+                            (f.bank, f.slot, f.org)
+                        }
+                    };
+                    let end = org + self.sec.found[i].section.size;
+                    self.sec.bank = bank;
+                    self.sec.slot = slot;
+                    self.open_loose(bank, slot, end);
                 }
             }
         }
@@ -352,7 +371,7 @@ impl Pass<'_> {
         section.offset = decl.offset;
         section.priority = decl.priority;
         section.follows.clone_from(&decl.follows);
-        if decl.org.is_none() && decl.kind == Kind::Force {
+        if decl.org.is_none() && matches!(decl.kind, Kind::Force | Kind::Overwrite) {
             section.org = here.max(0) as u32;
         }
         if let Some(org) = &decl.org {

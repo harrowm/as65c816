@@ -465,3 +465,51 @@ fn the_bank_of_the_counter_and_of_ram_labels_follow_the_same_rule() {
     );
     assert_eq!(&r[0x100..0x105], &[0x9E, 0x9E, 0x20, 0x00, 0x01]);
 }
+
+#[test]
+fn sine_tables_write_steps_plus_one_values_cut_toward_zero() {
+    // From the real tool: `.dbsin 0.2, 10, 3.2, 120, 1.3` writes 11 values.
+    let r = rom(".BANK 0\n.ORG 0\n.dbsin 0.2, 10, 3.2, 120, 1.3\n.dwcos 0, 2, 120, 100, 0\n");
+    assert_eq!(
+        &r[..11],
+        &[
+            0x01, 0x08, 0x0F, 0x15, 0x1C, 0x22, 0x29, 0x2F, 0x35, 0x3B, 0x41
+        ]
+    );
+    assert_eq!(&r[11..17], &[100, 0, 0xCF, 0xFF, 0xCE, 0xFF]);
+}
+
+#[test]
+fn tables_write_values_in_columns_and_strings_are_numbers() {
+    // From the real tool (see the survey in `plan_wla.md`).
+    let r = rom(
+        ".BANK 0\n.ORG 0\n.TABLE byte, word, BYTE, dw, dsb 2, long, byt\n\
+         .ROW \"a\", \"bc\", \"d\", \"ef\", \"g\", \"h\", \"ijk\", \"l\"\n\
+         .TABLE byte, word\n.DATA 1\n.DATA 2\n.DATA 3\n.DSW 2 $0102\n.DSL 1 $aabbcc\n",
+    );
+    assert_eq!(
+        &r[..12],
+        &[
+            0x61, 0x63, 0x62, 0x64, 0x66, 0x65, 0x67, 0x68, 0x6B, 0x6A, 0x69, 0x6C
+        ]
+    );
+    assert_eq!(&r[12..16], &[1, 2, 0, 3]);
+    assert_eq!(&r[16..25], &[2, 1, 2, 1, 0xCC, 0xBB, 0xAA, 0, 0]);
+}
+
+#[test]
+fn local_labels_belong_to_their_section_and_a_forced_section_resumes_after_itself() {
+    let r = rom(
+        ".BANK 0\n.ORG 0\n.db 1,2,3\n.ORG $20\n.SECTION \"a\" FORCE\n_x: .db $DE, $AD\n.ENDS\n\
+         .ORG $22\n.SECTION \"b\" FORCE\n_x: .db $BE, $EF\n.ENDS\n.db $77\n\
+         .ORG $20\n.SECTION \"c\" OVERWRITE\n.db $AA, $BB\n.ENDS\n",
+    );
+    assert_eq!(&r[..3], &[1, 2, 3]);
+    assert_eq!(&r[0x20..0x25], &[0xAA, 0xBB, 0xBE, 0xEF, 0x77]);
+}
+
+#[test]
+fn a_bank_prefix_before_a_macro_argument_takes_the_whole_argument() {
+    let r = rom(".MACRO b\n.db :\\1\n.ENDM\n.BANK 0\n.ORG $7FF0\nL: nop\n.ORG 0\nb L+$8000\nb L\n");
+    assert_eq!(&r[..2], &[1, 0]);
+}

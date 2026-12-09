@@ -487,3 +487,13 @@ Goal: every WLA-DX corpus program builds to the real ROM. Left: `operand_hint_te
   same 19 matching programs. The "3 missing" directories: `include` has no linkfile, and
   `global_size_hints` and `linker_test` are refused by the real tools (written to fail), so 28
   programs are comparable, 19 match, 9 listed.
+
+* **X1 done (`operand_hint_test` matches; 20 of 28).** New pure modules `wla_math.rs` (`.DBSIN/.DBCOS/
+  .DWSIN/.DWCOS`: `trunc(f(start + i*add) * amplitude + constant)` in degrees for `steps + 1` values;
+  all five arguments are required; probed) and `wla_table.rs` (`.TABLE/.DATA/.ROW`: the column
+  carries over between `.DATA` lines, a new `.TABLE` starts again, `dsb n` takes n values, a string is
+  a number with its first character on top). Also `.DSW/.DSL/.DSD`, `.EXPORT` (a no-op with one
+  program). Found on the way, all by probing: (1) a forced or overwrite section with no `ORG` starts
+  at the loose `.ORG`, and the code after its `.ENDS` (with no `RETURNORG`) goes on where it ended;
+  (2) a `_label` is local to its *section* (the lowerer's cheap-local scope is reset at each
+  `.SECTION`, as it is at each global label); (3) `:\1` is the bank of the whole macro argument.
