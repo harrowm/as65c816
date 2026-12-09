@@ -655,6 +655,7 @@ fn the_native_examples_have_no_dotted_keywords_left() {
         ("3dcube", "3dcube-as65c816.s"),
         ("3dsolid", "3dsolid-as65c816.s"),
         ("toolbox", "toolbox-as65c816.s"),
+        ("rainbow", "rainbow-as65c816.s"),
     ] {
         let text = read(dir, name);
         let converted =
@@ -716,6 +717,7 @@ fn the_native_examples_are_as_the_formatter_writes_them() {
         ("3dcube", "3dcube-as65c816.s"),
         ("3dsolid", "3dsolid-as65c816.s"),
         ("toolbox", "toolbox-as65c816.s"),
+        ("rainbow", "rainbow-as65c816.s"),
     ] {
         let text = read(dir, name);
         let formatted = as65c816::dialect::dotted_to_dotless_aligned(
@@ -742,4 +744,75 @@ fn the_native_rotozoomer_works_its_sine_table_out_with_sin() {
         source.contains("round(sin("),
         "the table is no longer worked out by sin()"
     );
+}
+
+// ---- the rainbow ------------------------------------------------------------------------------
+
+/// What the rainbow has set up as each blank begins: the 200 scanline control bytes, colour 0 of
+/// each of the 16 palettes, and the pixels of the screen.
+fn rainbow_frames(program: &[u8], frames: u32) -> Vec<(Vec<u8>, Vec<u16>, Vec<u8>)> {
+    let mut bus = Iigs {
+        ram: RamBus::new(),
+        vbl_reads: 0,
+        frames: 0,
+    };
+    fill_with_junk(&mut bus.ram.memory[..0x1_0000]);
+    fill_with_junk(&mut bus.ram.memory[0xE1_0000..0xE2_0000]);
+    bus.ram.memory[0x2000..0x2000 + program.len()].copy_from_slice(program);
+    bus.ram.memory[0xFFFC] = 0x00;
+    bus.ram.memory[0xFFFD] = 0x20;
+    let mut cpu = Cpu::new();
+    cpu.reset(&mut bus);
+    let mut seen = Vec::new();
+    let mut done = 0;
+    for _ in 0..50_000_000u64 {
+        cpu.step(&mut bus);
+        if bus.frames > done {
+            done = bus.frames;
+            let m = &bus.ram.memory;
+            let colours = (0..16)
+                .map(|p| {
+                    let at = 0xE1_9E00 + p * 32;
+                    u16::from(m[at]) | (u16::from(m[at + 1]) << 8)
+                })
+                .collect();
+            seen.push((
+                m[0xE1_9D00..0xE1_9D00 + 200].to_vec(),
+                colours,
+                m[0xE1_2000..0xE1_2000 + 32_000].to_vec(),
+            ));
+            if done == frames {
+                break;
+            }
+        }
+    }
+    assert_eq!(seen.len() as u32, frames, "the rainbow stopped drawing");
+    seen
+}
+
+#[test]
+fn the_rainbow_changes_palette_down_the_screen_and_slides() {
+    let (program, warnings) = build(
+        "rainbow-as65c816.s",
+        &read("rainbow", "rainbow-as65c816.s"),
+        &ca65_options(),
+    );
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let frames = rainbow_frames(&program, 8);
+    let (scb, colours, pixels) = &frames[7];
+    // Every scanline is drawn with the palette of its band of 13 lines.
+    for (line, palette) in scb.iter().enumerate() {
+        assert_eq!(usize::from(*palette), line / 13, "line {line}");
+    }
+    // The screen is all colour 0, so what shows is colour 0 of each palette: 16 different hues.
+    assert!(pixels.iter().all(|&b| b == 0));
+    let mut hues = colours.clone();
+    hues.sort_unstable();
+    hues.dedup();
+    assert_eq!(hues.len(), 16, "{colours:04X?}");
+    // The hues slide: four frames on, each palette has what the next one had.
+    let earlier = &frames[3].1;
+    for p in 0..15 {
+        assert_eq!(colours[p], earlier[p + 1], "palette {p}");
+    }
 }

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- New example `examples/rainbow`: a rainbow made by giving each band of scanlines its own palette.
+
 - `fmt --diff` shows what would change (and exits 1 if anything would); `--check` and `--write` say what
   share of the lines change; `--write` refuses a file of 20 lines or more when more than 30% would
   change (`--max-change PERCENT`, or `--force`), since the first format of an old file may touch most
