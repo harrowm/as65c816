@@ -301,3 +301,277 @@ fn text_level_mistakes() {
     assert!(!codes(".macro m\n nop\n").is_empty());
     assert!(!codes(".undef\n").is_empty());
 }
+
+#[test]
+fn scopes_and_procs_qualify_the_names_inside_them() {
+    let out = bytes(
+        &[
+            "VAL = 1",
+            ".scope Outer",
+            "  VAL = 3",
+            "  .proc Inner",
+            "    lda #VAL",
+            "    jsr helper",
+            "    bra @here",
+            "@here:",
+            "    rts",
+            "  .endproc",
+            "helper: rts",
+            "  .scope",
+            "    lda #VAL",
+            "    lda #::VAL",
+            "  .endscope",
+            ".endscope",
+            "  jsr Outer::Inner",
+            "  lda #VAL",
+            "  jmp Outer::helper",
+            "",
+        ]
+        .join("\n"),
+    );
+    assert_eq!(
+        out,
+        [
+            0xA9, 3, 0x20, 8, 0, 0x80, 0, 0x60, 0x60, // Inner and helper
+            0xA9, 3, 0xA9, 1, // the unnamed scope: Outer's VAL, then the top one
+            0x20, 0, 0, 0xA9, 1, 0x4C, 8, 0
+        ]
+    );
+}
+
+#[test]
+fn a_name_found_in_an_outer_scope_is_used_from_the_inner_one() {
+    let out = bytes(".scope Alpha\nx = 7\n.scope Beta\n lda #x\n.endscope\n.endscope\n");
+    assert_eq!(out, [0xA9, 7]);
+}
+
+#[test]
+fn scope_mistakes() {
+    assert_eq!(codes(".endscope\n"), ["E0003"]);
+    assert_eq!(codes(".endproc\n"), ["E0003"]);
+    assert_eq!(codes(".proc\n.endproc\n"), ["E0003"]);
+}
+
+#[test]
+fn enums_take_names_in_any_layout() {
+    let out = bytes(
+        ".enum Colour\n  red\n  green = 5\n  blue\n  cyan ; names need no colon\n.endenum\n\
+         .byte Colour::red, Colour::green, Colour::blue, Colour::cyan, Colour::count\n",
+    );
+    assert_eq!(out, [0, 5, 6, 7, 4]);
+}
+
+#[test]
+fn strat_is_a_character_of_a_string() {
+    // The high bit set on each letter, the way a text-mode Apple II wants it.
+    let out = bytes(
+        ".macro high s\n\
+         .repeat .strlen(s), i\n\
+         .byte .strat(s, i) | $80\n\
+         .endrepeat\n\
+         .endmacro\n\
+         high .concat(\"AB\", \" \", .sprintf(\"V%d\", 3))\n",
+    );
+    assert_eq!(out, [0xC1, 0xC2, 0xA0, 0xD6, 0xB3]);
+    for bad in [
+        " .db .strat(\"AB\", 2)\n",
+        " .db .strat(\"AB\", -1)\n",
+        " .db .strat(1, 0)\n",
+        " .db .strat(\"AB\")\n",
+    ] {
+        assert_eq!(codes(bad).first(), Some(&"E0003"), "{bad:?}");
+    }
+}
+
+#[test]
+fn scopes_with_set_values_cheap_locals_and_unnamed_labels() {
+    let out = bytes(
+        &[
+            ".scope S",
+            "n .set 1",
+            "  lda #n",
+            "n .set 2",
+            "  lda #n",
+            "::top: nop",
+            "@here: bra @here",
+            "  bne :+",
+            "  nop",
+            ":",
+            ".endscope",
+            "  jmp top",
+            "  jmp S::n",
+            "",
+        ]
+        .join("\n"),
+    );
+    // The last `n` is 2, `top` is the `nop` after the two loads, and `jmp S::n` reads that 2.
+    assert_eq!(
+        out,
+        [
+            0xA9, 1, 0xA9, 2, 0xEA, 0x80, 0xFE, 0xD0, 1, 0xEA, 0x4C, 4, 0, 0x4C, 2, 0
+        ]
+    );
+}
+
+#[test]
+fn the_other_names_and_shapes_of_data() {
+    assert_eq!(
+        bytes(".addr $1234\n.dword $01020304\n.byt 7\n.dbyt $1234, 5\n"),
+        [0x34, 0x12, 4, 3, 2, 1, 7, 0x12, 0x34, 0, 5]
+    );
+    assert_eq!(bytes(".asciiz \"hi\", 1\n"), [b'h', b'i', 1, 0]);
+    assert_eq!(
+        bytes(".lobytes $1234, $5678\n.hibytes $1234, $5678\n.bankbytes $123456\n"),
+        [0x34, 0x78, 0x12, 0x56, 0x12]
+    );
+}
+
+#[test]
+fn messages_and_directives_that_change_nothing() {
+    assert_eq!(
+        bytes(
+            ".out \"hello\"\n.warning \"careful\"\n.list on\n.debuginfo off\n.fopt comment, \"x\"\n.byte 1\n"
+        ),
+        [1]
+    );
+    assert_eq!(codes(".fatal \"stop\"\n"), ["E0023"]);
+}
+
+#[test]
+fn cpu_and_segment_stacks_and_cpu_tests() {
+    // `.ifp816` is true on the 65816, and `.pushcpu`/`.popcpu` bring the CPU back.
+    assert_eq!(
+        bytes(
+            ".p816\n.ifp816\n.byte 1\n.endif\n.ifp02\n.byte 2\n.endif\n.pushcpu\n.p02\n.ifp02\n.byte 3\n.endif\n.popcpu\n.ifp816\n.byte 4\n.endif\n"
+        ),
+        [1, 3, 4]
+    );
+    assert_eq!(
+        bytes(".ifpsweet16\n.byte 9\n.else\n.byte 8\n.endif\n.psc02\n.ifpc02\n.byte 7\n.endif\n"),
+        [8, 7]
+    );
+    assert_eq!(
+        bytes(".code\n.org $100\n.byte 1\n.pushseg\n.data\n.org $200\n.byte 2\n.popseg\n.byte 3\n"),
+        bytes(".code\n.org $100\n.byte 1\n.byte 3\n.data\n.org $200\n.byte 2\n")
+    );
+    assert_eq!(codes(".popcpu\n"), ["E0003"]);
+    assert_eq!(codes(".popseg\n"), ["E0003"]);
+    assert_eq!(codes(".pce02\n"), ["E0003"]);
+    assert_eq!(codes(".case off\n"), ["E0003"]);
+    assert!(codes(".case on\n").is_empty());
+}
+
+#[test]
+fn macros_can_be_deleted_and_have_short_names() {
+    assert_eq!(bytes(".mac two\n.byte 2\n.endmac\ntwo\n"), [2]);
+    assert_eq!(
+        bytes(
+            ".macro one\n.byte 1\n.endmacro\n.delmacro one\n.macro one\n.byte 5\n.endmacro\none\n"
+        ),
+        [5]
+    );
+    assert_eq!(codes(".delmac nothing\n"), ["E0003"]);
+}
+
+#[test]
+fn charmaps_change_what_strings_hold() {
+    assert_eq!(
+        bytes(
+            ".charmap 65, 1\n.byte \"AB\"\n.pushcharmap\n.charmap 66, 9\n.byte \"AB\"\n.popcharmap\n.byte \"AB\"\n"
+        ),
+        [1, 66, 1, 9, 1, 66]
+    );
+    assert_eq!(codes(".charmap 65, 300\n"), ["E0003"]);
+    assert_eq!(codes(".popcharmap\n"), ["E0003"]);
+}
+
+#[test]
+fn more_functions_and_pseudo_variables() {
+    // Checked against ca65 2.18: the same values come out of both.
+    assert_eq!(
+        bytes(".p816\n.word .cpu, .version\n.p02\n.word .cpu\n.pc02\n.word .cpu\n"),
+        [0x3a, 0, 0x20, 3, 2, 0, 0x1a, 0]
+    );
+    assert_eq!(
+        bytes(".macro mm p,q,r\n.byte .paramcount\n.endmacro\nmm 1,2\nmm\nmm 1,2,3\n"),
+        [2, 0, 3]
+    );
+    assert_eq!(
+        bytes(
+            ".struct S\nma .word\nmb .byte\n.endstruct\n.byte .sizeof(S)\n.byte .max(3,9),.min(3,9)\n.macro mm\n.endmacro\n.byte .ismnemonic(lda),.ismnemonic(foo),.definedmacro(mm),.definedmacro(zz)\n"
+        ),
+        [3, 9, 3, 1, 0, 1, 0]
+    );
+    assert_eq!(
+        bytes(".byte .addrsize($12), .addrsize($1234), .addrsize($123456), .bank($123456)\n"),
+        [1, 2, 3, 0x12]
+    );
+    assert!(codes(".byte .sizeof(nothing)\n").contains(&"E0003"));
+    assert!(bytes(".dword .time\n").len() == 4);
+}
+
+#[test]
+fn tags_and_unions_in_structs() {
+    assert_eq!(
+        bytes(
+            ".struct P\nx .word\ny .word\n.endstruct\n.struct Q\nid .byte\npos .tag P\n.union\nw .word\nl .long\n.endunion\nlast .byte\n.endstruct\n.byte Q::pos, Q::w, Q::l, Q::last, Q::size\n.tag Q\n"
+        ),
+        [1, 5, 5, 8, 9, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    );
+    assert!(codes(".struct Q\n.endunion\n.endstruct\n").contains(&"E0003"));
+    assert!(codes(".struct Q\n.union\nw .word\n.endstruct\n").contains(&"E0003"));
+    assert!(codes(".struct Q\nm .tag Nothing\n.endstruct\n").contains(&"E0003"));
+    assert!(codes(".tag Nothing\n").contains(&"E0003"));
+}
+
+#[test]
+fn macro_packages_and_the_end_of_the_source() {
+    // The bytes are what ca65 2.19 gives for the same lines (a `jeq` back to a label in range is
+    // two bytes there, and always five here: the long form is the one that is right everywhere).
+    assert_eq!(
+        bytes(
+            ".setcpu \"6502\"\n.macpack generic\n.macpack cpu\n.org $1000\ns:\nadd #1\nsub $10, x\nbgt s\nble s\nbnz s\nbze s\n.byte CPU_65816 & $ff\n"
+        ),
+        [
+            0x18, 0x69, 1, 0x38, 0xf5, 0x10, 0xf0, 2, 0xb0, 0xf6, 0xf0, 0xf4, 0x90, 0xf2, 0xd0,
+            0xf0, 0xf0, 0xee, 0x2a
+        ]
+    );
+    assert_eq!(
+        bytes(".setcpu \"6502\"\n.macpack longbranch\n.org $1000\njne far\nfar = $1200\n"),
+        [0xf0, 3, 0x4c, 0, 0x12]
+    );
+    assert_eq!(
+        bytes(".macpack cbm\nscrcode \"Hello\"\n"),
+        [0x08, 0x45, 0x4c, 0x4c, 0x4f]
+    );
+    assert_eq!(bytes(".byte 1\n.end\n.byte 2\n"), [1]);
+    assert_eq!(codes(".macpack nothing\n"), ["E0004"]);
+}
+
+#[test]
+fn register_widths_and_references_are_followed_in_order() {
+    // The same lines through ca65 2.19 gave these bytes.
+    let source = ".setcpu \"65816\"\n.org $1000\n.smart\n.byte .asize, .isize\n  rep #$30\n.byte .asize, .isize\n  sep #$20\n.byte .asize, .isize\n.a16\n.i8\n.byte .asize, .isize\n.a8\n.byte .asize\nlbl: .byte 1\n.byte .referenced(lbl)\n  jmp lbl\n.byte .referenced(lbl), .ref(lbl), .referenced(nothing)\n.ifref lbl\n.byte 9\n.endif\n.ifnref other\n.byte 8\n.endif\n";
+    assert_eq!(
+        bytes(source),
+        [
+            0x08, 0x08, 0xc2, 0x30, 0x10, 0x10, 0xe2, 0x20, 0x08, 0x10, 0x10, 0x08, 0x08, 0x01,
+            0x00, 0x4c, 0x0d, 0x10, 0x01, 0x01, 0x00, 0x09, 0x08
+        ]
+    );
+}
+
+#[test]
+fn an_instruction_in_the_first_column_gets_a_helpful_message() {
+    let mut loader = MemoryLoader::new();
+    loader.insert("main.s", b"lda #1\n");
+    let mut sink = Diagnostics::new();
+    assemble("main.s", &loader, &mut sink, &Options::default());
+    let text: Vec<String> = sink.iter().map(|d| d.message.clone()).collect();
+    assert!(
+        text.iter()
+            .any(|m| m.contains("`lda` starts the line") && m.contains("indent")),
+        "{text:?}"
+    );
+}

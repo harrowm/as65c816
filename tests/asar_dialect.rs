@@ -246,3 +246,114 @@ fn built_in_defines_cannot_be_redefined_and_defaults_do_not_overwrite() {
     assert_eq!(bytes("!x = 1\n!x ?= 2\ndb !x", 1), [1]);
     assert_eq!(bytes("!y ?= 5\ndb !y", 1), [5]);
 }
+
+#[test]
+fn table_files_set_what_characters_stand_for() {
+    // The example from asar's manual: a left-to-right file, a right-to-left one, push and pull.
+    let files: &[(&str, &[u8])] = &[
+        ("table1.txt", b"A=1A\nB=1B\r\n\nC=1C\n"),
+        ("table2.txt", b"1D=A\n1E=B\n1F=C\n"),
+    ];
+    let source = "lorom\norg $8000\n\
+        db \"ABC\"\n\
+        table \"table1.txt\",ltr\ndb \"ABC\"\n\
+        pushtable\ntable \"table2.txt\",rtl\ndb \"ABC\"\npulltable\n\
+        db \"ABC\"\ncleartable\ndb \"ABC\"\n\
+        table \"table1.txt\"\ndb 'A', \"Z\"\n";
+    let rom = with_files(source, files).unwrap();
+    assert_eq!(
+        &rom[..17],
+        &[
+            0x41, 0x42, 0x43, 0x1A, 0x1B, 0x1C, 0x1D, 0x1E, 0x1F, 0x1A, 0x1B, 0x1C, 0x41, 0x42,
+            0x43, 0x1A, b'Z'
+        ]
+    );
+}
+
+#[test]
+fn table_file_mistakes_are_errors() {
+    let source = "lorom\norg $8000\ntable \"t.txt\"\n";
+    let missing = with_files(source, &[]).unwrap_err();
+    assert!(
+        missing.iter().any(|e| e.contains("table file")),
+        "{missing:?}"
+    );
+    let bad = with_files(source, &[("t.txt", b"A=zz\n")]).unwrap_err();
+    assert!(bad.iter().any(|e| e.contains("bad line")), "{bad:?}");
+    let no_equals = with_files(source, &[("t.txt", b"AB\n")]).unwrap_err();
+    assert!(
+        no_equals.iter().any(|e| e.contains("bad line")),
+        "{no_equals:?}"
+    );
+}
+
+#[test]
+fn trig_and_log_functions_work_in_decimals() {
+    // A table of sines from asar's own functions: a quarter turn in 4 steps, scaled to 100.
+    let rom = with_files(
+        "lorom\norg $8000\n\
+         for i = 0..5\n  db sin(!i*1.5707963/4)*100\nendfor\n\
+         db cos(0)*7, atan(1)*4*10, log2(1024), log10(1000)+1, log(1), sqrt(81)\n",
+        &[],
+    )
+    .unwrap();
+    assert_eq!(rom[..5], [0, 38, 70, 92, 99]);
+    assert_eq!(rom[5..11], [7, 31, 10, 4, 0, 9]);
+}
+
+#[test]
+fn registers_are_not_labels_inside_a_namespace() {
+    // `asl a`, `lda (x)`-style operands and `a`/`x`/`y`/`s` after a comma stay registers.
+    let rom = with_files(
+        "lorom\norg $8000\nnamespace Math\nLoop: asl a\nlda $10,x\nlda ($10),y\nlda $01,s\nbra Loop\nnamespace off\n",
+        &[],
+    )
+    .unwrap();
+    assert_eq!(
+        rom[..9],
+        [0x0A, 0xB5, 0x10, 0xB1, 0x10, 0xA3, 0x01, 0x80, 0xF7]
+    );
+}
+
+#[test]
+fn table_files_in_either_order_with_odd_lines() {
+    // A right-to-left file may map `=` itself, and a table needs a file name.
+    let files: &[(&str, &[u8])] = &[("eq.txt", b"3D==\n41=A\n")];
+    let rom = with_files("lorom\norg $8000\ntable \"eq.txt\",rtl\ndb \"A=\"\n", files).unwrap();
+    assert_eq!(rom[..2], [0x41, 0x3D]);
+    // `table` alone, or as a label, is not the directive.
+    let rom = with_files("lorom\norg $8000\ntable: db 7\n", &[]).unwrap();
+    assert_eq!(rom[0], 7);
+}
+
+#[test]
+fn math_priority_and_rounding_follow_the_settings() {
+    // Left to right by default; conventional priority once asked for, or from `asar 1.90`.
+    assert_eq!(bytes("db 5+6*2", 1), [22]);
+    assert_eq!(bytes("math pri on\ndb 5+6*2", 1), [17]);
+    assert_eq!(bytes("math pri on\nmath pri off\ndb 5+6*2", 1), [22]);
+    assert_eq!(bytes("asar 1.90\ndb 5+6*2", 1), [17]);
+    assert_eq!(bytes("asar 1.40\ndb 5+6*2", 1), [22]);
+    // Rounding in between: on cuts `7/2` to 3 before `*2`; off keeps the half.
+    assert_eq!(bytes("math round on\ndb 7/2*2", 1), [6]);
+    assert_eq!(bytes("math round off\ndb 7/2*2", 1), [7]);
+    refused("math pri maybe", "`on` or `off`");
+    refused("math fast on", "`pri` or `round`");
+}
+
+#[test]
+fn old_commands_still_work() {
+    assert_eq!(bytes("warnpc $008010\ndb 1", 1), [1]);
+    refused("db 1,2,3\nwarnpc $008001", "assert");
+    assert_eq!(bytes("header\nincludefrom \"main.asm\"\ndb 2", 1), [2]);
+}
+
+#[test]
+fn the_counters_count_and_reset() {
+    assert_eq!(
+        bytes("db 1,2,3\nreset bytes\ndb 4\nassert 1", 4),
+        [1, 2, 3, 4]
+    );
+    refused("reset nothing", "unknown variable");
+    refused("print bytes\nreset freespaceuse\nreset", "unknown variable");
+}

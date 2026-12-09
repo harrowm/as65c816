@@ -356,6 +356,8 @@ struct Pass<'a> {
     relocatable: HashSet<String>,
     /// The last pass emits bytes and reports errors; earlier ones tolerate undefined symbols.
     last: bool,
+    /// asar's `bytes` and `freespaceuse` counters.
+    counters: [i64; 2],
     symbols: HashMap<String, i64>,
     defined: HashSet<String>,
     floors: &'a mut Vec<u8>,
@@ -514,6 +516,7 @@ impl<'a> Pass<'a> {
             bank_relative,
             relocatable: HashSet::new(),
             last,
+            counters: [0; 2],
             has_layout: bases.is_some(),
             uninitialised,
             symbols: symbols_in.clone(),
@@ -577,7 +580,15 @@ impl<'a> Pass<'a> {
             pass.widths = found.before;
             if last {
                 for (i, message) in found.errors {
-                    pass.error("E0040", message, stmts[i].loc);
+                    // A width declared with `.a8`, `.i16` and so on that differs from the one that
+                    // arrives is the programmer's say-so (ca65 takes it without a word), so the
+                    // declared one is used and it is a warning. Two paths arriving with different
+                    // widths and no declaration is a real ambiguity, so that stays an error.
+                    if message.contains("` there says ") {
+                        pass.warning("W0040", message, stmts[i].loc);
+                    } else {
+                        pass.error("E0040", message, stmts[i].loc);
+                    }
                 }
             }
         }
@@ -913,6 +924,7 @@ impl<'a> Pass<'a> {
     fn emit(&mut self, bytes: &[u8], loc: Loc) {
         let mut advance = bytes.len() as i64;
         self.block_bytes += bytes.len();
+        self.counters[0] += bytes.len() as i64;
         if self.object {
             self.secs[self.cur].bytes.extend_from_slice(bytes);
         } else if self.asar {
@@ -1047,6 +1059,7 @@ impl<'a> Pass<'a> {
             ),
             Item::Mapper(mapper) => self.mapper = *mapper,
             Item::BankCheck(check) => self.bank_check = *check,
+            Item::ResetCounter(which) => self.counters[usize::from(*which)] = 0,
             Item::OptimizeDp(v) => self.opt_dp = *v,
             Item::OptimizeAddress(v) => self.opt_addr = *v,
             Item::DpBase(v) => self.dp_base = *v,
@@ -1076,6 +1089,10 @@ impl<'a> Pass<'a> {
                         fill: self.free_byte,
                     },
                 ));
+                // asar counts the block's RATS tag (8 bytes) and the block itself.
+                let used = self.free_in.len.get(id).copied().unwrap_or(0) as i64;
+                self.counters[0] += 8;
+                self.counters[1] += 8 + used;
                 let pos = self.free_in.pos.get(id).copied().unwrap_or(0x8000);
                 if pos < 0 {
                     if self.last {
@@ -1169,6 +1186,9 @@ impl<'a> Pass<'a> {
                     for piece in pieces {
                         match piece {
                             MessagePiece::Text(t) => text.push_str(t),
+                            MessagePiece::Counter(which) => {
+                                text.push_str(&self.counters[usize::from(*which)].to_string());
+                            }
                             MessagePiece::Number(expr, radix, digits) => {
                                 // A number that cannot be worked out here (a function this
                                 // assembler does not have) is shown as `?`, not an error.

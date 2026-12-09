@@ -15,6 +15,8 @@ An assembler for the WDC 65C816 (and the 65C02 and NMOS 6502 it descends from), 
   same bytes; the encoded programs are run on the [`m65c816`](https://crates.io/crates/m65c816)
   emulator. gilyon's 256 KiB SNES CPU test ROM (68,000 lines) is byte-identical to `ca65` + `ld65`'s, with the
   project's own `lorom.cfg` as the memory layout.
+* **Reads ca65's and asar's languages as well as its own**, so existing code can move over: libSFX's
+  Template builds to a ROM byte-identical to `ca65` + `ld65`, and asar's own test suite passes.
 * A disassembler, a formatter and a language server come with it.
 
 ```sh
@@ -96,11 +98,12 @@ shifts, `+ -`, `* /`, unary.
 | `.macro name a, b` … `.endm` | textual macros: `name 1, 2` or `.name 1, 2`; `@labels` inside are private to each call |
 | `.rept n` … `.endr` | repeat |
 | `.struct S` … `.endstruct` | `x: .word`, `y: .byte`, `.ds 4`; defines `S::x` and `S::size` |
-| `.enum E` … `.endenum` | `a`, `b = 5`; defines `E::a` and `E::count` |
+| `.enum E` … `.endenum` | `a`, `b = 5`, one to a line, indented or not; defines `E::a` and `E::count` |
+| `.scope NAME` … `.endscope`, `.proc NAME` … `.endproc` | ca65's scopes: names defined inside are `NAME::x` from outside, and an inner name is found from within, then the scope around it, out to the top (`::x` is the top one). A scope may nest, may have no name, and cannot be opened twice. A `.proc` is a scope whose name is also a label at its start |
 | `.segment "NAME"`, `.code`, `.data`, `.rodata`, `.zeropage`, `.bss` | switch segment: placed by `--config`, or without one by its own `.org` |
 | `name .set expr`, `name := expr` | a symbol that can be set again (its value must be known while reading) |
 | `.define NAME text`, `.define NAME(a, b) text`, `.undef NAME` | ca65's token macros: the name is replaced by the text (arguments in parentheses, or separated by commas to the end of the line); `.define NAME =` makes a word mean `=` (`carry equ 1`) |
-| `.ident`, `.concat`, `.string`, `.sprintf`, `.strlen`, `.left`, `.right`, `.mid`, `.tcount`, `.blank`, `.xmatch`, `.match`, `.defined`, `.const`, `.lobyte`..`.hiword` | ca65's pseudo-functions, done on the tokens of a line before it is read (`{...}` keeps a list together); `.and .or .not .bitand .bitor .bitxor .bitnot .mod .shl .shr` are the keyword operators |
+| `.ident`, `.concat`, `.string`, `.sprintf`, `.strlen`, `.strat`, `.left`, `.right`, `.mid`, `.tcount`, `.blank`, `.xmatch`, `.match`, `.defined`, `.const`, `.lobyte`..`.hiword` | ca65's pseudo-functions, done on the tokens of a line before it is read (`{...}` keeps a list together); `.and .or .not .bitand .bitor .bitxor .bitnot .mod .shl .shr` are the keyword operators |
 | `.ifblank`, `.ifnblank`, `.ifconst`, `.exitmacro`, `.repeat n, i` | as in ca65; a macro call may leave out its last arguments |
 | `:` and `:+`, `:-`, `:++`... | ca65's unnamed labels |
 | `.res n[, fill]`, `.error "text"`, `.local a, b` | as in ca65 (`.local` names are private to each macro call) |
@@ -221,10 +224,9 @@ address, bytes and source.
 
 `--cpu 6502|65c02|65c816` refuses instructions the CPU does not have. `-D NAME[=value]` defines a
 constant, `-I dir` adds an include directory, `--error-format short` prints one line per error.
+`skip n` moves on without writing (the ROM keeps what it had there).
 
 ## asar dialect
-
-`skip n` moves on without writing (the ROM keeps what it had there). `examples/rotozoom/` is a rotating, zooming texture with colour cycling, in native syntax and in asar's (the two build to the same bytes; `tests/examples.rs` runs it on the CPU model and checks every pixel against a model). `examples/build-disk.sh` builds every example and puts the programs on a ProDOS disk image for an Apple IIgs emulator (`examples/prodos.py` writes the volume; `-i disk.po` adds them to a copy of a bootable disk). `examples/3dcube/` holds one program, a 3D wireframe cube for the Apple IIgs, in ca65's syntax and in asar's. The real `ca65`/`ld65` and `asar` build them to the same bytes as this assembler does (`tests/examples.rs` keeps ours the same).
 
 `--asar` reads asar's language and patches a ROM the way asar does (`Options::rom` is the ROM to
 patch; `Assembly::rom` is the result, and `build` writes it). Supported: directives without a dot,
@@ -235,8 +237,10 @@ labels, `struct`/`extends`/`sizeof`, character tables (`'a' = $01`), the memory 
 crossing checks, the optimizer settings (`optimize dp`/`address`, `dpbase`, `bank`), `read1()` and
 the other ROM functions, and free space (`freecode`, `freedata`, `autoclean`, `prot`, RATS tags,
 `incbin file -> label`), `arch spc700`/`superfx`/`65816`, `spcblock` and `arch spc700-inline`,
-`warn` and `print` (with `dec`, `hex` and `bin`), and `warnings push`/`pull`/`disable`/`enable`. Not
-supported: `table` files. (`spcblock ... custom` is checked and refused as asar does, which has not
+`warn` and `print` (with `dec`, `hex` and `bin`), `warnings push`/`pull`/`disable`/`enable`,
+`table "file"[,ltr|rtl]` (a character the file does not mention keeps its ASCII value) and the
+floating point functions (`sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `log`, `log2`, `log10`, `sqrt`;
+a result is cut off to a whole number like a C cast). (`spcblock ... custom` is checked and refused as asar does, which has not
 built it yet.)
 
 asar's own test suite is the check (`tests/asar_corpus.rs`, run with `ASAR_TESTS_DIR` pointing at a
@@ -272,6 +276,27 @@ is read as asar, which goes by how the number is written (`$12` is short, `$0012
 long); `.b` and `.w` after the mnemonic force either. A Super FX `move` picks `ibt` or `iwt`, `lms` or
 `lm` the same way. In an asar patch, `spcblock` writes the SPC upload blocks (a length and an address, then
 code that runs at that address). The disassembler, formatter and language server know the 65816 only.
+
+## Examples
+
+`examples/` has programs for the Apple IIgs's Super Hi-Res screen, each written in the three
+languages this assembler reads (the real `ca65`/`ld65` and `asar` build the same programs to the same
+bytes, and `tests/examples.rs` keeps ours equal and runs them on a CPU model):
+
+* `3dcube/`: a rotating 3D wireframe cube. The native version has a `.struct` for the direct page,
+  macros for a rotation, the perspective and the wait for the screen, and tables made by `.repeat`;
+  the asar version uses a `struct`, macros, `function`s, `for` loops, a `namespace`, `assert` and
+  `print`, and builds its sine table from `sin()`.
+* `3dsolid/`: the same with filled, back-face-culled faces, written the same ways.
+* `rotozoom/`: a rotating, zooming texture with colour cycling, with the sine table, the rainbow and
+  the font worked out while assembling. The test checks every pixel against a model.
+* `banner/`: a text-mode program that prints three messages. Native and ca65 use `.scope`, `.proc`,
+  `.enum`, `.concat`, `.sprintf` and `.strat`; asar uses a `table` file (so a string is plain text
+  with the Apple II's high bit set), a `namespace`, a `struct` and defines inside strings.
+
+`examples/build-disk.sh` builds every program and puts them on a ProDOS disk image for an emulator
+as system files (`NAME.N.SYSTEM` native, `.A.` asar, `.C.` ca65); `examples/prodos.py` writes the
+volume, and `-i disk.po` adds them to a copy of a bootable disk.
 
 ## Differences from other assemblers
 

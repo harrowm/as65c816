@@ -46,10 +46,41 @@ const MAX_DEPTH: usize = 64;
 
 /// The pseudo-functions done here.
 const FUNCTIONS: &[&str] = &[
-    "ident", "concat", "string", "sprintf", "left", "right", "mid", "tcount", "blank", "xmatch",
-    "match", "defined", "def", "const", "strlen", "lobyte", "hibyte", "bankbyte", "loword",
+    "ident",
+    "concat",
+    "string",
+    "sprintf",
+    "left",
+    "right",
+    "mid",
+    "tcount",
+    "blank",
+    "xmatch",
+    "match",
+    "defined",
+    "def",
+    "const",
+    "strlen",
+    "strat",
+    "lobyte",
+    "hibyte",
+    "bankbyte",
+    "loword",
     "hiword",
+    "max",
+    "min",
+    "sizeof",
+    "bank",
+    "addrsize",
+    "ismnemonic",
+    "ismnem",
+    "definedmacro",
+    "ref",
+    "referenced",
 ];
+
+/// The pseudo-variables: a dot word that stands for a number and takes no arguments.
+const VARIABLES: &[&str] = &["version", "time", "cpu", "asize", "isize"];
 
 /// A keyword operator, as the symbols the expression parser knows.
 fn operator(name: &str) -> Option<&'static str> {
@@ -92,7 +123,9 @@ pub(super) fn is_text_level(text: &str) -> bool {
     toks.iter().any(|t| match t.kind {
         SyntaxKind::DotIdent => {
             let n = t.text[1..].to_ascii_lowercase();
-            FUNCTIONS.contains(&n.as_str()) || operator(&n).is_some()
+            FUNCTIONS.contains(&n.as_str())
+                || VARIABLES.contains(&n.as_str())
+                || operator(&n).is_some()
         }
         SyntaxKind::Error => t.text == "{",
         _ => false,
@@ -503,6 +536,9 @@ impl Lowerer<'_> {
                     } else if let Some(op) = operator(&name) {
                         out.extend(tokens(op));
                         i += 1;
+                    } else if VARIABLES.contains(&name.as_str()) {
+                        out.extend(number_tokens(self.ca_variable(&name)));
+                        i += 1;
                     } else {
                         out.push(t.clone());
                         i += 1;
@@ -632,6 +668,17 @@ impl Lowerer<'_> {
                 let s = unquote(&args[0]).ok_or_else(|| "`.strlen` needs a string".to_string())?;
                 Ok(number_tokens(s.chars().count() as i64))
             }
+            "strat" => {
+                need(2)?;
+                let s = unquote(&args[0]).ok_or_else(|| "`.strat` needs a string".to_string())?;
+                let at = usize::try_from(self.ca_number(&args[1], ".strat")?)
+                    .map_err(|_| "`.strat` needs an index of 0 or more".to_string())?;
+                let c = s
+                    .chars()
+                    .nth(at)
+                    .ok_or_else(|| format!("`.strat`: the string has no character {at}"))?;
+                Ok(number_tokens(i64::from(u32::from(c))))
+            }
             "tcount" => {
                 need(1)?;
                 Ok(number_tokens(words(&args[0]).len() as i64))
@@ -710,7 +757,87 @@ impl Lowerer<'_> {
                 }));
                 Ok(out)
             }
+            "max" | "min" => {
+                need(2)?;
+                // Whichever is larger (or smaller): a + (b - a) * (b > a), with each written out.
+                let (a, b) = (render(&args[0]), render(&args[1]));
+                let cmp = if name == "max" { ">" } else { "<" };
+                Ok(tokens(&format!(
+                    "(({a}) + ((({b}) - ({a})) * (({b}) {cmp} ({a}))))"
+                )))
+            }
+            "sizeof" => {
+                need(1)?;
+                let text: String = words(&args[0]).iter().map(|t| t.text.as_str()).collect();
+                let size = format!("{text}::size");
+                if self.known.contains(&self.scoped(&size)) {
+                    Ok(tokens(&size))
+                } else {
+                    Err(format!(
+                        "`.sizeof`: `{text}` is not a struct (only structs have a size here)"
+                    ))
+                }
+            }
+            "bank" => {
+                need(1)?;
+                let mut out = tokens("^(");
+                out.extend(args[0].iter().cloned());
+                out.push(Tk::new(SyntaxKind::RParen, ")"));
+                Ok(out)
+            }
+            // How many bytes an address takes: one for a value below $100, three above $FFFF, and
+            // two otherwise (and for anything not known yet).
+            "addrsize" => {
+                need(1)?;
+                let size = match self.ca_value(&render(&args[0])) {
+                    Some(v) if (0..0x100).contains(&v) => 1,
+                    Some(v) if v > 0xFFFF => 3,
+                    _ => 2,
+                };
+                Ok(number_tokens(size))
+            }
+            "ismnemonic" | "ismnem" => {
+                need(1)?;
+                let text: String = words(&args[0]).iter().map(|t| t.text.as_str()).collect();
+                Ok(truth(self.arch.has_mnemonic(&text)))
+            }
+            "ref" | "referenced" => {
+                need(1)?;
+                let text: String = words(&args[0]).iter().map(|t| t.text.as_str()).collect();
+                Ok(truth(self.was_referenced(&text)))
+            }
+            "definedmacro" => {
+                need(1)?;
+                let text: String = words(&args[0]).iter().map(|t| t.text.as_str()).collect();
+                Ok(truth(self.macros.contains_key(&text.to_ascii_lowercase())))
+            }
             _ => Err(format!("`.{name}` is not supported")),
+        }
+    }
+
+    /// Has an expression before this point used the name? (ca65 answers `.referenced` the same
+    /// way: only for what has been seen so far.)
+    pub(super) fn was_referenced(&mut self, name: &str) -> bool {
+        let scoped = self.scoped(name);
+        let resolved = self.in_scope_ref(&scoped);
+        resolved.split('\u{2}').any(|part| self.used.contains(part))
+    }
+
+    /// The value of a pseudo-variable.
+    fn ca_variable(&self, name: &str) -> i64 {
+        match name {
+            // What ca65 2.18 gives for these.
+            "version" => 0x0320,
+            "time" => std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0)),
+            "asize" => self.asize,
+            "isize" => self.isize,
+            _ => match self.cpu {
+                CpuLevel::Nmos6502 => 0x02,
+                CpuLevel::Cmos65C02 => 0x1a,
+                _ => 0x3a,
+            },
         }
     }
 
@@ -806,8 +933,12 @@ impl Lowerer<'_> {
             SyntaxKind::DotIdent => {
                 let n = t.text[1..].to_ascii_lowercase();
                 FUNCTIONS.contains(&n.as_str())
+                    || VARIABLES.contains(&n.as_str())
                     || operator(&n).is_some()
-                    || matches!(n.as_str(), "ifblank" | "ifnblank" | "ifconst")
+                    || matches!(
+                        n.as_str(),
+                        "ifblank" | "ifnblank" | "ifconst" | "ifref" | "ifnref"
+                    )
             }
             SyntaxKind::Error => t.text == "{",
             _ => false,
@@ -833,11 +964,19 @@ impl Lowerer<'_> {
                 && toks[f].kind == SyntaxKind::DotIdent
             {
                 let n = toks[f].text[1..].to_ascii_lowercase();
-                if matches!(n.as_str(), "ifblank" | "ifnblank" | "ifconst") {
+                if matches!(
+                    n.as_str(),
+                    "ifblank" | "ifnblank" | "ifconst" | "ifref" | "ifnref"
+                ) {
                     let rest = this.ca_expand(&toks[f + 1..], &defs, 0)?;
                     let value = match n.as_str() {
                         "ifblank" => words(&rest).is_empty(),
                         "ifnblank" => !words(&rest).is_empty(),
+                        "ifref" | "ifnref" => {
+                            let name: String =
+                                words(&rest).iter().map(|t| t.text.as_str()).collect();
+                            this.was_referenced(&name) == (n == "ifref")
+                        }
                         _ => this.ca_value(&render(&rest)).is_some(),
                     };
                     return Ok(Rewrite::Text(format!(".if {}", i32::from(value))));

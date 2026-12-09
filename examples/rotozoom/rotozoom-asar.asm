@@ -1,6 +1,9 @@
 ; ============================================================================
 ; Apple IIgs 320x200 rotozoomer with colour cycling (asar)
 ; ============================================================================
+
+; Conventional operator priority, as asar 1.90 has it.
+asar 1.90
 ; Assemble directly into a ProDOS BIN file ($06, load address $2000):
 ;   asar rotozoom-asar.asm ROTOZOOM#062000
 ; The 64x64 texture is not stored: the program draws it into RAM at start-up, from a grid of rainbow

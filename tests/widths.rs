@@ -27,6 +27,22 @@ fn run(source: &str) -> (Vec<u8>, Vec<(&'static str, String)>) {
     (out, errors)
 }
 
+/// The one warning of a program that assembles.
+fn warning(source: &str) -> String {
+    let mut loader = MemoryLoader::new();
+    loader.insert("main.s", source.as_bytes());
+    let mut sink = Diagnostics::new();
+    let assembly = assemble("main.s", &loader, &mut sink, &Options::default());
+    assert!(assembly.succeeded(), "should assemble");
+    let found: Vec<_> = sink
+        .iter()
+        .filter(|d| d.severity == Severity::Warning)
+        .collect();
+    assert_eq!(found.len(), 1, "expected one warning");
+    assert_eq!(found[0].code, "W0040");
+    found[0].message.clone()
+}
+
 fn bytes(source: &str) -> Vec<u8> {
     let (out, errors) = run(source);
     assert!(errors.is_empty(), "{errors:?}");
@@ -91,7 +107,9 @@ fn paths_that_disagree_are_an_error_where_the_width_matters() {
 #[test]
 fn a_declaration_settles_a_label_and_every_way_in_must_match() {
     bytes(" sep #$20\n bra l\n rts\nl:\n.a8\n lda #1\n");
-    let message = error(" rep #$20\n bra l\nl:\n.a8\n lda #1\n");
+    // A way in that disagrees with the declaration is a warning, not an error: the programmer's
+    // declaration is taken (as ca65 takes it), and the bytes are those of the declared width.
+    let message = warning(" rep #$20\n bra l\nl:\n.a8\n lda #1\n");
     assert!(
         message.contains("`bra l` arrives at `l`") && message.contains("`.a8`"),
         "{message}"
@@ -191,4 +209,12 @@ fn an_equate_after_a_return_does_not_make_the_next_label_a_continuation() {
         bytes(" rts\nK = 1\nbar: .a8\n lda #$12\n rts\n"),
         [0x60, 0xA9, 0x12, 0x60]
     );
+}
+
+#[test]
+fn a_declared_width_that_differs_from_the_one_arriving_is_a_warning() {
+    // `.a8` after the accumulator was made 16 bits: the declaration wins, with a warning.
+    let (out, errors) = run(" rep #$20\nl:\n.a8\n lda #1\n");
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(out, [0xC2, 0x20, 0xA9, 1]);
 }

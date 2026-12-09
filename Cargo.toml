@@ -1,6 +1,6 @@
 [package]
 name = "as65c816"
-description = "A fully featured assembler for the 65C816 (early development: only instruction encoding so far)"
+description = "An assembler for the 65C816 that reads its own, ca65 and asar syntax: width tracking, a linker, SNES and Apple IIgs output, a disassembler and a language server"
 version = "0.3.0"
 edition = "2024"
 rust-version = "1.96"

@@ -13,7 +13,7 @@ enum Tok {
     Newline,
     #[regex(r";[^\r\n]*", allow_greedy = true)]
     Comment,
-    #[regex(r"[A-Za-z_@][A-Za-z0-9_]*(::[A-Za-z_][A-Za-z0-9_]*)*")]
+    #[regex(r"(::)?[A-Za-z_@][A-Za-z0-9_]*(::[A-Za-z_][A-Za-z0-9_]*)*")]
     Ident,
     #[regex(r"\.+[A-Za-z_][A-Za-z0-9_]*")]
     DotIdent,

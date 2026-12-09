@@ -22,8 +22,21 @@ fn read(dir: &str, name: &str) -> String {
 
 /// Assemble `text`; the bytes from `$2000`, and the messages that were not notes.
 fn build(name: &str, text: &str, options: &Options) -> (Vec<u8>, Vec<String>) {
+    build_with(name, text, &[], options)
+}
+
+/// As [`build`], with other files (an `incsrc`, a `table`) for the source to find.
+fn build_with(
+    name: &str,
+    text: &str,
+    files: &[(&str, String)],
+    options: &Options,
+) -> (Vec<u8>, Vec<String>) {
     let mut loader = MemoryLoader::new();
     loader.insert(name, text.as_bytes());
+    for (file, contents) in files {
+        loader.insert(*file, contents.as_bytes());
+    }
     let mut sink = Diagnostics::new();
     let assembly = assemble(name, &loader, &mut sink, options);
     let messages: Vec<String> = sink
@@ -297,7 +310,15 @@ fn strays(name: &str, source: &str, options: &Options) -> (Vec<u32>, usize) {
         .lines()
         .filter_map(|l| u32::from_str_radix(l.split_whitespace().next()?, 16).ok())
         .collect();
-    let (_, fetched) = run_frames(&image[0x2000..], 60);
+    // (The image starts at its lowest address: $00 with direct-page data, $2000 without.)
+    let lowest = assembly
+        .image
+        .segments()
+        .iter()
+        .map(|s| s.address)
+        .min()
+        .unwrap_or(0) as usize;
+    let (_, fetched) = run_frames(&image[0x2000 - lowest..], 60);
     let strays = fetched.iter().filter(|pc| !starts.contains(pc)).copied();
     (strays.collect(), fetched.len())
 }
@@ -498,4 +519,79 @@ fn the_native_programs_with_their_toml_files_are_the_files_ld65_writes() {
         assert_eq!(actual.len(), asar.len(), "{native}");
         assert_eq!(actual[..], with_bss[..actual.len()], "{native}");
     }
+}
+
+// ---- the banner ---------------------------------------------------------------------------------
+
+/// The layout of the banner (`banner.toml` and `banner.cfg`): the program at $2000, in three segments.
+fn banner_options() -> Options {
+    let mut options = Options::default();
+    options.width_hints = false;
+    options.layout = Some(Layout {
+        areas: vec![Area {
+            name: "MAIN".into(),
+            start: 0x2000,
+            size: 0x8000,
+            ..Default::default()
+        }],
+        segments: vec![
+            ("CODE".into(), "MAIN".into()),
+            ("TEXT".into(), "MAIN".into()),
+            ("RODATA".into(), "MAIN".into()),
+        ],
+        ..Default::default()
+    });
+    options.bank_relative_labels = true;
+    options
+}
+
+/// What the program sends to COUT before it asks ProDOS to QUIT.
+fn banner_output(program: &[u8]) -> Vec<u8> {
+    let mut bus = RamBus::new();
+    bus.memory[0x2000..0x2000 + program.len()].copy_from_slice(program);
+    bus.memory[0xFDED] = 0x60; // COUT: rts
+    bus.memory[0xFFFC] = 0x00;
+    bus.memory[0xFFFD] = 0x20;
+    let mut cpu = Cpu::new();
+    cpu.reset(&mut bus);
+    let mut printed = Vec::new();
+    for _ in 0..100_000 {
+        match cpu.regs.pc {
+            0xFDED => printed.push(cpu.regs.a as u8),
+            0xBF00 => return printed, // the MLI call: QUIT
+            _ => {}
+        }
+        cpu.step(&mut bus);
+    }
+    panic!("the banner did not quit: printed {printed:02X?}");
+}
+
+#[test]
+fn the_banner_is_the_same_program_in_three_dialects_and_prints_its_messages() {
+    let native = read("banner", "banner-as65c816.s");
+    let (from_native, warnings) = build("banner-as65c816.s", &native, &banner_options());
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let (from_ca65, warnings) = build(
+        "banner-ca65.s",
+        &read("banner", "banner-ca65.s"),
+        &banner_options(),
+    );
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let table = read("banner", "apple2.tbl");
+    let (from_asar, warnings) = build_with(
+        "banner-asar.asm",
+        &read("banner", "banner-asar.asm"),
+        &[("apple2.tbl", table)],
+        &asar_options(),
+    );
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(from_native.len(), 101);
+    assert_eq!(from_ca65, from_native);
+    assert_eq!(from_asar[..from_native.len()], from_native[..]);
+    // Each message with the high bit set on every character, and a carriage return after it.
+    let expected: Vec<u8> = ["HELLO FROM AS65C816", "VERSION 0.3", "GOODBYE"]
+        .iter()
+        .flat_map(|m| m.bytes().chain([0x0D]).map(|b| b | 0x80))
+        .collect();
+    assert_eq!(banner_output(&from_native), expected);
 }

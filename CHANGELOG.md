@@ -1,0 +1,55 @@
+# Changelog
+
+## Unreleased
+
+- asar dialect: `table "file"[,ltr|rtl]` character tables, and the floating point functions `sin`,
+  `cos`, `tan`, `asin`/`arcsin`, `acos`/`arccos`, `atan`/`arctan`, `log`, `log2`, `log10`, `sqrt`
+  (a result is cut off to a whole number, as a C cast does).
+- asar dialect: the last six directives. `math pri on|off` and `math round on|off` (left-to-right
+  math is the default, as asar has it; `asar 1.90` or later turns on conventional priority and no
+  rounding in between), `warnpc`, `reset bytes|freespaceuse` with `print bytes` and
+  `print freespaceuse`, `autoclear`, `header` and `includefrom`. The asar examples now say
+  `asar 1.90`.
+- ca65 language: more of the directives. `.addr`, `.byt`, `.dword`, `.asciiz`, `.dbyt`,
+  `.lobytes`/`.hibytes`/`.bankbytes`, `.charmap` with `.pushcharmap`/`.popcharmap`, `.out`,
+  `.warning`, `.fatal`, `.pushcpu`/`.popcpu`, `.pushseg`/`.popseg`, the `.ifp...` CPU tests,
+  `.tag` and `.union`, `.delmacro`, `.mac`, `.end`, `.macpack`; the functions `.max`, `.min`,
+  `.sizeof`, `.bank`, `.addrsize`, `.ismnemonic`, `.definedmacro`, `.ref`/`.referenced` with
+  `.ifref`/`.ifnref`; the pseudo-variables `.cpu`,
+  `.version`, `.time`, `.paramcount`, `.asize`, `.isize`. Listing and linker directives are accepted and ignored.
+- ca65 language: `.scope`/`.endscope` and `.proc`/`.endproc` (nested, unnamed, `::name` for the top
+  level), `.strat`, and `.enum` members that are indented or not.
+- asar dialect: the registers `a`, `x`, `y` and `s` are never read as labels inside a `namespace`.
+- Examples: the cubes are rewritten to use each language's own features (same bytes as before), and
+  a new `banner` shows scopes, procs and a `table` file, in all three languages.
+- The crate description is no longer "early development".
+
+## 0.3.0 (2026-12-08)
+
+- **ca65's text-level language:** `.define` (with parameters), pseudo-functions (`.sprintf`, `.mid`,
+  `.tcount`, `.xmatch`, ...), keyword operators, unnamed labels, `.repeat n, i`, `.exitmacro`, `{...}`
+  macro arguments. libSFX's Template builds to a ROM byte-identical to ca65 + ld65.
+- **Linker and layout:** `run` (load and run addresses), `define` (`__SEG_LOAD__`, `__SEG_RUN__`,
+  `__SEG_SIZE__`), `bss` (a segment kept out of the image); `-U` / `--auto-import`; an unused import is
+  no longer an error. A macro's `@local` arguments resolve in the caller's scope.
+- **Register widths** follow basic blocks: a label reached by a branch takes the width the branch
+  had, and E0040 says when it cannot be known.
+- **Examples:** a wireframe cube, a solid cube and a rotozoomer in native, ca65 and asar syntax;
+  `examples/build-disk.sh` makes a ProDOS disk of launchable system files.
+- `Area` and `Layout` gained public fields (`define`, `runs`, `defines`, `uninitialised`); construct
+  them with `..Default::default()`.
+
+## 0.2.0 (2026-12-08)
+
+- Apple IIgs OMF load files (`link_omf`, `--omf-*`, SUPER and compact relocations).
+- Separate compilation: object files, a linker, `build --object`, `link`.
+- asar dialect: defines, `if`/`while`/`for`, macros, functions, namespaces, structs, free space, the
+  ROM functions, `warn` and `print`; every test in asar's suite passes (94 of 94).
+- SPC700 and Super FX (`arch`, `spcblock`, `spc700-inline`), with a disassembler, formatter and
+  language server for them.
+- Klaus Dormann's 6502 test and gilyon's SNES CPU test ROM assemble byte-identically to ca65.
+
+## 0.1.0 and earlier
+
+- The 65C816, 65C02 and 6502 instruction sets, register-width tracking, the disassembler, formatter
+  and language server, SNES output.

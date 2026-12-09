@@ -322,6 +322,10 @@ impl Lowerer<'_> {
 
     /// What a name in an expression may mean: in the namespace, else global.
     pub(super) fn asar_ref(&self, raw: &str) -> String {
+        // The registers (`asl a`, `lda ($10),y`) are never labels, whatever namespace is open.
+        if matches!(raw.to_ascii_lowercase().as_str(), "a" | "x" | "y" | "s") {
+            return raw.to_string();
+        }
         let dots = raw.chars().take_while(|c| *c == '.').count();
         let name = &raw[dots..];
         let base = match dots {
@@ -1076,6 +1080,77 @@ impl Lowerer<'_> {
                 self.flush(ctx, current);
                 return self.asar_spc_inline_word(&word, rest, loc);
             }
+            "table" if !rest.starts_with([':', '=']) && !rest.is_empty() => {
+                self.flush(ctx, current);
+                self.asar_table(ctx, rest, loc);
+                return;
+            }
+            "reset" => {
+                self.flush(ctx, current);
+                let which = match rest.trim().to_ascii_lowercase().as_str() {
+                    "bytes" => false,
+                    "freespaceuse" => true,
+                    _ => {
+                        self.error(
+                            "E0003",
+                            "unknown variable (`reset` takes `bytes` or `freespaceuse`)",
+                            Some(loc),
+                        );
+                        return;
+                    }
+                };
+                self.stmts.push(Stmt {
+                    loc,
+                    item: Item::ResetCounter(which),
+                });
+                return;
+            }
+            "math" => {
+                // Takes effect for what follows, so what came before is lowered first.
+                self.flush(ctx, current);
+                let words: Vec<String> = rest
+                    .split_whitespace()
+                    .map(str::to_ascii_lowercase)
+                    .collect();
+                let on = match words.get(1).map(String::as_str) {
+                    Some("on") => true,
+                    Some("off") => false,
+                    _ => {
+                        self.error(
+                            "E0003",
+                            "`math` takes `on` or `off` after `pri` or `round`",
+                            Some(loc),
+                        );
+                        return;
+                    }
+                };
+                match words.first().map(String::as_str) {
+                    Some("pri") if words.len() == 2 => self.math_pri = on,
+                    Some("round") if words.len() == 2 => self.math_round = on,
+                    _ => self.error(
+                        "E0003",
+                        "`math` takes `pri` or `round`, then `on` or `off`",
+                        Some(loc),
+                    ),
+                }
+                return;
+            }
+            // Headers are found by the file itself; asar only notes that this is not needed.
+            "header" if rest.is_empty() => return,
+            "warnpc" => {
+                // `warnpc x` is `assert pc() <= x`, as asar's own notice says.
+                self.flush(ctx, current);
+                let text = format!("assert pc() <= {rest}");
+                return self.asar_statement(ctx, &text, line, current, depth + 1);
+            }
+            "includefrom" => {
+                // Only says which file is the main one; the file is read on its own as well.
+                return;
+            }
+            "autoclear" => {
+                let text = format!("autoclean {rest}");
+                return self.asar_statement(ctx, &text, line, current, depth + 1);
+            }
             "warnings" | "check" | "asar" | "warn" | "print" | "includeonce" | "pushtable"
             | "pulltable" | "cleartable" => {
                 if matches!(word.as_str(), "pushtable" | "pulltable" | "cleartable") {
@@ -1095,7 +1170,22 @@ impl Lowerer<'_> {
                     .split_whitespace()
                     .map(str::to_ascii_lowercase)
                     .collect();
-                if word == "warnings" {
+                if word == "asar" {
+                    // `asar 1.90` (or 1.9.0) and later: priority math, no rounding in between.
+                    let mut parts = rest.trim().split('.');
+                    let major = parts.next().and_then(|p| p.parse::<u32>().ok());
+                    let (second, third) = (parts.next(), parts.next());
+                    let new = match (second, third) {
+                        (Some(m), None) => m.parse::<u32>().is_ok_and(|n| n >= 90),
+                        (Some(m), Some(_)) => m.parse::<u32>().is_ok_and(|n| n >= 9),
+                        _ => false,
+                    };
+                    if major == Some(1) && new {
+                        self.flush(ctx, current);
+                        self.default_math_pri = true;
+                        self.default_math_round_off = true;
+                    }
+                } else if word == "warnings" {
                     self.asar_warnings(&words, ctx, current, loc);
                 } else if matches!(word.as_str(), "warn" | "print") {
                     self.flush(ctx, current);
@@ -1269,11 +1359,7 @@ impl Lowerer<'_> {
                 // `#=`: the value of an expression, now.
                 self.flush(ctx, current);
                 let text = self.expand_defines(value, 0);
-                let fractional = text
-                    .as_bytes()
-                    .windows(3)
-                    .any(|w| w[0].is_ascii_digit() && w[1] == b'.' && w[2].is_ascii_digit());
-                if fractional && let Some(f) = crate::expr::eval_float(&text) {
+                if let Some(f) = self.float_math(&text) {
                     self.defines.insert(name.to_string(), f.to_string());
                 } else if let Some(n) = self.asar_eval(ctx.id, line, &text) {
                     self.defines.insert(name.to_string(), n.to_string());
@@ -1544,6 +1630,62 @@ impl Lowerer<'_> {
     }
 
     /// `warnings push|pull|disable Wname|enable Wname`.
+    /// `table "file"[,ltr|rtl]`: replace the character table with the one in a file. A left-to-right
+    /// file has lines `c=41`, a right-to-left one `41=c` (the value is hex, with no prefix). A
+    /// character the file does not mention keeps its ASCII value.
+    fn asar_table(&mut self, ctx: &Ctx, rest: &str, loc: Loc) {
+        let (name, order) = match rest.rsplit_once(',') {
+            Some((n, o)) if matches!(o.trim().to_ascii_lowercase().as_str(), "ltr" | "rtl") => {
+                (n, o.trim().to_ascii_lowercase())
+            }
+            _ => (rest, "ltr".to_string()),
+        };
+        let name = name.trim().trim_matches('"');
+        let Ok(loaded) = self.loader.load(name, Some(&ctx.name)) else {
+            self.error(
+                "E0003",
+                format!("cannot read the table file `{name}`"),
+                Some(loc),
+            );
+            return;
+        };
+        let text = String::from_utf8_lossy(&loaded.bytes).into_owned();
+        let mut table = HashMap::new();
+        for line in text.lines() {
+            let line = line.trim_end_matches('\r');
+            if line.trim().is_empty() {
+                continue;
+            }
+            let (hex, ch) = if order == "rtl" {
+                match line.split_once('=') {
+                    Some((h, c)) => (h.trim(), c.chars().next()),
+                    None => ("", None),
+                }
+            } else {
+                let mut cs = line.chars();
+                let c = cs.next();
+                match (c, cs.as_str().strip_prefix('=')) {
+                    (Some(c), Some(h)) => (h.trim(), Some(c)),
+                    _ => ("", None),
+                }
+            };
+            match (ch, i64::from_str_radix(hex, 16)) {
+                (Some(c), Ok(v)) => {
+                    table.insert(c, v);
+                }
+                _ => {
+                    self.error(
+                        "E0003",
+                        format!("bad line in the table file: `{line}`"),
+                        Some(loc),
+                    );
+                    return;
+                }
+            }
+        }
+        self.char_table = table;
+    }
+
     fn asar_warnings(&mut self, words: &[String], ctx: &mut Ctx, current: &str, loc: Loc) {
         let name = |w: Option<&String>| {
             let w = w.map(String::as_str).unwrap_or_default();
@@ -1596,6 +1738,10 @@ impl Lowerer<'_> {
                 continue;
             }
             let lower = arg.to_ascii_lowercase();
+            if matches!(lower.as_str(), "bytes" | "freespaceuse") {
+                pieces.push(MessagePiece::Counter(lower == "freespaceuse"));
+                continue;
+            }
             let call = ["hex", "dec", "bin", "double"].iter().find_map(|f| {
                 let inner = lower.strip_prefix(f)?.trim_start().strip_prefix('(')?;
                 let inner = inner.strip_suffix(')')?;

@@ -242,6 +242,8 @@ pub(crate) enum Item {
     Mapper(crate::rom::Mapper),
     /// asar's `check bankcross`: `None` (off), the full banks, or the half banks.
     BankCheck(Option<bool>),
+    /// asar's `reset bytes` (false) and `reset freespaceuse` (true).
+    ResetCounter(bool),
     /// asar's `optimize dp` (0 none, 1 ram, 2 always) and `optimize address` (0 default, 1 ram,
     /// 2 mirrors), `dpbase`, and `bank` (-1 auto, 0x100 noassume).
     OptimizeDp(u8),
@@ -342,6 +344,8 @@ pub(crate) fn lower(
         macros: HashMap::new(),
         conds: Vec::new(),
         scope: String::new(),
+        scope_path: Vec::new(),
+        anon_scopes: 0,
         anonymous: HashMap::new(),
         probes,
         cache,
@@ -357,6 +361,10 @@ pub(crate) fn lower(
         fill_pattern: vec![0],
         pad_pattern: vec![0],
         once: HashSet::new(),
+        math_pri: false,
+        math_round: false,
+        default_math_pri: false,
+        default_math_round_off: false,
         ns_list: Vec::new(),
         ns_nested: false,
         ns_saved: Vec::new(),
@@ -364,6 +372,15 @@ pub(crate) fn lower(
         sublabels: Vec::new(),
         asar_structs: HashMap::new(),
         char_table: HashMap::new(),
+        cpu: CpuLevel::W65C816,
+        ended: false,
+        used: HashSet::new(),
+        asize: 8,
+        isize: 8,
+        in_macpack: false,
+        segment: None,
+        cpu_stack: Vec::new(),
+        seg_stack: Vec::new(),
         macro_rest: Vec::new(),
         warn_stack: Vec::new(),
         warn_off: Vec::new(),
@@ -565,6 +582,10 @@ struct Lowerer<'a> {
     conds: Vec<Cond>,
     /// The scope of `@local` names: the last global label, plus a suffix inside macro expansions.
     scope: String,
+    /// ca65's `.scope` and `.proc`: the names of the ones that are open, outermost first, and how
+    /// many unnamed ones there have been.
+    scope_path: Vec<String>,
+    anon_scopes: usize,
     /// asar's anonymous labels: how many of each (`+`, `--`, ...) have been defined so far.
     anonymous: HashMap<String, usize>,
     /// Addresses found by the last round of assembling, for `.if` and friends that ask for `*`.
@@ -596,6 +617,11 @@ struct Lowerer<'a> {
     pad_pattern: Vec<u8>,
     /// Files that said `includeonce`.
     once: HashSet<String>,
+    /// asar's `math pri` and `math round` (and what `asar 1.90` makes the default).
+    math_pri: bool,
+    math_round: bool,
+    default_math_pri: bool,
+    default_math_round_off: bool,
     /// asar's namespaces (`namespace a`, nested or not), those `pushns` saved, and the last label
     /// at each depth of `.sub` labels.
     ns_list: Vec<String>,
@@ -609,6 +635,20 @@ struct Lowerer<'a> {
     cur_struct: Option<asar::AsarStruct>,
     /// asar's character table (`'a' = $01`), and the ones `pushtable` saved.
     char_table: HashMap<char, i64>,
+    /// The CPU and segment now, and those saved by `.pushcpu` and `.pushseg`.
+    cpu: CpuLevel,
+    /// `.end` has been read.
+    ended: bool,
+    /// Names used in an expression so far (what `.referenced` asks).
+    used: HashSet<String>,
+    /// The register widths as ca65 follows them while reading: 8 or 16.
+    asize: i64,
+    isize: i64,
+    /// A `.macpack` is being read.
+    in_macpack: bool,
+    segment: Option<String>,
+    cpu_stack: Vec<CpuLevel>,
+    seg_stack: Vec<Option<String>>,
     table_stack: Vec<HashMap<char, i64>>,
     /// The extra arguments (`...`) of the macros being run.
     macro_rest: Vec<Vec<String>>,
@@ -652,6 +692,15 @@ pub enum MessagePiece {
     /// A number: in this radix (2, 10 or 16; 0 is a decimal fraction), at least this many digits
     /// (or this many places).
     Number(Expr, u32, usize),
+    /// asar's `bytes` (false) or `freespaceuse` (true): how much has been written so far.
+    Counter(bool),
+}
+
+/// Is there a decimal point in a number of the text (`0.5`)?
+fn has_decimal_point(text: &str) -> bool {
+    text.as_bytes()
+        .windows(3)
+        .any(|w| w[0].is_ascii_digit() && w[1] == b'.' && w[2].is_ascii_digit())
 }
 
 fn is_expr(kind: SyntaxKind) -> bool {
@@ -685,11 +734,37 @@ fn canonical_directive(text: &str) -> String {
     let name = lower.strip_prefix('.').unwrap_or(&lower);
     match name {
         "incsrc" => ".include".to_string(),
+        // ca65's other names for the data directives.
+        "addr" => ".word".to_string(),
+        "byt" => ".byte".to_string(),
+        "dword" => ".dd".to_string(),
+        "mac" => ".macro".to_string(),
+        "delmac" => ".delmacro".to_string(),
         "repeat" => ".rept".to_string(),
         "endrepeat" | "endrep" => ".endr".to_string(),
         "endmac" => ".endmacro".to_string(),
         "exitmac" => ".exitmacro".to_string(),
         _ => format!(".{name}"),
+    }
+}
+
+/// `.paramcount` in a macro body: how many arguments the call gave.
+fn replace_paramcount(text: &str, count: usize) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(at) = rest.to_ascii_lowercase().find(".paramcount") {
+        out.push_str(&rest[..at]);
+        out.push_str(&count.to_string());
+        rest = &rest[at + ".paramcount".len()..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn num(value: i64) -> Expr {
+    Expr::Num {
+        value,
+        digits: None,
     }
 }
 
@@ -807,10 +882,12 @@ impl Lowerer<'_> {
             }
             SyntaxKind::Label => {
                 let name = first_significant(node)?.text().to_string();
+                let qualified = self.in_scope(&name);
                 if !name.starts_with('@') && !name.starts_with("__anon") {
-                    self.scope = name.clone(); // `@local` names belong to the last global label
+                    self.scope = qualified.clone(); // `@local` names belong to the last global label
                 }
                 let name = self.scoped(&name);
+                let name = self.in_scope(&name);
                 self.known.insert(name.clone());
                 Some(Item::Label(name))
             }
@@ -823,15 +900,28 @@ impl Lowerer<'_> {
                 let name = if self.cache.asar {
                     self.asar_define_label(first.text(), false, false)
                 } else {
-                    self.scoped(first.text())
+                    let scoped = self.scoped(first.text());
+                    self.in_scope(&scoped)
                 };
                 let op = words.next()?;
                 let mutable =
                     op.kind() == SyntaxKind::ColonEq || op.text().eq_ignore_ascii_case(".set");
                 self.assign(name, &node.children().next()?, mutable, loc)
             }
-            SyntaxKind::Instruction => self.instruction(node, loc),
-            SyntaxKind::Directive => self.directive(node, loc, current),
+            SyntaxKind::Instruction => {
+                self.follow_widths(node);
+                self.instruction(node, loc)
+            }
+            SyntaxKind::Directive => {
+                let item = self.directive(node, loc, current);
+                // What `.pushcpu` and `.pushseg` will save.
+                match &item {
+                    Some(Item::Cpu(level)) => self.cpu = *level,
+                    Some(Item::Segment(name)) => self.segment = Some(name.clone()),
+                    _ => {}
+                }
+                item
+            }
             // An ErrorNode: already reported by the parser.
             _ => None,
         }
@@ -906,6 +996,42 @@ impl Lowerer<'_> {
         }
     }
 
+    /// A name defined now, with the open `.scope`s in front of it (`Outer::Inner::name`). Cheap
+    /// locals and the unnamed-label names are left alone, and a leading `::` means the outermost.
+    fn in_scope(&self, name: &str) -> String {
+        if let Some(bare) = name.strip_prefix("::") {
+            return bare.to_string();
+        }
+        if self.scope_path.is_empty() || name.starts_with('@') || name.contains('\u{1}') {
+            return name.to_string();
+        }
+        format!("{}::{name}", self.scope_path.join("::"))
+    }
+
+    /// What a name used now may mean: in the innermost `.scope`, in the one around it, and so on out
+    /// to the top. A name already defined in one of them is that one; one that is not yet (it may
+    /// come later) is each of them in turn, innermost first.
+    fn in_scope_ref(&self, name: &str) -> String {
+        if let Some(bare) = name.strip_prefix("::") {
+            return bare.to_string();
+        }
+        if self.scope_path.is_empty() || name.starts_with('@') || name.contains('\u{1}') {
+            return name.to_string();
+        }
+        let mut candidates: Vec<String> = (1..=self.scope_path.len())
+            .rev()
+            .map(|k| format!("{}::{name}", self.scope_path[..k].join("::")))
+            .collect();
+        candidates.push(name.to_string());
+        if let Some(found) = candidates
+            .iter()
+            .find(|c| self.known.contains(*c) || self.alias.contains_key(*c))
+        {
+            return found.clone();
+        }
+        candidates.join("\u{2}")
+    }
+
     /// `@local` names get the current scope in front, so they cannot clash across scopes.
     fn scoped(&self, name: &str) -> String {
         // `@__outerK_name`: a cheap local that a macro was given, in the scope of the call.
@@ -926,7 +1052,7 @@ impl Lowerer<'_> {
     // --- the line-by-line driver: conditionals, macros, repeats ---
 
     fn active(&self) -> bool {
-        self.conds.last().is_none_or(|c| c.active)
+        !self.ended && self.conds.last().is_none_or(|c| c.active)
     }
 
     /// Lower every line of a parsed file (or macro expansion).
@@ -1091,6 +1217,19 @@ impl Lowerer<'_> {
                         | ".ifblank"
                         | ".ifnblank"
                         | ".ifconst"
+                        | ".ifp02"
+                        | ".ifp02x"
+                        | ".ifpc02"
+                        | ".ifpsc02"
+                        | ".ifp816"
+                        | ".ifpce02"
+                        | ".ifpdtv"
+                        | ".ifpm740"
+                        | ".ifp4510"
+                        | ".ifp45gs02"
+                        | ".ifp6280"
+                        | ".ifpsweet16"
+                        | ".ifpwc02"
                         | ".elseif"
                         | ".else"
                         | ".endif"
@@ -1243,11 +1382,36 @@ impl Lowerer<'_> {
                     .0
             }
         );
-        self.files.push(SourceFile::new(label, done.body.clone()));
-        let parsed = self.cache.parse(&done.body);
+        // An `.enum` lists its members as ca65 does: one a line or several with commas between,
+        // indented or not. Each becomes a line of its own, a bare name as a label.
+        let body = if is_enum {
+            let mut out = String::new();
+            for line in done.body.lines() {
+                let (code, comment) = line.split_once(';').unwrap_or((line, ""));
+                for piece in code.split(',') {
+                    let piece = piece.trim();
+                    let bare = piece.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+                    match piece {
+                        "" => {}
+                        _ if bare && !self.arch.has_mnemonic(piece) => {
+                            out.push_str(&format!("{piece}:\n"));
+                        }
+                        _ => out.push_str(&format!(" {piece}\n")),
+                    }
+                }
+                let _ = comment;
+            }
+            out
+        } else {
+            done.body.clone()
+        };
+        self.files.push(SourceFile::new(label, body.clone()));
+        let parsed = self.cache.parse(&body);
         // Syntax errors in the body were reported when the file was read.
         let mut next = 0i64; // the next offset or value
         let mut members = 0i64;
+        // Inside a `.union`: where it starts, and the largest member so far.
+        let mut union: Option<(i64, i64)> = None;
         for line in parsed.syntax().children() {
             let loc = Loc {
                 file: id,
@@ -1271,7 +1435,21 @@ impl Lowerer<'_> {
                         }
                     }
                     SyntaxKind::Directive if !is_enum => {
-                        size = self.member_size(&node, loc);
+                        match first_significant(&node)
+                            .map(|t| t.text().to_ascii_lowercase())
+                            .as_deref()
+                        {
+                            Some(".union") => union = Some((next, 0)),
+                            Some(".endunion") => match union.take() {
+                                Some((start, widest)) => next = start + widest,
+                                None => self.error(
+                                    "E0003",
+                                    "`.endunion` without a `.union`",
+                                    Some(loc),
+                                ),
+                            },
+                            _ => size = self.member_size(&node, loc),
+                        }
                     }
                     SyntaxKind::ErrorNode => {}
                     _ => self.error(
@@ -1295,7 +1473,10 @@ impl Lowerer<'_> {
                 if let Some(member) = member {
                     self.define_const(&format!("{name}::{member}"), next, loc);
                 }
-                next += size;
+                match union.as_mut() {
+                    Some((_, widest)) => *widest = (*widest).max(size),
+                    None => next += size,
+                }
             } else if member.is_some() && self.errors == errors_before {
                 self.error(
                     "E0003",
@@ -1303,6 +1484,13 @@ impl Lowerer<'_> {
                     Some(loc),
                 );
             }
+        }
+        if union.is_some() {
+            self.error(
+                "E0003",
+                "`.union` is never closed with `.endunion`",
+                Some(done.loc),
+            );
         }
         let (last, total) = if is_enum {
             ("count", members)
@@ -1367,6 +1555,18 @@ impl Lowerer<'_> {
     /// The size in bytes of a struct member: `.ds N`, or `.byte`/`.word`/`.long` with an optional count.
     fn member_size(&mut self, node: &SyntaxNode, loc: Loc) -> Option<i64> {
         let name = first_significant(node)?.text().to_ascii_lowercase();
+        if name == ".tag" {
+            // `member .tag Other`: as much room as the struct `Other` takes.
+            let other = node.children().next().map(|n| n.text().to_string());
+            let size = other
+                .as_deref()
+                .map(str::trim)
+                .and_then(|o| self.consts.get(&format!("{o}::size")).copied());
+            if size.is_none() {
+                self.error("E0003", "`.tag` needs the name of a struct", Some(loc));
+            }
+            return size;
+        }
         let unit = match name.as_str() {
             ".ds" | ".space" | ".byte" | ".db" => 1,
             ".word" | ".dw" => 2,
@@ -1423,6 +1623,11 @@ impl Lowerer<'_> {
         };
         let name = names.remove(0);
         if names::lookup(&name).is_some() && !self.no_cpu {
+            // A package may offer a name that is an instruction here (`bge`): the instruction does
+            // the same, so it is the one that stays.
+            if self.in_macpack {
+                return Some(Self::discarded(true, loc));
+            }
             self.error(
                 "E0003",
                 format!("`{name}` is an instruction; choose another macro name"),
@@ -1519,10 +1724,20 @@ impl Lowerer<'_> {
     fn conditional(&mut self, name: &str, node: &SyntaxNode, loc: Loc) {
         let first_arg = node.children().next();
         match name {
-            ".if" | ".ifdef" | ".ifndef" | ".ifblank" | ".ifnblank" | ".ifconst" => {
+            ".if" | ".ifdef" | ".ifndef" | ".ifblank" | ".ifnblank" | ".ifconst" | ".ifp02"
+            | ".ifp02x" | ".ifpc02" | ".ifpsc02" | ".ifp816" | ".ifpce02" | ".ifpdtv"
+            | ".ifpm740" | ".ifp4510" | ".ifp45gs02" | ".ifp6280" | ".ifpsweet16" | ".ifpwc02" => {
                 let parent_active = self.active();
                 let truth = if !parent_active {
                     false
+                } else if name.starts_with(".ifp") {
+                    // Is this the CPU now? (The 6502 family this assembler does not have are never.)
+                    match name {
+                        ".ifp02" => self.cpu == CpuLevel::Nmos6502,
+                        ".ifpc02" | ".ifpsc02" => self.cpu == CpuLevel::Cmos65C02,
+                        ".ifp816" => self.cpu == CpuLevel::W65C816,
+                        _ => false,
+                    }
                 } else if name == ".if" {
                     self.const_eval(first_arg.as_ref(), loc, ".if")
                         .is_some_and(|v| v != 0)
@@ -1646,6 +1861,7 @@ impl Lowerer<'_> {
     fn invoke(&mut self, name: &str, args: Vec<String>, loc: Loc) {
         let def = Rc::clone(&self.macros[&name.to_ascii_lowercase()]);
         let mut args = args;
+        let given = args.len();
         // ca65 lets a call leave out the last arguments.
         if !self.cache.asar && args.len() < def.params.len() {
             args.resize(def.params.len(), String::new());
@@ -1695,6 +1911,9 @@ impl Lowerer<'_> {
                     text.push_str(&format!("{at}__local{}_{bare}", self.expansions));
                 }
             }
+        }
+        if !self.cache.asar && text.to_ascii_lowercase().contains(".paramcount") {
+            text = replace_paramcount(&text, given);
         }
         self.expand(name, text, loc);
     }
@@ -1795,6 +2014,34 @@ impl Lowerer<'_> {
             .children()
             .next()?;
         self.expr(&expr, loc)
+    }
+
+    /// `rep #$20` and `sep #$30`: the register widths that `.asize` and `.isize` report.
+    fn follow_widths(&mut self, node: &SyntaxNode) {
+        let Some(word) = first_significant(node) else {
+            return;
+        };
+        let up = match word.text().to_ascii_lowercase().as_str() {
+            "rep" => 16,
+            "sep" => 8,
+            _ => return,
+        };
+        let text = node.text().to_string();
+        let Some(operand) = text.trim().get(3..).map(str::trim) else {
+            return;
+        };
+        let Some(operand) = operand.strip_prefix('#') else {
+            return;
+        };
+        let Some(bits) = self.ca_value(operand) else {
+            return;
+        };
+        if bits & 0x20 != 0 {
+            self.asize = up;
+        }
+        if bits & 0x10 != 0 {
+            self.isize = up;
+        }
     }
 
     fn instruction(&mut self, node: &SyntaxNode, loc: Loc) -> Option<Item> {
@@ -2152,6 +2399,8 @@ impl Lowerer<'_> {
             ".namespace" | ".pushns" | ".pullns" | ".freespace" | ".freecode" | ".freedata" => {
                 (0, usize::MAX)
             }
+            ".scope" | ".proc" => (0, 1),
+            ".endscope" | ".endproc" => (0, 0),
             ".prot" => (1, usize::MAX),
             ".freespacebyte" => (1, 1),
             ".autoclean" | ".autoclean_jml" | ".autoclean_jsl" | ".autoclean_dl" => (1, 1),
@@ -2163,6 +2412,23 @@ impl Lowerer<'_> {
             ".a8" | ".a16" | ".i8" | ".i16" | ".p02" | ".pc02" | ".p816" | ".reloc"
             | ".zeropage" | ".code" | ".data" | ".rodata" | ".bss" => (0, 0),
             ".setcpu" | ".skip" => (1, 1),
+            ".asciiz" | ".dbyt" | ".lobytes" | ".hibytes" | ".bankbytes" => (1, usize::MAX),
+            ".pushcpu" | ".popcpu" | ".pushseg" | ".popseg" | ".psc02" | ".p02x" | ".p4510"
+            | ".p45gs02" | ".p6280" | ".pce02" | ".pdtv" | ".pm740" | ".psweet16" | ".pwc02" => {
+                (0, 0)
+            }
+            ".case" => (1, 1),
+            ".tag" => (1, 1),
+            ".macpack" => (1, 1),
+            ".end" => (0, 0),
+            ".charmap" => (2, 2),
+            ".pushcharmap" | ".popcharmap" => (0, 0),
+            ".delmacro" => (1, 1),
+            ".out" | ".warning" | ".fatal" => (1, 1),
+            // Listing and linker details that change no byte of the output here.
+            ".list" | ".listbytes" | ".pagelen" | ".pagelength" | ".debuginfo" | ".autoimport"
+            | ".fileopt" | ".fopt" | ".forceimport" | ".localchar" | ".condes" | ".constructor"
+            | ".destructor" | ".interruptor" | ".referto" | ".refto" => (0, usize::MAX),
             ".smart" => (0, 1),
             ".ds" | ".space" | ".res" | ".align" => (1, 2),
             ".incbin" => (1, 3),
@@ -2251,6 +2517,41 @@ impl Lowerer<'_> {
             ".pushbase" => Some(Item::PushBase),
             ".pullbase" => Some(Item::PullBase),
             ".warnings" | ".check" | ".asar" | ".optimize" | ".warn" | ".print" => None,
+            ".scope" | ".proc" => {
+                let given = args
+                    .first()
+                    .map(|a| a.text().to_string().trim().to_string());
+                if name == ".proc" && given.is_none() {
+                    self.error("E0003", "a `.proc` needs a name", Some(loc));
+                }
+                let label = given.as_ref().map(|g| {
+                    let qualified = self.in_scope(g);
+                    self.known.insert(qualified.clone());
+                    qualified
+                });
+                let part = given.unwrap_or_else(|| {
+                    self.anon_scopes += 1;
+                    format!("__scope{}", self.anon_scopes)
+                });
+                self.scope_path.push(part);
+                if name == ".proc" {
+                    if let Some(label) = &label {
+                        self.scope = label.clone(); // `@local` names belong to it
+                    }
+                    return label.map(Item::Label);
+                }
+                None
+            }
+            ".endscope" | ".endproc" => {
+                if self.scope_path.pop().is_none() {
+                    self.error(
+                        "E0003",
+                        format!("`{name}` without a `{}`", name.replace("end", "")),
+                        Some(loc),
+                    );
+                }
+                None
+            }
             ".pushns" => {
                 let saved = (std::mem::take(&mut self.ns_list), self.ns_nested);
                 self.ns_saved.push(saved);
@@ -2347,10 +2648,20 @@ impl Lowerer<'_> {
                 Some(Item::Assert(cond, message, warning))
             }
             ".reloc" => None,
-            ".a8" => Some(Item::Width(WidthChange::A8)),
-            ".a16" => Some(Item::Width(WidthChange::A16)),
-            ".i8" => Some(Item::Width(WidthChange::I8)),
-            ".i16" => Some(Item::Width(WidthChange::I16)),
+            ".a8" | ".a16" | ".i8" | ".i16" => {
+                match name.as_str() {
+                    ".a8" => self.asize = 8,
+                    ".a16" => self.asize = 16,
+                    ".i8" => self.isize = 8,
+                    _ => self.isize = 16,
+                }
+                Some(Item::Width(match name.as_str() {
+                    ".a8" => WidthChange::A8,
+                    ".a16" => WidthChange::A16,
+                    ".i8" => WidthChange::I8,
+                    _ => WidthChange::I16,
+                }))
+            }
             ".p02" => Some(Item::Cpu(CpuLevel::Nmos6502)),
             ".pc02" => Some(Item::Cpu(CpuLevel::Cmos65C02)),
             ".p816" => Some(Item::Cpu(CpuLevel::W65C816)),
@@ -2387,10 +2698,195 @@ impl Lowerer<'_> {
             ".smart" => None,
             // asar's `skip n`: move on without writing anything (the ROM keeps what it had there).
             ".skip" => Some(Item::Skip(self.expr(&args[0], loc)?)),
-            ".error" => {
+            ".error" | ".fatal" => {
                 let message = self.string_arg(&args[0], loc, "a message in quotes")?;
                 self.error("E0023", message, Some(loc));
                 None
+            }
+            ".pushcpu" => {
+                self.cpu_stack.push(self.cpu);
+                None
+            }
+            ".popcpu" => match self.cpu_stack.pop() {
+                Some(level) => Some(Item::Cpu(level)),
+                None => {
+                    self.error("E0003", "`.popcpu` without a `.pushcpu`", Some(loc));
+                    None
+                }
+            },
+            ".pushseg" => {
+                self.seg_stack.push(self.segment.clone());
+                None
+            }
+            ".popseg" => match self.seg_stack.pop() {
+                Some(Some(name)) => Some(Item::Segment(name)),
+                Some(None) => None,
+                None => {
+                    self.error("E0003", "`.popseg` without a `.pushseg`", Some(loc));
+                    None
+                }
+            },
+            ".psc02" => Some(Item::Cpu(CpuLevel::Cmos65C02)),
+            ".p02x" | ".p4510" | ".p45gs02" | ".p6280" | ".pce02" | ".pdtv" | ".pm740"
+            | ".psweet16" | ".pwc02" => {
+                self.error(
+                    "E0003",
+                    format!("`{name}` is a CPU this assembler does not have (6502, 65C02, 65816)"),
+                    Some(loc),
+                );
+                None
+            }
+            // Names are case sensitive here; ca65's `.case off` is not offered.
+            ".case" => {
+                if args[0].text().to_string().trim().eq_ignore_ascii_case("on") {
+                    None
+                } else {
+                    self.error(
+                        "E0003",
+                        "names are always case sensitive here: only `.case on` is accepted",
+                        Some(loc),
+                    );
+                    None
+                }
+            }
+            // `.charmap from, to`: what a character in a string stands for from now on.
+            ".charmap" => {
+                let from = self.expr(&args[0], loc)?;
+                let to = self.expr(&args[1], loc)?;
+                let (from, to) = (self.known_value(&from, loc)?, self.known_value(&to, loc)?);
+                match u32::try_from(from).ok().and_then(char::from_u32) {
+                    Some(c) if (0..256).contains(&to) => {
+                        self.char_table.insert(c, to);
+                    }
+                    _ => self.error(
+                        "E0003",
+                        "`.charmap` takes a character code and a byte (0 to 255)",
+                        Some(loc),
+                    ),
+                }
+                None
+            }
+            ".pushcharmap" => {
+                self.table_stack.push(self.char_table.clone());
+                None
+            }
+            ".popcharmap" => {
+                match self.table_stack.pop() {
+                    Some(table) => self.char_table = table,
+                    None => {
+                        self.error("E0003", "`.popcharmap` without a `.pushcharmap`", Some(loc))
+                    }
+                }
+                None
+            }
+            // A package of macros: the cc65 files of that name, which are written in ca65's language.
+            ".macpack" => {
+                let package = args[0].text().to_string().trim().to_ascii_lowercase();
+                let text = match package.as_str() {
+                    "generic" => include_str!("lower/macpack/generic.mac"),
+                    "longbranch" => include_str!("lower/macpack/longbranch.mac"),
+                    "cpu" => include_str!("lower/macpack/cpu.mac"),
+                    "cbm" => include_str!("lower/macpack/cbm.mac"),
+                    "atari" => include_str!("lower/macpack/atari.mac"),
+                    "apple2" => include_str!("lower/macpack/apple2.mac"),
+                    _ => {
+                        self.error(
+                            "E0004",
+                            format!("no macro package `{package}` (there are generic, longbranch, cpu, cbm, atari and apple2)"),
+                            Some(loc),
+                        );
+                        return None;
+                    }
+                };
+                self.in_macpack = true;
+                self.expand(&format!("macpack {package}"), text.to_string(), loc);
+                self.in_macpack = false;
+                None
+            }
+            // The rest of the file is not read.
+            ".end" => {
+                self.ended = true;
+                None
+            }
+            // Room for a struct: as many zero bytes as it is big.
+            ".tag" => {
+                let other = args[0].text().to_string().trim().to_string();
+                let Some(size) = self.consts.get(&format!("{other}::size")).copied() else {
+                    self.error("E0003", "`.tag` needs the name of a struct", Some(loc));
+                    return None;
+                };
+                Some(Item::Data {
+                    width: 1,
+                    items: vec![DataItem::Bytes(vec![0; usize::try_from(size).unwrap_or(0)])],
+                })
+            }
+            ".delmacro" => {
+                let key = args[0].text().to_string().trim().to_ascii_lowercase();
+                if self.macros.remove(&key).is_none() {
+                    self.error("E0003", format!("no macro `{key}` to delete"), Some(loc));
+                }
+                None
+            }
+            ".out" | ".warning" => {
+                let message = self.string_arg(&args[0], loc, "a message in quotes")?;
+                Some(Item::Message {
+                    warn: name == ".warning",
+                    pieces: vec![MessagePiece::Text(message)],
+                })
+            }
+            ".list" | ".listbytes" | ".pagelen" | ".pagelength" | ".debuginfo" | ".autoimport"
+            | ".fileopt" | ".fopt" | ".forceimport" | ".localchar" | ".condes" | ".constructor"
+            | ".destructor" | ".interruptor" | ".referto" | ".refto" => None,
+            // A string (or numbers) with a zero after it.
+            ".asciiz" => {
+                let mut items = Vec::new();
+                for arg in &args {
+                    if arg.kind() == SyntaxKind::StringLit {
+                        items.push(DataItem::Bytes(self.string(arg)?.into_bytes()));
+                    } else {
+                        items.push(DataItem::Value(self.expr(arg, loc)?));
+                    }
+                }
+                items.push(DataItem::Bytes(vec![0]));
+                Some(Item::Data { width: 1, items })
+            }
+            // Words with the high byte first.
+            ".dbyt" => {
+                let mut items = Vec::new();
+                for arg in &args {
+                    let v = self.expr(arg, loc)?;
+                    let lo = Expr::Binary(BinOp::And, Box::new(v.clone()), Box::new(num(0xFF)));
+                    let hi = Expr::Binary(
+                        BinOp::And,
+                        Box::new(Expr::Binary(BinOp::Shr, Box::new(v), Box::new(num(8)))),
+                        Box::new(num(0xFF)),
+                    );
+                    items.push(DataItem::Value(Expr::Binary(
+                        BinOp::Or,
+                        Box::new(Expr::Binary(BinOp::Shl, Box::new(lo), Box::new(num(8)))),
+                        Box::new(hi),
+                    )));
+                }
+                Some(Item::Data { width: 2, items })
+            }
+            // One byte of each value: the low, the high, or the bank.
+            ".lobytes" | ".hibytes" | ".bankbytes" => {
+                let shift = match name.as_str() {
+                    ".lobytes" => 0,
+                    ".hibytes" => 8,
+                    _ => 16,
+                };
+                let mut items = Vec::new();
+                for arg in &args {
+                    let v = self.expr(arg, loc)?;
+                    let shifted = Expr::Binary(BinOp::Shr, Box::new(v), Box::new(num(shift)));
+                    items.push(DataItem::Value(Expr::Binary(
+                        BinOp::And,
+                        Box::new(shifted),
+                        Box::new(num(0xFF)),
+                    )));
+                }
+                Some(Item::Data { width: 1, items })
             }
             ".align" => {
                 let boundary = self.expr(&args[0], loc)?;
@@ -2437,8 +2933,7 @@ impl Lowerer<'_> {
                 let mut items = Vec::new();
                 for arg in &args {
                     if arg.kind() == SyntaxKind::StringLit
-                        && self.cache.asar
-                        && (width != 1 || !self.char_table.is_empty())
+                        && ((self.cache.asar && width != 1) || !self.char_table.is_empty())
                     {
                         // Each character is a value (through the table), as wide as the data.
                         for c in self.string(arg)?.chars() {
@@ -2666,21 +3161,46 @@ impl Lowerer<'_> {
 
     // --- expressions ---
 
+    /// How asar is doing its math now: `math pri` and `math round`, as set or as the `asar 1.90`
+    /// line made them the default.
+    pub(super) fn math_mode(&self) -> crate::expr::MathMode {
+        crate::expr::MathMode {
+            pri: self.math_pri || self.default_math_pri,
+            truncate: self.math_round && !self.default_math_round_off,
+        }
+    }
+
+    /// The value of asar math that has to be worked out in floating point (a decimal, a function
+    /// such as `sin`, or a division with `math round` off); `None` for anything else.
+    pub(super) fn float_math(&self, text: &str) -> Option<f64> {
+        let mode = self.math_mode();
+        let wanted = has_decimal_point(text)
+            || crate::expr::calls_float_function(text)
+            || !mode.pri
+            || (!mode.truncate && text.contains('/'));
+        if !wanted {
+            return None;
+        }
+        crate::expr::eval_float(text, mode)
+    }
+
     fn expr(&mut self, node: &SyntaxNode, loc: Loc) -> Option<Expr> {
         use SyntaxKind::*;
-        // asar does its math in floating point: a sum of decimals is worked out as one.
+        // asar does its math in floating point: a sum of decimals is worked out as one (and so is
+        // a division, once `math round` is off: `7/2*2` is 7 there, and 6 with whole numbers).
         if self.cache.asar && matches!(node.kind(), Binary | Call | Paren | Unary) {
             let text = node.text().to_string();
-            let fractional = text
-                .as_bytes()
-                .windows(3)
-                .any(|w| w[0].is_ascii_digit() && w[1] == b'.' && w[2].is_ascii_digit());
-            if fractional && let Some(f) = crate::expr::eval_float(&text) {
+            if let Some(f) = self.float_math(&text) {
                 // A whole number (give or take rounding) is that; anything else is at least one
-                // away from zero, so that it still counts as "not zero".
+                // away from zero, so that it still counts as "not zero". (What a trig or log
+                // function, or a division of whole numbers, gives is cut off like a C cast,
+                // which is what a table of them wants.)
                 let near = f.round();
-                let value = if (f - near).abs() < 1e-9 {
+                let value = if (f - near).abs() < 1e-9 && !crate::expr::calls_float_function(&text)
+                {
                     near as i64
+                } else if crate::expr::calls_float_function(&text) || !has_decimal_point(&text) {
+                    f.trunc() as i64
                 } else {
                     f.trunc() as i64 + f.signum() as i64
                 };
@@ -2754,7 +3274,11 @@ impl Lowerer<'_> {
                     .map(|t| t.text().to_string())
                     .collect();
                 let name = self.scoped(&whole);
+                let name = self.in_scope_ref(&name);
                 let name = self.alias.get(&name).cloned().unwrap_or(name);
+                for part in name.split('\u{2}') {
+                    self.used.insert(part.to_string());
+                }
                 if self.cache.auto_import
                     && !matches!(name.to_ascii_lowercase().as_str(), "a" | "x" | "y" | "s")
                     && self.referenced_set.insert(name.clone())

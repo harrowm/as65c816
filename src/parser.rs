@@ -366,7 +366,24 @@ impl<'a> Parser<'a> {
     /// Whatever is left on the line must be nothing: otherwise an error, and skip it.
     fn end_of_line(&mut self) {
         if !matches!(self.peek(), None | Some(Newline)) {
-            self.error_here("unexpected text at the end of the line");
+            // An instruction at the very start of a line is read as a label (names there are
+            // labels), which is the usual reason for text left over after it.
+            let first = (0..self.pos)
+                .rev()
+                .take_while(|&i| self.tokens[i].kind != Newline)
+                .last();
+            let at_column_zero = first
+                .and_then(|i| self.tokens.get(i))
+                .filter(|t| t.kind == Ident)
+                .map(|t| t.text.to_string())
+                .filter(|w| m65c816_isa::names::lookup(w).is_some());
+            match at_column_zero {
+                Some(word) => self.error_here(format!(
+                    "`{word}` starts the line, so it is read as a label: indent instructions \
+                     (or end a label with a colon)"
+                )),
+                None => self.error_here("unexpected text at the end of the line"),
+            }
             self.start(ErrorNode);
             while !matches!(self.peek(), None | Some(Newline)) {
                 self.bump();
