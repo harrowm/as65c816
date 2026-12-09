@@ -301,7 +301,9 @@ they are a starting point to read and copy.
 `lda $10`, and an address outside the page (even `$10`) is absolute. `.assume dbr, $80` says the
 data bank is `$80`: `lda $802100` is the three-byte absolute `lda $2100`, other banks stay long.
 Jumps and `pea` are not changed. `.assume off` forgets both. (Assume what the code really sets up,
-with `phd`/`tcd` and `phb`/`plb`: the assembler does not check.)
+with `phd`/`tcd` and `phb`/`plb`.) The assembler follows a constant you load and then set in a straight
+line (`lda #$4200` `tcd`, or `lda #$80` `pha` `plb`) and warns, `W0045`, when it is not the value the
+`.assume` says. It cannot check a value it does not know, and a label forgets what it was following.
 
 ## Unit tests
 

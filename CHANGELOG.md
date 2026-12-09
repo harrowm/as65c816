@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- New warning W0045: a `tcd` (after `lda #constant`) or a `pha` / `plb` that sets the direct page or data
+  bank to something other than what `.assume dp` or `.assume dbr` says.
+
 - New warnings W0043 (a label nothing uses) and W0044 (a variable that is stored to but never read). An
   `@local` label that nothing uses is always reported; `--warn-unused` (or `warn_unused = true` in the
   project file) checks every label except the first of each segment, and exports are never reported.

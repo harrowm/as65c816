@@ -406,6 +406,11 @@ struct Pass<'a> {
     /// The unit tests found (final pass).
     tests: Vec<TestCase>,
     /// `.assume`: the direct page register and the data bank register.
+    /// What the accumulator holds, when the code just loaded it with a constant (to check an
+    /// `.assume` against a `tcd` or a `pha` / `plb`), and the constant that was just pushed.
+    known_a: Option<i64>,
+    known_push: Option<i64>,
+    known_a8: Option<i64>,
     assume_dp: Option<i64>,
     assume_dbr: Option<i64>,
     /// The cycles of the instruction being placed, for its listing row.
@@ -575,6 +580,9 @@ impl<'a> Pass<'a> {
             cyc: (0, 0),
             open_ends: Vec::new(),
             tests: Vec::new(),
+            known_a: None,
+            known_push: None,
+            known_a8: None,
             assume_dp: None,
             assume_dbr: None,
             pending_cycles: None,
@@ -1090,6 +1098,7 @@ impl<'a> Pass<'a> {
                 self.symbols.insert(format!("\u{4}cyc:{name}"), self.cyc.0);
                 self.symbols.insert(format!("\u{4}cycx:{name}"), self.cyc.1);
                 self.open_ends.push(name.clone());
+                (self.known_a, self.known_a8, self.known_push) = (None, None, None);
                 self.labels.insert(name.clone());
                 if self.segment.is_some() || self.object {
                     self.relocatable.insert(name.clone());
@@ -1761,7 +1770,98 @@ impl<'a> Pass<'a> {
         (m8, x8)
     }
 
+    /// A constant, if the expression is one right now (nothing is reported if it is not).
+    fn constant(&self, expr: &Expr) -> Option<i64> {
+        let mut unresolved = false;
+        let env = Env {
+            symbols: &self.symbols,
+            pc: self.pc,
+            lenient: false,
+            funcs: None,
+        };
+        expr.eval(&env, &mut unresolved)
+            .ok()
+            .filter(|_| !unresolved)
+    }
+
+    /// Follow what the code puts in the direct page and data bank registers, in a straight line
+    /// (`lda #$4300` `tcd`; `lda #$80` `pha` `plb`), and warn when it is not what `.assume` says.
+    fn check_assumptions(&mut self, index: usize, instr: &Instr, loc: Loc) {
+        let (m8, _) = self.widths[index];
+        let push = self.known_push.take();
+        match (instr.mnemonic, &instr.operand) {
+            (Mnemonic::LDA, Operand::Immediate(e)) => {
+                // (An 8-bit load leaves the other half of A as it was.)
+                self.known_a = if m8 {
+                    None
+                } else {
+                    self.constant(e).map(|v| v & 0xFFFF)
+                };
+                self.known_a8 = m8.then(|| self.constant(e).map(|v| v & 0xFF)).flatten();
+                return;
+            }
+            (Mnemonic::TCD, _) => {
+                if let (Some(a), Some(dp)) = (self.known_a, self.assume_dp)
+                    && self.last
+                    && a != dp
+                {
+                    self.warning(
+                        "W0045",
+                        format!("`tcd` sets the direct page to ${a:04X}, but `.assume dp` says ${dp:04X}"),
+                        loc,
+                    );
+                }
+                return;
+            }
+            (Mnemonic::PHA, _) => {
+                self.known_push = if m8 { self.known_a8 } else { None };
+                return;
+            }
+            (Mnemonic::PLB, _) => {
+                if let (Some(v), Some(bank)) = (push, self.assume_dbr)
+                    && self.last
+                    && v != bank
+                {
+                    self.warning(
+                        "W0045",
+                        format!("`plb` sets the data bank to ${v:02X}, but `.assume dbr` says ${bank:02X}"),
+                        loc,
+                    );
+                }
+                return;
+            }
+            // These leave the accumulator alone.
+            (
+                Mnemonic::REP
+                | Mnemonic::SEP
+                | Mnemonic::CLC
+                | Mnemonic::SEC
+                | Mnemonic::CLI
+                | Mnemonic::SEI
+                | Mnemonic::NOP
+                | Mnemonic::PHB
+                | Mnemonic::PHD
+                | Mnemonic::PHK
+                | Mnemonic::PHP
+                | Mnemonic::TAX
+                | Mnemonic::TAY
+                | Mnemonic::STA
+                | Mnemonic::STX
+                | Mnemonic::STY
+                | Mnemonic::STZ,
+                _,
+            ) => {
+                self.known_push = push;
+            }
+            _ => {
+                self.known_a = None;
+                self.known_a8 = None;
+            }
+        }
+    }
+
     fn instruction(&mut self, index: usize, instr: &Instr, loc: Loc) {
+        self.check_assumptions(index, instr, loc);
         // A bare `brk` is one byte on the 6502 and 65C02, as every assembler for them makes it.
         // (On the 65816 it is two: the opcode and a signature byte, which the CPU skips.)
         if instr.mnemonic == Mnemonic::BRK

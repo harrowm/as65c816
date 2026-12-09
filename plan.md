@@ -792,8 +792,8 @@ is done as: code, tests, a commit, then the next. (The unstarred ones are parked
 
 Order and what each means (all eight are done and committed, as of Dec 2026; the notes record what
 was built where it differs from the first idea — `.assume` takes `dp, X` not `dp = X`, `.test` blocks
-run until `.endtest`, and `.expect` checks them; `.assume` does not yet warn about accesses that
-cannot work):
+run until `.endtest`, and `.expect` checks them; `.assume` warns, W0045, when a `tcd` or `plb` of a known
+constant disagrees with it; other accesses that cannot work are not checked):
 
 1. **Math in native syntax** (`sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `sqrt`, `log`, `log2`,
    `log10`, `pow`; a result is cut to a whole number as asar's are): sine and perspective tables
