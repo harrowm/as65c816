@@ -1,12 +1,17 @@
 //! A source formatter: one style, applied to the syntax tree, never changing what the code means.
 //!
-//! * labels and `name = value` start in column 0; instructions and directives are indented 4;
+//! * labels and `name = value` start in column 0; instructions and directives are indented 4,
+//!   and 4 more for each `repeat`, `if`, `macro`, `struct`, `union`, `enum` or `while` they are
+//!   inside (`else` and `elseif` are level with their `if`);
 //! * mnemonics and directives in lower case (names the assembler does not know, such as macros,
 //!   keep their case);
 //! * no spaces inside an operand around `,` `(` `)` `[` `]`; directive arguments are
 //!   separated by `, `; a space is kept (as one) where the writer put one between other tokens;
 //! * trailing comments start at column 32 (or two spaces after longer code);
 //! * more than one blank line in a row becomes one; line ends become `\n`, with one at the end.
+//!
+//! Between a comment line `; fmt: off` and one `; fmt: on`, nothing is changed at all: for data
+//! tables laid out by hand.
 //!
 //! A line with a syntax error is left as it was (only its trailing spaces are removed).
 
@@ -28,18 +33,50 @@ pub fn format_source(text: &str) -> String {
     let mut out = String::new();
     let mut blank_run = 0;
     let mut arch = Arch::W65816;
+    // How many blocks (`repeat`, `if`...) the line is inside.
+    let mut depth = 0usize;
+    // Inside `; fmt: off` ... `; fmt: on`: lines are copied as they are.
+    let mut off = false;
     for line in root.children() {
+        match format_switch(&line) {
+            Some(false) if !off => {
+                // The marker line itself is formatted, then nothing is until the next marker.
+                off = true;
+            }
+            Some(true) if off => {
+                off = false;
+                out.push_str(line.text().to_string().trim_end_matches(['\r', '\n']));
+                out.push('\n');
+                blank_run = 0;
+                continue;
+            }
+            _ => {}
+        }
+        if off && format_switch(&line) != Some(false) {
+            out.push_str(line.text().to_string().trim_end_matches(['\r', '\n']));
+            out.push('\n');
+            blank_run = 0;
+            continue;
+        }
         if let Some(found) = arch_directive(&line) {
             arch = found;
         }
         let had_error = line
             .descendants()
             .any(|n| n.kind() == SyntaxKind::ErrorNode);
-        let formatted = if had_error {
+        let mut formatted = if had_error {
             raw_line(&line)
         } else {
             format_line(&line, arch)
         };
+        if !had_error {
+            let (before, after) = block_change(&formatted);
+            depth = depth.saturating_sub(before);
+            if formatted.starts_with(INDENT) {
+                formatted = format!("{}{formatted}", INDENT.repeat(depth));
+            }
+            depth += after;
+        }
         if formatted.is_empty() {
             blank_run += 1;
             if blank_run > 1 {
@@ -57,6 +94,51 @@ pub fn format_source(text: &str) -> String {
         String::new()
     } else {
         format!("{trimmed}\n")
+    }
+}
+
+/// `Some(false)` for a line that is only the comment `; fmt: off`, `Some(true)` for `; fmt: on`.
+fn format_switch(line: &SyntaxNode) -> Option<bool> {
+    let mut comment = None;
+    for token in line.children_with_tokens() {
+        match token {
+            NodeOrToken::Token(t) if t.kind() == SyntaxKind::Comment => comment = Some(t),
+            NodeOrToken::Token(t)
+                if matches!(t.kind(), SyntaxKind::Whitespace | SyntaxKind::Newline) => {}
+            NodeOrToken::Node(n) if n.text().to_string().trim().is_empty() => {}
+            _ => return None,
+        }
+    }
+    let text = comment?
+        .text()
+        .trim_start_matches(';')
+        .trim()
+        .to_ascii_lowercase();
+    match text.as_str() {
+        "fmt: off" => Some(false),
+        "fmt: on" => Some(true),
+        _ => None,
+    }
+}
+
+/// How a formatted line changes the nesting: how many levels it steps back before it (a line that
+/// ends a block, or `else`), and how many it opens after it.
+fn block_change(line: &str) -> (usize, usize) {
+    let word: String = line
+        .trim_start()
+        .trim_start_matches('.')
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .collect::<String>()
+        .to_ascii_lowercase();
+    match word.as_str() {
+        "endif" | "endrepeat" | "endrep" | "endmacro" | "endmac" | "endstruct" | "endunion"
+        | "endenum" | "endwhile" | "endrept" => (1, 0),
+        "else" | "elseif" | "elif" => (1, 1),
+        "repeat" | "rept" | "macro" | "mac" | "struct" | "union" | "enum" | "while" => (0, 1),
+        "if" | "ifdef" | "ifndef" | "ifblank" | "ifnblank" | "ifconst" | "ifnconst" | "ifref"
+        | "ifnref" | "ifp02" | "ifp816" | "ifpc02" | "ifpsc02" | "ifp4510" => (0, 1),
+        _ => (0, 0),
     }
 }
 

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `fmt` indents the inside of blocks (`repeat`, `if`, `macro`, `struct`, ...), and leaves alone the lines
+  between `; fmt: off` and `; fmt: on`. The native examples are indented that way.
+
 - `.macpack iigs`: the soft switches and hardware registers (`KBD`, `RDVBLBAR`, `NEWVIDEO`, `SHADOW`,
   `SPKR`, the sound and clock registers...) and the super hi-res memory (`SHR_BASE`/`SHR_PIXELS`,
   `SHR_SCB`, `SHR_PAL`/`SHR_PALETTE`). The native examples use them instead of their own copies.

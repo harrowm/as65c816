@@ -112,7 +112,7 @@ endmacro
 
 macro asl_n count                  ; shift A left `count` times
         repeat count
-        asl a
+            asl a
         endrepeat
 endmacro
 
@@ -830,15 +830,15 @@ define ENTRY(k) mid(2 * (k), 1, {QUARTER})   ; the k-th of those (the commas cou
 
 SinTable:
         repeat 256, i
-        if i <= 64
-        word ENTRY(i)
-        elseif i <= 128
-        word ENTRY(128 - i)
-        elseif i <= 192
-        word -ENTRY(i - 128)
-        else
-        word -ENTRY(256 - i)
-        endif
+            if i <= 64
+                word ENTRY(i)
+            elseif i <= 128
+                word ENTRY(128 - i)
+            elseif i <= 192
+                word -ENTRY(i - 128)
+            else
+                word -ENTRY(256 - i)
+            endif
         endrepeat
 bss
 ProjX:  res 16             ; Projected 2D X coordinates for 8 vertices

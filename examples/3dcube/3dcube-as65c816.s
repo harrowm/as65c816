@@ -69,7 +69,7 @@ endstruct
 ; ----------------------------------------------------------------------------
 macro asl_n count                  ; shift A left `count` times
         repeat count
-        asl a
+            asl a
         endrepeat
 endmacro
 
@@ -605,19 +605,19 @@ CubeZ:  repeat 8, i
 ; four pillars between them. Corner i + 1 follows corner i round a square.
 EdgeStart:
         repeat 12, i
-        if i < 8
-        byte i
-        else
-        byte i - 8
-        endif
+            if i < 8
+                byte i
+            else
+                byte i - 8
+            endif
         endrepeat
 EdgeEnd:
         repeat 12, i
-        if i < 8
-        byte (i bitand 4) + ((i + 1) bitand 3)
-        else
-        byte i - 4
-        endif
+            if i < 8
+                byte (i bitand 4) + ((i + 1) bitand 3)
+            else
+                byte i - 4
+            endif
         endrepeat
 
 ; 256-entry Signed 8.8 Fixed-Point Sine Table (sin(i * 2*pi / 256) * 256): one quarter turn is
@@ -627,15 +627,15 @@ define ENTRY(k) mid(2 * (k), 1, {QUARTER})   ; the k-th of those (the commas cou
 
 SinTable:
         repeat 256, i
-        if i <= 64
-        word ENTRY(i)
-        elseif i <= 128
-        word ENTRY(128 - i)
-        elseif i <= 192
-        word -ENTRY(i - 128)
-        else
-        word -ENTRY(256 - i)
-        endif
+            if i <= 64
+                word ENTRY(i)
+            elseif i <= 128
+                word ENTRY(128 - i)
+            elseif i <= 192
+                word -ENTRY(i - 128)
+            else
+                word -ENTRY(256 - i)
+            endif
         endrepeat
 
         assert * <= $2800, error, "the program has grown into the buffers"

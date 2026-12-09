@@ -311,6 +311,19 @@ value` / `mem16`). The test runs from the `.test` until the CPU reaches `.endtes
 with 8-bit registers; `as65c816 test FILE` runs them all and exits 1 if one fails. The test code
 is part of the image, so keep it in a `.if`, or its own file, when it should not be shipped.
 
+## The formatter
+
+`as65c816 fmt` puts the code in one style, and indents the inside of `repeat`, `if`, `macro`,
+`struct`, `union`, `enum` and `while` blocks (`else` is level with its `if`). To keep a hand-laid
+table as it is, put it between two comment lines, which can be anywhere in the file:
+
+```
+; fmt: off
+Table:  .byte  1,  2,  3
+        .byte 10, 20, 30
+; fmt: on
+```
+
 ## Cycle counts
 
 `cycles(from, to)` is the fewest cycles the code between two labels takes, and `cycles_max(from, to)`

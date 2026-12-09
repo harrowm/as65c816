@@ -62,7 +62,7 @@ endmacro
 
 macro repeat_asl count             ; count shifts left
         repeat count
-        asl a
+            asl a
         endrepeat
 endmacro
 
@@ -109,20 +109,20 @@ endmacro
 macro pixel n
         texel
         if n = 0
-        repeat_asl 4
-        sta DP::acc
+            repeat_asl 4
+            sta DP::acc
         elseif n = 1
-        ora DP::acc
-        sta DP::acc
+            ora DP::acc
+            sta DP::acc
         elseif n = 2
-        xba
-        repeat_asl 4
-        sta DP::acc2
+            xba
+            repeat_asl 4
+            sta DP::acc2
         else
-        xba
-        ora DP::acc2
-        ora DP::acc
-        sta SHR_OFFSET,y
+            xba
+            ora DP::acc2
+            ora DP::acc
+            sta SHR_OFFSET,y
         endif
         step
 endmacro
@@ -232,10 +232,10 @@ BuildTexture:
         mode8
         lda GridColour,x
         repeat 8, k                ; the cell's top row and left column
-        sta TEXTURE+k,y
+            sta TEXTURE+k,y
         endrepeat
         repeat 7, k
-        sta TEXTURE+64*(k+1),y
+            sta TEXTURE+64*(k+1),y
         endrepeat
         mode16
         inc DP::cidx
@@ -282,10 +282,10 @@ DrawText:
         lda Font,x
         sta DP::bits
         repeat 8, k                ; one font row: a pixel for each set bit, left to right
-        asl DP::bits
-        bcc :+
-        lda #15
-        sta k,y
+            asl DP::bits
+            bcc :+
+            lda #15
+            sta k,y
         :
         endrepeat
         mode16
@@ -469,40 +469,40 @@ define BHASKARA(i) (4096 * ((i) * (128 - (i))) / (81920 - 4 * ((i) * (128 - (i))
 
 SinTable:
         repeat 256, i
-        if i < 128
-        word BHASKARA(i)
-        else
-        word -BHASKARA(i - 128)
-        endif
+            if i < 128
+                word BHASKARA(i)
+            else
+                word -BHASKARA(i - 128)
+            endif
         endrepeat
 
 ; A colour wheel of 32 steps ($0RGB): each channel is a ramp up, a plateau and a ramp down.
 macro channel out, phase           ; out = 0..15
         r#out .set (((phase) mod 192) - 96)
         if out < 0
-        r#out .set -out
+            r#out .set -out
         endif
         r#out .set ((out - 32) * 15 / 32)
         if out < 0
-        r#out .set 0
+            r#out .set 0
         endif
         if out > 15
-        r#out .set 15
+            r#out .set 15
         endif
 endmacro
 
 RainbowLUT:
         repeat 32, h
-        channel red, h * 6
-        channel green, h * 6 + 128
-        channel blue, h * 6 + 64
-        word (red << 8) | (green << 4) | blue
+            channel red, h * 6
+            channel green, h * 6 + 128
+            channel blue, h * 6 + 64
+            word (red << 8) | (green << 4) | blue
         endrepeat
 
 ; The colour of a grid cell by (column + row), then the 8x8 font and the two lines of text.
 GridColour:
         repeat 15, i
-        byte 1 + (i mod 14)
+            byte 1 + (i mod 14)
         endrepeat
 
 Font:   byte %00000000, %00000000, %00000000, %00000000, %00000000, %00000000, %00000000, %00000000 ; (blank)

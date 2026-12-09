@@ -82,7 +82,7 @@ QuitParms:
 ; The characters of a string, each with its high bit set.
 macro highstr s
         repeat strlen(s), i
-        byte strat(s, i) | $80
+            byte strat(s, i) | $80
         endrepeat
 endmacro
 

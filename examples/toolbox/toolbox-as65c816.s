@@ -54,25 +54,25 @@ quit_params:  word 2                ; two parameters follow:
 ; It answers MMStartUp with the user ID $1000, and takes MMShutDown's parameter off the stack as the
 ; real tool locator does.
         if defined(test_only)
-        org $E10000
-        rep #$30                    ; (the caller's widths are not known here)
-        cpx #_MMStartUp
-        bne not_startup
-        lda #$1000
-        sta 4,s                     ; the result space, past the three bytes of the return address
-        rtl
+            org $E10000
+            rep #$30                    ; (the caller's widths are not known here)
+            cpx #_MMStartUp
+            bne not_startup
+            lda #$1000
+            sta 4,s                     ; the result space, past the three bytes of the return address
+            rtl
 not_startup:
-        cpx #_MMShutDown
-        bne done
-        ply                         ; the return address: low word, then the bank
-        sep #$20
-        pla
-        rep #$20
-        pla                         ; the parameter, taken away
-        sep #$20
-        pha
-        rep #$20
-        phy                         ; put it back, without the parameter
-        rtl                         ; (this return and the next leave the stack differently)
+            cpx #_MMShutDown
+            bne done
+            ply                         ; the return address: low word, then the bank
+            sep #$20
+            pla
+            rep #$20
+            pla                         ; the parameter, taken away
+            sep #$20
+            pha
+            rep #$20
+            phy                         ; put it back, without the parameter
+            rtl                         ; (this return and the next leave the stack differently)
 done:   rtl
         endif

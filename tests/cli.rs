@@ -1121,3 +1121,33 @@ fn unit_tests_check_every_register_and_report_runaways() {
     assert!(text.contains("did not reach `.endtest`"), "{text}");
     assert!(text.contains("expected mem($8000) = 0, got 162"), "{text}");
 }
+
+#[test]
+fn fmt_leaves_alone_what_is_between_fmt_off_and_fmt_on() {
+    let dir = Scratch::new("fmtoff");
+    let source = dir.file(
+        "t.s",
+        "start:\n lda   #1\n; fmt: off\ntable:   .byte  1,2,   3\n    .byte 4 ,5\n\n\n   .word   $1234\n; fmt: on\n lda   #2\n",
+    );
+    let out = as65c816().arg("fmt").arg(&source).assert().success();
+    let text = String::from_utf8(out.get_output().stdout.clone()).unwrap();
+    assert_eq!(
+        text,
+        "start:\n    lda #1\n; fmt: off\ntable:   .byte  1,2,   3\n    .byte 4 ,5\n\n\n   .word   $1234\n; fmt: on\n    lda #2\n"
+    );
+}
+
+#[test]
+fn fmt_indents_the_inside_of_blocks() {
+    let dir = Scratch::new("fmtnest");
+    let source = dir.file(
+        "n.s",
+        ".repeat 4, i\n.if i < 2\n.byte i\n.else\n.byte 9\n.endif\n.endrepeat\n lda #1\n",
+    );
+    let out = as65c816().arg("fmt").arg(&source).assert().success();
+    let text = String::from_utf8(out.get_output().stdout.clone()).unwrap();
+    assert_eq!(
+        text,
+        "    .repeat 4, i\n        .if i < 2\n            .byte i\n        .else\n            .byte 9\n        .endif\n    .endrepeat\n    lda #1\n"
+    );
+}
