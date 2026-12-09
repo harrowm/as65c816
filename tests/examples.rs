@@ -670,3 +670,21 @@ fn the_native_examples_have_no_dotted_keywords_left() {
         }
     }
 }
+
+#[test]
+fn the_sin_copy_of_the_3d_cube_has_the_same_bytes_as_the_hand_table() {
+    // The sine table is worked out by `round(sin(...) * 256)` instead of listed by hand: the
+    // program must come out byte for byte the same.
+    let (by_hand, _) = build(
+        "3dcube-as65c816.s",
+        &read("3dcube", "3dcube-as65c816.s"),
+        &ca65_options(),
+    );
+    let (worked_out, warnings) = build(
+        "3dcube-sin-as65c816.s",
+        &read("3dcube", "3dcube-sin-as65c816.s"),
+        &ca65_options(),
+    );
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(worked_out, by_hand);
+}
