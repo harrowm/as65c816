@@ -48,7 +48,7 @@ exclude_re = [
     # Cutting the statements into blocks: a start at the very end (after a final `rts`) would be a
     # block of nothing that nothing flows into, and a block is never empty, so `end > start` and
     # `end >= start` say the same.
-    'src/widths\.rs:\d+:\d+: replace (<|>) with (<=|>=) in Analysis<[^>]+>::split',
+    'src/widths\.rs:(273|299):\d+: replace (<|>) with (<=|>=) in Analysis<[^>]+>::split',
 ]
 # Do not mutate test code.
 exclude_globs = ["**/tests/**"]
