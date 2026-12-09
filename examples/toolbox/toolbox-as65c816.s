@@ -72,6 +72,7 @@ not_startup:
         sep #$20
         pha
         rep #$20
-        phy
-done:   rtl                         ; every call ends here
+        phy                         ; put it back, without the parameter
+        rtl                         ; (this return and the next leave the stack differently)
+done:   rtl
         endif

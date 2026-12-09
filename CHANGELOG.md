@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `W0042` counts stack bytes, using the register widths: a pull of the caller's own bytes (a routine that
+  takes its parameters off the stack, or a toolbox stand-in) is not a push left behind.
+
 - Example `toolbox`: the skeleton of an Apple IIgs application (MMStartUp, SysBeep, MMShutDown, GS/OS
   Quit) with a unit test that runs against a stand-in toolbox. Not run on a real IIgs yet.
 

@@ -112,6 +112,11 @@ struct Block {
     label: Option<String>,
 }
 
+/// How deep a stack is, in bytes, for comparing two ways into a place.
+trait Depth {
+    fn depth(&self) -> i32;
+}
+
 /// How control gets to a block.
 #[derive(Clone, Copy, Debug)]
 enum Pred {
@@ -663,12 +668,42 @@ impl Analysis<'_> {
     /// that reaches a place by ways with different numbers of pushes, is a bug waiting.
     fn check_stack(&self, entries: &[State], warnings: &mut Vec<(usize, &'static str, String)>) {
         use Mnemonic::*;
-        /// One push: what pushed it, and whether the `lda` before it was an immediate (the shape
-        /// of the `pha` `pha` `rts` jump).
-        #[derive(Clone, Copy, PartialEq)]
+        /// One push: what pushed it, how many bytes, and whether the `lda` before it was an
+        /// immediate (the shape of the `pha` `pha` `rts` jump).
+        #[derive(Clone, PartialEq)]
         struct Push {
             by: Mnemonic,
+            bytes: i32,
             immediate: bool,
+        }
+        /// What a routine has done to the stack since it began: what it pushed and has not
+        /// pulled, and how many bytes it pulled that were there before it (the return address and
+        /// parameters it takes away: legitimate, and `net` is then negative).
+        #[derive(Clone, PartialEq)]
+        struct Stk {
+            pushes: Vec<Push>,
+            below: i32,
+        }
+        impl Stk {
+            fn net(&self) -> i32 {
+                self.pushes.iter().map(|p| p.bytes).sum::<i32>() - self.below
+            }
+            fn pull(&mut self, mut bytes: i32) {
+                while bytes > 0 {
+                    match self.pushes.pop() {
+                        Some(p) => bytes -= p.bytes,
+                        None => {
+                            self.below += bytes;
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+        impl Depth for Stk {
+            fn depth(&self) -> i32 {
+                self.net()
+            }
         }
         let n = self.blocks.len();
         let mut entry_points: Vec<usize> = vec![0];
@@ -685,10 +720,13 @@ impl Analysis<'_> {
         entry_points.sort_unstable();
         entry_points.dedup();
         for entry in entry_points {
-            // The pushes outstanding at the top of each block (`None`: not reached yet; the inner
-            // `None`: cannot be followed).
-            let mut at: Vec<Option<Option<Vec<Push>>>> = vec![None; n];
-            at[entry] = Some(Some(Vec::new()));
+            // The stack at the top of each block (`None`: not reached yet; the inner `None`:
+            // cannot be followed).
+            let mut at: Vec<Option<Option<Stk>>> = vec![None; n];
+            at[entry] = Some(Some(Stk {
+                pushes: Vec::new(),
+                below: 0,
+            }));
             let mut work = vec![entry];
             while let Some(b) = work.pop() {
                 if !entries[b].reached {
@@ -700,32 +738,48 @@ impl Analysis<'_> {
                     continue;
                 };
                 let mut known = true;
+                let mut widths = entries[b].clone();
                 for i in self.blocks[b].start..self.blocks[b].end {
+                    let (m8, x8) = (widths.m == Flag::Is(true), widths.x == Flag::Is(true));
+                    self.step(i, self.blocks[b].start, &mut widths);
                     let Some(instr) = self.instr(i) else { continue };
+                    // (A width that is not known counts as 8 bits: the one-byte case.)
+                    let wide = |eight: bool| if eight { 1 } else { 2 };
                     match instr.mnemonic {
                         PHA | PHX | PHY | PHP | PHD | PHB | PHK => {
                             let immediate = i > 0
                                 && self.instr(i - 1).is_some_and(|p| {
                                     p.mnemonic == LDA && matches!(p.operand, Operand::Immediate(_))
                                 });
-                            stack.push(Push {
+                            let bytes = match instr.mnemonic {
+                                PHA => wide(m8),
+                                PHX | PHY => wide(x8),
+                                PHD => 2,
+                                _ => 1,
+                            };
+                            stack.pushes.push(Push {
                                 by: instr.mnemonic,
+                                bytes,
                                 immediate,
                             });
                         }
-                        PLA | PLX | PLY | PLP | PLD | PLB => {
-                            stack.pop();
-                        }
+                        PLA | PLX | PLY | PLP | PLD | PLB => stack.pull(match instr.mnemonic {
+                            PLA => wide(m8),
+                            PLX | PLY => wide(x8),
+                            PLD => 2,
+                            _ => 1,
+                        }),
                         // Addresses pushed for a jump through `rts`: not counted either way.
                         PEA | PEI | PER => {}
                         // The stack pointer is set by hand: nothing more can be said.
                         TXS | TCS => known = false,
                         RTS | RTL | RTI if known => {
                             let trick = instr.mnemonic != RTI
-                                && !stack.is_empty()
-                                && stack.iter().all(|p| p.by == PHA && p.immediate);
-                            if !stack.is_empty() && !trick {
+                                && !stack.pushes.is_empty()
+                                && stack.pushes.iter().all(|p| p.by == PHA && p.immediate);
+                            if stack.net() > 0 && !trick {
                                 let what: Vec<String> = stack
+                                    .pushes
                                     .iter()
                                     .map(|p| format!("`{}`", format!("{:?}", p.by).to_lowercase()))
                                     .collect();
@@ -734,7 +788,7 @@ impl Analysis<'_> {
                                     "W0042",
                                     format!(
                                         "this return leaves {} on the stack ({}): a push with no pull on this path",
-                                        stack.len(),
+                                        stack.net(),
                                         what.join(", ")
                                     ),
                                 ));
@@ -747,7 +801,7 @@ impl Analysis<'_> {
                     }
                 }
                 let out = known.then_some(stack);
-                // A way in with a different number of pushes than another.
+                // A way in with a different depth than another.
                 for c in self.flow_on(b, &mut at, &mut work, out) {
                     warnings.push((
                         self.blocks[c].start,
@@ -761,12 +815,12 @@ impl Analysis<'_> {
 
     /// Hand the stack to the blocks that follow `b`.
     /// The blocks that are now reached with a different depth than another way in gave.
-    fn flow_on<T: Clone>(
+    fn flow_on<T: Clone + Depth>(
         &self,
         b: usize,
-        at: &mut [Option<Option<Vec<T>>>],
+        at: &mut [Option<Option<T>>],
         work: &mut Vec<usize>,
-        out: Option<Vec<T>>,
+        out: Option<T>,
     ) -> Vec<usize> {
         let mut conflicts = Vec::new();
         let block = &self.blocks[b];
@@ -789,7 +843,7 @@ impl Analysis<'_> {
                 Some(old) => {
                     // A second way in: the same depth is fine; a different one cannot be followed.
                     let same = match (old, &out) {
-                        (Some(a), Some(b)) => a.len() == b.len(),
+                        (Some(a), Some(b)) => a.depth() == b.depth(),
                         (None, None) => true,
                         _ => false,
                     };

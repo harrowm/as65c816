@@ -292,3 +292,15 @@ fn a_label_that_only_marks_the_end_of_a_routine_does_not_unsettle_the_next_one()
     let source = " rep #$30\n jsr first\n jsr second\n rts\nfirst: lda #1\n rts\ndone:\nsecond: lda #2\n rts\n";
     assert!(warnings(source).is_empty(), "{:?}", warnings(source));
 }
+
+#[test]
+fn pulls_below_the_start_of_a_routine_are_not_pushes_left_behind() {
+    // A routine that takes its caller's data off the stack and puts a return address back, as a
+    // toolbox stand-in does: net bytes are what count, and a pull of the caller's bytes is fine.
+    let source = " jsl f\n rts\nf: rep #$30\n ply\n sep #$20\n pla\n rep #$20\n pla\n sep #$20\n pha\n rep #$20\n phy\n rtl\n";
+    assert!(warnings(source).is_empty(), "{:?}", warnings(source));
+    // Byte counts matter: a 16-bit push pulled by an 8-bit pull leaves a byte.
+    let found = warnings(" jsl f\n rts\nf: rep #$30\n pha\n sep #$20\n pla\n rtl\n");
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].1.contains("leaves 1 on the stack"), "{found:?}");
+}
