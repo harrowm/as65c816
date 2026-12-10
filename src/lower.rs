@@ -545,6 +545,7 @@ fn lower_files(
     seed: &wla_object::LinkSeed,
 ) -> (Lowered, wla_object::LinkSeed) {
     cache.raw = cache.arch != Arch::W65816;
+    let rules = frontend::for_dialect(cache.dialect).rules();
     let mut lowerer = Lowerer {
         arch: cache.arch,
         loader,
@@ -591,7 +592,7 @@ fn lower_files(
         anon_count: 0,
         mute: 0,
         wla: wla::WlaState::default(),
-        rules: frontend::for_dialect(cache.dialect).rules(),
+        rules,
         shared: shared::SharedState::default(),
         asar: asar::AsarState {
             defines: HashMap::new(),
