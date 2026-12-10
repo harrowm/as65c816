@@ -578,6 +578,8 @@ struct Pass<'a> {
     block_bytes: usize,
     label_block: HashMap<String, usize>,
     region_start: i64,
+    /// Where the next byte goes in the image of a dialect that packs its bytes.
+    packed_next: i64,
     free_events: Vec<(Mapper, crate::freespace::Event)>,
     free_len: Vec<usize>,
     free_count: usize,
@@ -725,6 +727,7 @@ impl<'a> Pass<'a> {
             block_bytes: 0,
             label_block: HashMap::new(),
             region_start: i64::from(profile.placement.default_origin),
+            packed_next: 0,
             free_events: Vec::new(),
             free_len: Vec::new(),
             free_count: 0,
@@ -1732,7 +1735,12 @@ impl<'a> Pass<'a> {
                         continue;
                     }
                     let wraps = self.profile.sizing.named_data_wraps && expr.any_name(&|_| true);
-                    if !unresolved && !wraps && !(min..=max).contains(&value) {
+                    // (asar, and Merlin, keep the low bytes of a data value that is too big.)
+                    if !unresolved
+                        && !wraps
+                        && self.profile.sizing.oversize_is_error
+                        && !(min..=max).contains(&value)
+                    {
                         self.error(
                             "E0012",
                             format!("{value} does not fit in {width} byte(s)"),

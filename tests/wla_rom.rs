@@ -766,3 +766,21 @@ fn a_macro_argument_with_a_fraction_is_worked_out_where_it_lands() {
     );
     assert_eq!(&r[..4], &[6, 6, 8, 8]);
 }
+
+#[test]
+fn an_elif_chain_on_an_address_takes_the_first_branch_that_holds() {
+    // Bytes from the real wla-65816 and wlalink on the same source. The macro writes one byte at
+    // each of four labels (bank 1, then bank 2 with bases 1, 2 and 9).
+    let chain = |first: &str, second: &str| {
+        rom(&format!(
+            ".MACRO EP ARGS p\n .IF bankbyte(p) == 9\n  .db 1\n .ELIF bankbyte(p) {first}\n  .db 2\n .ELIF bankbyte(p) {second}\n  .db 3\n .ELSE\n  .db 4\n .ENDIF\n.ENDM\n\
+             .BANK 1 SLOT 0\n.ORG 0\na1: EP a1\n.BANK 2 SLOT 0\n.ORG 0\n.BASE 1\na2: EP a2\n.BASE 2\na3: EP a3\n.BASE 9\na4: EP a4\n"
+        ))
+    };
+    let r = chain("== 2", ">= 1");
+    assert_eq!(r[0x8000], 3);
+    assert_eq!(&r[0x10000..0x10004], &[3, 3, 3, 0]);
+    let r = chain("== 7", ">= 9");
+    assert_eq!(r[0x8000], 4);
+    assert_eq!(&r[0x10000..0x10004], &[4, 4, 3, 0]);
+}

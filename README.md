@@ -13,7 +13,7 @@ your code, runs unit tests on it, and talks to your editor.
   flags through every path of your program and makes it an error (E0040) when it cannot tell, instead
   of guessing. A value that does not fit, a branch out of range, an instruction the CPU lacks: all
   errors, never silently wrong bytes.
-* **Your existing code moves over.** It reads ca65, asar and WLA-DX source (`--dialect ca65|asar|wla`).
+* **Your existing code moves over.** It reads ca65, asar, WLA-DX and Merlin 32 source (`--dialect ca65|asar|wla|merlin`).
   libSFX's template builds to a ROM byte-identical to `ca65` + `ld65`; asar's own test suite passes;
   28 programs from WLA-DX's suite build byte for byte like `wla-65816` + `wlalink`.
 * **A complete SNES build in one command.** `--format snes --map lorom` writes the header and
@@ -309,7 +309,7 @@ Options: `--omf-segment NAME=kind,attributes,...` (kinds `code`, `data`, `jump-t
 `init`, `dp-stack`; attributes `dynamic`, `private`, `position-independent`, `reloadable`,
 `absolute-bank`, `no-special-memory`, `bank-relative`, `skip`; also `align=none|page|bank`,
 `org=ADDR`, `load-name=NAME`); `--omf-stack SIZE` (adds a direct page and stack segment);
-`--omf-entry NAME` (where the program starts); `--omf-load-name`; `--omf-version 2.0|2.1`
+`--omf-entry NAME` (where the program starts); `--omf-merlin` (write the file as Merlin 32 does, for its link scripts: `docs/merlin.md`); `--omf-load-name`; `--omf-version 2.0|2.1`
 (2.1 adds `TEMPORG` and the bank-relative and skip attributes); and `--omf-compress
 none|compact|super` for `RELOC`/`INTERSEG` (every loader), `cRELOC`/`cINTERSEG`, or `SUPER`
 records (GS/OS 5 and later; the smallest). Sections named `DATA`, `BSS` and `RODATA` are data
@@ -319,7 +319,7 @@ library files, or a symbol file from `link` (`--symbols` is ignored with `--omf`
 
 ## Running ca65, asar and WLA-DX source
 
-`--dialect native|ca65|asar|wla` chooses the language of the source (native is the default and
+`--dialect native|ca65|asar|wla|merlin` chooses the language of the source (native is the default and
 `--asar` is `--dialect asar`); each one builds with a single command, and *asar and WLA-DX in detail*
 says what is supported.
 
@@ -331,6 +331,9 @@ as65c816 build game.s --dialect ca65 --config layout.toml -o game.bin        # .
 # asar: directives without a dot; `lorom`/`hirom`... choose the map. (--asar is --dialect asar.)
 as65c816 build patch.asm --asar -o game.sfc
 #   to patch an existing ROM, use the library: Options::inputs.rom is the ROM, Assembly::rom the result
+
+# Merlin 32 (Apple IIgs): columns, :local labels, ]variables; see docs/merlin.md
+as65c816 build prog.s --dialect merlin -o prog.bin
 
 # WLA-DX: .MEMORYMAP, sections, .SNESHEADER; the linked ROM, as wla-65816 + wlalink make it
 as65c816 build main.s --dialect wla -o game.sfc

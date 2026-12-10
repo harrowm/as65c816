@@ -125,3 +125,18 @@ fn print_can_show_how_many_bytes_have_been_written_and_reset_it() {
         ["1", "2"]
     );
 }
+
+#[test]
+fn print_pc_gives_the_address_as_six_hex_digits() {
+    // From the real asar: after two bytes at $008000, `pc` is 008002.
+    assert_eq!(messages("db 1,2\nprint pc", Severity::Note), ["008002"]);
+    assert_eq!(
+        messages("db 1,2\nprint \"[\", pc, \"]\"", Severity::Note),
+        ["[008002]"]
+    );
+    // It is the address as asar shows it, not an offset into the ROM.
+    assert_eq!(
+        messages("org $018000\nprint pc", Severity::Note),
+        ["018000"]
+    );
+}

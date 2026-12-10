@@ -17,6 +17,9 @@ pub enum Dialect {
     Wla,
     /// asar's: labels need their colon, directives have no dot, `!defines`, free space, patching.
     Asar,
+    /// Merlin 32's (Brutal Deluxe): the Apple IIgs assembler. Columns, `:local` labels, `]variables`,
+    /// no operator precedence. See `docs/merlin.md`.
+    Merlin,
 }
 
 impl std::str::FromStr for Dialect {
@@ -28,8 +31,9 @@ impl std::str::FromStr for Dialect {
             "ca65" => Ok(Dialect::Ca65),
             "asar" => Ok(Dialect::Asar),
             "wla" | "wla-dx" => Ok(Dialect::Wla),
+            "merlin" | "merlin32" => Ok(Dialect::Merlin),
             _ => Err(format!(
-                "`{name}` is not a dialect: native, ca65, asar or wla"
+                "`{name}` is not a dialect: native, ca65, asar, wla or merlin"
             )),
         }
     }

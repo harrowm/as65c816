@@ -227,7 +227,7 @@ struct BuildArgs {
     #[arg(long)]
     asar: bool,
     /// The language of the source: `native` (default: ca65 and our additions), `ca65` (strictly
-    /// ca65's: dotted directives, none of our additions), `asar` or `wla` (WLA-DX). `--asar` is
+    /// ca65's: dotted directives, none of our additions), `asar`, `wla` (WLA-DX) or `merlin` (Merlin 32). `--asar` is
     /// `--dialect asar`.
     #[arg(long, value_parser = clap::value_parser!(as65c816::Dialect))]
     dialect: Option<as65c816::Dialect>,
@@ -299,6 +299,9 @@ struct OmfArgs {
     /// OMF: the load name of the segments (up to 10 characters).
     #[arg(long, requires = "omf", default_value = "")]
     omf_load_name: String,
+    /// OMF: write the file as Merlin 32 does (fixed 10-character names, SUPER relocations).
+    #[arg(long, requires = "omf")]
+    omf_merlin: bool,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -336,6 +339,7 @@ impl OmfArgs {
             stack: self.omf_stack,
             entry: self.omf_entry.clone(),
             load_name: self.omf_load_name.clone(),
+            merlin: self.omf_merlin,
         }
     }
 }

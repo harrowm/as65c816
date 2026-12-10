@@ -53,6 +53,9 @@ pub struct Placement {
     pub late_conditionals: bool,
     /// Where an address counts from before any `org`.
     pub default_origin: u32,
+    /// The bytes of the program go into the image one after another, whatever `org` says: `org`
+    /// changes the addresses the code is assembled for, and not where the bytes are (Merlin).
+    pub packed: bool,
 }
 
 /// What the back end (passes, widths, layout, output) does differently. A dialect supplies one with
@@ -89,6 +92,30 @@ impl Dialect {
                     loose_code_is_free: false,
                     late_conditionals: false,
                     default_origin: 0,
+                    packed: false,
+                },
+            },
+            Dialect::Merlin => Profile {
+                sizing: Sizing {
+                    track_widths: false,
+                    linear_widths: false,
+                    size_by_spelling: false,
+                    suffix_sets_immediate: true,
+                    oversize_is_error: false,
+                    named_data_wraps: true,
+                },
+                operands: Operands {
+                    per_literal_is_operand: false,
+                    literal_branch_is_displacement: false,
+                    negative_addresses_wrap: true,
+                },
+                placement: Placement {
+                    patch_rom: false,
+                    labels_split_bank: false,
+                    loose_code_is_free: false,
+                    late_conditionals: false,
+                    default_origin: 0,
+                    packed: true,
                 },
             },
             Dialect::Wla => Profile {
@@ -111,6 +138,7 @@ impl Dialect {
                     loose_code_is_free: true,
                     late_conditionals: true,
                     default_origin: 0,
+                    packed: false,
                 },
             },
             Dialect::Asar => Profile {
@@ -133,6 +161,7 @@ impl Dialect {
                     loose_code_is_free: false,
                     late_conditionals: false,
                     default_origin: 0x8000,
+                    packed: false,
                 },
             },
         }

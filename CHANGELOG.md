@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.7.0 - 2026-12-10
+
+* **Merlin 32 dialect** (`--dialect merlin`): columns, `:local` labels, `]variables`, expressions
+  without precedence, Merlin's size prefixes and register widths, the data and string
+  directives, `DO`/`LUP`/`DUM`/`MAC`. Checked against the real `merlin32`, including its own sample
+  program and all 46 of its toolbox macro libraries (47,214 calls, same bytes). Macros are
+  expanded as text (run-on macros, `#` arguments, private labels), several `ORG`s pack the bytes
+  as Merlin does, and link scripts with `ASM`, `ENT` and `EXT` work, for flat files and for OMF
+  (`--omf --omf-merlin`, byte for byte as the real tool writes it); see `docs/merlin.md` for what
+  is not done.
+* **OMF:** `--omf-merlin` writes the file the way Merlin 32 does (fixed 10-character names, `SUPER`
+  relocations, attribute `$1000`).
+* **asar:** data too big for its field (`db $100`, `dw $123456`) is cut to the field without an
+  error, as the real asar does (it was an error here).
+* **asar:** `print pc`; table files (`table "file"`) are checked as asar checks them, with its
+  error text and line numbers.
+* `plan.md` now lists only what is left; the decisions moved to `docs/decisions.md`.
+
 ## 0.6.0 - 2026-12-10
 
 - **Library API change:** `Options` is grouped by concern: `options.language` (`dialect`, `arch`, `cpu`, `dotless`, `rom_directives`, `profile`), `options.inputs` (`defines`, `text_defines`, `objects`, `rom`), `options.linking` (`layout`, `object`, `auto_import`, `bank_relative_labels`) and `options.checks` (`width_hints`, `linear_widths`, `warn_unused`). The command line is unchanged.

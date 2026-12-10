@@ -119,6 +119,7 @@ pub(super) fn for_dialect(dialect: Dialect) -> &'static dyn Frontend {
         Dialect::Ca65 => &NativeFrontend { dotless: false },
         Dialect::Wla => &WlaFrontend,
         Dialect::Asar => &AsarFrontend,
+        Dialect::Merlin => &MerlinFrontend,
     }
 }
 
@@ -223,6 +224,42 @@ impl Frontend for AsarFrontend {
     }
 }
 
+/// Merlin 32's syntax: each line is turned into native text (same line numbers), then read as usual.
+struct MerlinFrontend;
+
+impl Frontend for MerlinFrontend {
+    fn rules(&self) -> LowerRules {
+        LowerRules {
+            dotless_spelling: false,
+            ..NATIVE_RULES
+        }
+    }
+
+    fn read(&self, lowerer: &mut Lowerer, id: FileId, text: String, name: &str) {
+        lowerer
+            .files
+            .push(SourceFile::new(name.to_string(), text.clone()));
+        let loader = lowerer.loader;
+        let files = &mut lowerer.files;
+        let mut load = |request: &str| {
+            let loaded = loader.load(request, Some(name)).ok()?;
+            let text = String::from_utf8_lossy(&loaded.bytes).into_owned();
+            let file = FileId(u32::try_from(files.len()).ok()?);
+            files.push(SourceFile::new(loaded.name, text.clone()));
+            Some((file, text))
+        };
+        let converted = super::merlin::convert(&text, id, &mut load);
+        let derived = FileId(u32::try_from(lowerer.files.len()).unwrap_or(u32::MAX));
+        lowerer.files.push(SourceFile::mapped(
+            name.to_string(),
+            converted.text.clone(),
+            converted.lines,
+        ));
+        let parsed = lowerer.cache.parse(&converted.text);
+        lowerer.run(derived, parsed.syntax(), parsed.errors, name);
+    }
+}
+
 /// WLA-DX's syntax: read a statement at a time; its memory directives become section items and the
 /// rest is passed on as native text.
 struct WlaFrontend;
@@ -232,4 +269,20 @@ impl Frontend for WlaFrontend {
         lowerer.files.push(SourceFile::new(name.to_string(), text));
         lowerer.wla_file(id, name);
     }
+}
+
+/// Where a place in text a front end built line by line (`line_map`) came from: the whole original
+/// line. `None` when the file has no line map.
+pub(super) fn mapped_span(files: &[SourceFile], file: &SourceFile, span: Span) -> Option<Span> {
+    let line = file.line_col(span.start).0.checked_sub(1)?;
+    let &(from, number) = file.line_map.get(line)?;
+    let original = files.get(from.0 as usize)?;
+    let start = original.line_start(number as usize);
+    let next = original.line_start(number as usize + 1);
+    let text = original.text[start..next].trim_end_matches(['\n', '\r']);
+    Some(Span {
+        file: from,
+        start: u32::try_from(start).unwrap_or(u32::MAX),
+        end: u32::try_from(start + text.len()).unwrap_or(u32::MAX),
+    })
 }

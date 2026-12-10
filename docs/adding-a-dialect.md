@@ -16,6 +16,7 @@ The current dialects (`src/dialects/`):
 | `Native` | the default: ca65's language plus our additions (dotless directives, `.assume`, `.test`) |
 | `Ca65` | strictly ca65's: dotted directives only, none of our additions |
 | `Asar` | asar's language, patching a ROM |
+| `Merlin` | Merlin 32's language for the Apple IIgs: each line is turned into native text a line at a time (`src/lower/merlin.rs`), then read by the native front end |
 | `Wla` | WLA-DX's language for the 65816: memory map, sections placed by a placement engine (`src/placement.rs`), SNES header, checksum; a front end that turns WLA text into native text plus section items (`src/lower/wla.rs`) |
 
 ## Steps

@@ -175,6 +175,54 @@ fn macros_with_arguments_and_variadics() {
 }
 
 #[test]
+fn data_too_big_for_its_field_is_cut_without_a_message() {
+    // Bytes from the real asar: the low bytes are kept and nothing is said.
+    let rom = bytes(
+        "db $100, $1234, -1, -129\ndw $10000, $123456\nX = $7E0100\ndw X",
+        12,
+    );
+    assert_eq!(
+        rom,
+        [0, 0x34, 0xFF, 0x7F, 0, 0, 0x56, 0x34, 0x00, 0x01, 0, 0]
+    );
+}
+
+#[test]
+fn macros_have_their_own_plus_and_minus_labels_and_take_their_arguments_by_number() {
+    // Bytes from the real asar: `+` and `-` labels are local to each call of a macro.
+    let rom = bytes(
+        "macro skipper(n)\n bra +\n nop\n +\n db <n>\n bra +\n nop\n +\nendmacro\n%skipper(1)\n%skipper(2)",
+        14,
+    );
+    assert_eq!(
+        rom,
+        [
+            0x80, 1, 0xEA, 1, 0x80, 1, 0xEA, 0x80, 1, 0xEA, 2, 0x80, 1, 0xEA
+        ]
+    );
+    let rom = bytes(
+        "macro back(n)\n -\n dex\n bne -\n db <n>\nendmacro\n%back(7)\n%back(8)",
+        8,
+    );
+    assert_eq!(rom, [0xCA, 0xD0, 0xFD, 7, 0xCA, 0xD0, 0xFD, 8]);
+    let rom = bytes(
+        "macro v(...)\n db sizeof(...)\n db <...[0]>\n db <...[2]>\nendmacro\n%v(5,6,7)",
+        3,
+    );
+    assert_eq!(rom, [3, 5, 7]);
+}
+
+#[test]
+fn a_struct_can_be_indexed_like_an_array() {
+    // Bytes from the real asar: `pt[n].field` is the field plus n times the size of the struct.
+    let rom = bytes(
+        "struct pt $7E0100\n .x: skip 2\n .y: skip 2\nendstruct\ndw pt.x, pt.y, sizeof(pt)\ndw pt[2].x, pt[3].y, pt[1].y",
+        12,
+    );
+    assert_eq!(rom, [0, 1, 2, 1, 4, 0, 8, 1, 0x0E, 1, 6, 1]);
+}
+
+#[test]
 fn structs_and_their_sizes() {
     let rom = bytes(
         "struct pt $0000\n .x: skip 2\n .y: skip 2\nendstruct\ndw sizeof(pt), pt.y, pt.x",
@@ -287,10 +335,13 @@ fn table_file_mistakes_are_errors() {
         "{missing:?}"
     );
     let bad = with_files(source, &[("t.txt", b"A=zz\n")]).unwrap_err();
-    assert!(bad.iter().any(|e| e.contains("bad line")), "{bad:?}");
+    assert!(
+        bad.iter().any(|e| e.contains("Invalid table file")),
+        "{bad:?}"
+    );
     let no_equals = with_files(source, &[("t.txt", b"AB\n")]).unwrap_err();
     assert!(
-        no_equals.iter().any(|e| e.contains("bad line")),
+        no_equals.iter().any(|e| e.contains("Invalid table file")),
         "{no_equals:?}"
     );
 }
@@ -550,4 +601,57 @@ fn a_condition_that_mixes_operators_or_chains_a_comparison_is_an_error() {
     // The real asar refuses both (`Invalid condition`, `Broken if command`).
     assert!(condition("1 == 1 && 1 == 0 || 1 == 1").is_err());
     assert!(condition("2 > 1 == 1").is_err());
+}
+
+/// What `db "ab"` gives (or the error) after `table "t.tbl"<flags>` with this file.
+fn with_table(file: &str, flags: &str) -> Result<Vec<u8>, Vec<String>> {
+    with_files(
+        &format!("lorom\norg $008000\ntable \"t.tbl\"{flags}\ndb \"ab\"\n"),
+        &[("t.tbl", file.as_bytes())],
+    )
+    .map(|rom| rom[..2].to_vec())
+}
+
+#[test]
+fn table_files_are_read_as_asar_reads_them() {
+    // All from the real asar. `char=hex` by default, `hex=char` with `,rtl`.
+    assert_eq!(with_table("a=01\nb=02\n", ""), Ok(vec![1, 2]));
+    assert_eq!(with_table("a=01\nb=02", ""), Ok(vec![1, 2]));
+    assert_eq!(with_table("a=01\r\nb=02\r\n", ""), Ok(vec![1, 2]));
+    assert_eq!(with_table("\na=01\n\nb=02\n", ""), Ok(vec![1, 2]));
+    assert_eq!(with_table("a=0001\nb=02\n", ""), Ok(vec![1, 2]));
+    assert_eq!(with_table("01=a\n02=b\n", ",rtl"), Ok(vec![1, 2]));
+}
+
+#[test]
+fn a_bad_table_line_is_refused_and_named_by_its_number() {
+    // asar: an even length of 4 to 10, all hex digits, no `0x`; blank lines count in the number.
+    let bad = |file: &str, flags: &str, line: usize| {
+        let errors = with_table(file, flags).unwrap_err();
+        let want = format!("Invalid table file. Invalid entry on line: {line}");
+        assert!(
+            errors.iter().any(|e| e.contains(&want)),
+            "{file:?}: {errors:?}"
+        );
+    };
+    bad("a=1\nb=02\n", "", 1);
+    bad("a=01\nb=0x2\n", "", 2);
+    bad("a=01\nb=zz\n", "", 2);
+    bad("a=01\n\nb=0\n", "", 3);
+    bad("1=a\n02=b\n", ",rtl", 1);
+    bad("01=ab\n02=b\n", ",rtl", 1);
+}
+
+#[test]
+fn small_forms_the_real_asar_accepts() {
+    // Bytes from the real asar for each.
+    assert_eq!(bytes("rep 3 : db 1", 4), [1, 1, 1, 0]);
+    assert_eq!(bytes("rep 0 : db 1\ndb 2", 2), [2, 0]);
+    assert_eq!(bytes("!x = 2+3\ndb !x", 2), [5, 0]);
+}
+
+#[test]
+fn small_mistakes_the_real_asar_refuses() {
+    refused("warnings pull", "without");
+    refused("!s = \"a\ndb 1", "quotes");
 }

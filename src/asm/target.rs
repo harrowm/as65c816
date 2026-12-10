@@ -49,7 +49,14 @@ impl Pass<'_> {
                 .is_some_and(|name| self.uninitialised.contains(name))
         {
             // An address past u32 cannot be placed: `place` refuses it as out of range.
-            let address = u32::try_from(self.pc - self.shift).unwrap_or(u32::MAX);
+            let at = if self.profile.placement.packed {
+                let at = self.packed_next;
+                self.packed_next += bytes.len() as i64;
+                at
+            } else {
+                self.pc - self.shift
+            };
+            let address = u32::try_from(at).unwrap_or(u32::MAX);
             if let Err(e) = self.image.place(address, bytes) {
                 self.error("E0018", e.to_string(), loc);
             }

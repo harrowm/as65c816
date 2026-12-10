@@ -7,16 +7,15 @@ behind behaviour that tests pin down are in `docs/decisions.md`; everything that
 
 ## Status
 
-Four input languages (native, ca65, asar, WLA-DX) lower to one set of items and share one back end;
+Five input languages (native, ca65, asar, WLA-DX, Merlin 32) lower to one set of items and share one back end;
 `tests/architecture.rs` keeps the layers apart. Each language is held against its real tool (ca65 by
 differential tests, asar and WLA-DX by their own test suites). Disassembler, formatter and language
 server cover the 65816; SPC700 and Super FX are assembled as well.
 
 ## Open
 
-1. **Merlin 32 source reader** (a fifth dialect), the usual assembler for Apple IIgs 65816 work.
-   Check each construct against the real Merlin 32, as was done for asar and WLA-DX.
-2. **Small asar items:** `table` files, `print pc`, `print freespaceuse`.
+1. ~~Merlin 32~~ done, including link scripts and OMF (`docs/merlin.md`).
+2. ~~Small asar items~~ done: `print pc`, strict `table` file checks (`freespaceuse` and `table` already existed).
 3. **Mutation sweep** on GitHub Actions only (never locally: it overloads the machine). The first
    partial sweep missed 556 mutants; the later code (front-end hooks, asar conditions, fixpoint,
    fuzz) has not been swept.

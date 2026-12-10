@@ -33,6 +33,7 @@ mod expansion;
 mod expressions;
 mod frontend;
 mod instructions;
+mod merlin;
 mod rom;
 mod shared;
 mod state;
@@ -112,6 +113,9 @@ pub fn resolve_span(files: &[SourceFile], span: Span) -> Span {
     let Some(file) = files.get(span.file.0 as usize) else {
         return span;
     };
+    if let Some(mapped) = frontend::mapped_span(files, file, span) {
+        return mapped;
+    }
     let Some(origin) = file.origin else {
         return span;
     };
@@ -163,6 +167,9 @@ pub struct SourceFile {
     /// rewritten text keeps the line numbers of the original, so a place in it is shown as the
     /// same line of the original (see [`resolve_span`]).
     pub origin: Option<FileId>,
+    /// For text built from lines of several places: for each line, the file and 0-based line it
+    /// came from. Empty when `origin` (or nothing) says where the text is from.
+    pub line_map: Vec<(FileId, u32)>,
 }
 
 impl SourceFile {
@@ -176,6 +183,19 @@ impl SourceFile {
             text,
             line_starts,
             origin: None,
+            line_map: Vec::new(),
+        }
+    }
+
+    /// Text made line by line from places in other files: `line_map` has one entry per line.
+    pub fn mapped(
+        name: impl Into<String>,
+        text: impl Into<String>,
+        line_map: Vec<(FileId, u32)>,
+    ) -> Self {
+        SourceFile {
+            line_map,
+            ..SourceFile::new(name, text)
         }
     }
 

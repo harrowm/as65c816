@@ -84,6 +84,8 @@ pub struct SegmentSpec {
     pub load_name: Option<String>,
     /// A fixed address (ORG), for a segment that is not placed by the loader.
     pub org: u32,
+    /// The whole KIND word as given (Merlin's `KND`), instead of the kind and attributes above.
+    pub word: Option<u16>,
 }
 
 impl SegmentSpec {
@@ -125,6 +127,13 @@ impl SegmentSpec {
                     .map_err(|_| format!("`{item}`: not an address"))?;
                 }
                 ("load-name", v) if !v.is_empty() => spec.load_name = Some(v.to_string()),
+                ("word", v) => {
+                    let digits = v.strip_prefix('$').unwrap_or(v);
+                    spec.word = Some(
+                        u16::from_str_radix(digits, 16)
+                            .map_err(|_| format!("`{item}`: not a 16-bit hex value"))?,
+                    );
+                }
                 _ => return Err(format!("`{item}`: not a segment option")),
             }
         }
@@ -145,6 +154,9 @@ pub struct OmfOptions {
     pub entry: Option<String>,
     /// The load name of the file's segments (at most 10 characters).
     pub load_name: String,
+    /// Write the file the way Merlin 32 does: names a fixed 10 characters wide (`LABLEN` 10, no
+    /// length byte), the attribute `$1000` unless a segment says otherwise, and `SUPER` records.
+    pub merlin: bool,
 }
 
 /// A value the loader works out: the address of a segment plus an offset, shifted and cut.
@@ -383,7 +395,7 @@ fn write_segment(
     let mut supers: std::collections::BTreeMap<u8, Vec<u32>> = Default::default();
     let mut loose: Vec<&Patch> = Vec::new();
     for p in patches {
-        let ty = if options.compress == Compress::Super {
+        let ty = if options.compress == Compress::Super || options.merlin {
             super_type(p, this)
         } else {
             None
@@ -404,7 +416,9 @@ fn write_segment(
         super_record(&mut relocs, *ty, offsets);
     }
     for p in loose {
-        let compact = options.compress != Compress::None && p.offset <= 0xFFFF && p.value <= 0xFFFF;
+        let compact = (options.compress != Compress::None || options.merlin)
+            && p.offset <= 0xFFFF
+            && p.value <= 0xFFFF;
         let head = [p.width, p.shift as u8];
         if p.target == this {
             if compact {
@@ -455,7 +469,17 @@ fn write_segment(
         Version::V20 => 0x2C,
         Version::V21 => 0x30,
     };
-    let disp_data = disp_name + 10 + 1 + seg.name.len();
+    // (What follows a `\u{1}` in a section name only keeps two segments of one name apart.)
+    let shown = seg
+        .name
+        .split('\u{1}')
+        .next()
+        .unwrap_or_default()
+        .to_string();
+    // Merlin pads a name of up to 10 characters to 10 and gives a longer one a length byte.
+    let fixed = options.merlin && shown.len() <= 10;
+    let name_len = if fixed { 10 } else { 1 + shown.len() };
+    let disp_data = disp_name + 10 + name_len;
     let total = disp_data + body.len();
     let align = match spec.align {
         Some(a) => a,
@@ -469,13 +493,28 @@ fn write_segment(
     put32(&mut out, 0); // RESSPC
     put32(&mut out, seg.bytes.len() as u32); // LENGTH
     out.push(0); // undefined
-    out.push(0); // LABLEN: the name has a length byte
+    // LABLEN: 0 means the name has a length byte; Merlin pads its names to 10 characters.
+    out.push(if fixed { 10 } else { 0 });
     out.push(4); // NUMLEN
     out.push(2); // VERSION
     put32(&mut out, 0x1_0000); // BANKSIZE
-    put16(&mut out, u32::from(kind as u16 | spec.attrs));
+    let attrs = if options.merlin && spec.attrs == 0 {
+        attr::NO_SPECIAL_MEMORY
+    } else {
+        spec.attrs
+    };
+    put16(
+        &mut out,
+        u32::from(spec.word.unwrap_or(kind as u16 | attrs)),
+    );
     put16(&mut out, 0); // undefined
     put32(&mut out, spec.org); // ORG
+    // (Merlin writes 1 for a page and 2 for a bank, not the sizes.)
+    let align = match (options.merlin, align) {
+        (true, 0x100) => 1,
+        (true, 0x1_0000) => 2,
+        _ => align,
+    };
     put32(&mut out, align); // ALIGN
     out.push(0); // NUMSEX
     out.push(0); // LCBANK
@@ -489,8 +528,14 @@ fn write_segment(
     let mut padded = load_name.into_bytes();
     padded.resize(10, b' ');
     out.extend_from_slice(&padded);
-    out.push(seg.name.len() as u8);
-    out.extend_from_slice(seg.name.as_bytes());
+    if fixed {
+        let mut name = shown.clone().into_bytes();
+        name.resize(10, b' ');
+        out.extend_from_slice(&name);
+    } else {
+        out.push(shown.len() as u8);
+        out.extend_from_slice(shown.as_bytes());
+    }
     out.extend_from_slice(&body);
     debug_assert_eq!(out.len(), total);
     out
@@ -754,8 +799,22 @@ pub fn link_omf(objects: &[Object], options: &OmfOptions) -> Result<Vec<u8>, Vec
     let default = SegmentSpec::default();
     let count = segs.len();
     for (index, seg) in segs.iter_mut().enumerate() {
-        let spec = options.segments.get(&seg.name).unwrap_or(&default);
-        let kind = spec.kind.unwrap_or_else(|| default_kind(&seg.name));
+        // A description given on the command line wins over one a front end put in the name
+        // (`name\u{1}number\u{1}options`, as a Merlin link script does).
+        let shown = seg.name.split('\u{1}').next().unwrap_or_default();
+        let embedded = seg
+            .name
+            .splitn(3, '\u{1}')
+            .nth(2)
+            .and_then(|text| SegmentSpec::parse(&format!("x={text}")).ok())
+            .map(|(_, spec)| spec);
+        let spec = options
+            .segments
+            .get(&seg.name)
+            .or_else(|| options.segments.get(shown))
+            .or(embedded.as_ref())
+            .unwrap_or(&default);
+        let kind = spec.kind.unwrap_or_else(|| default_kind(shown));
         out.extend(write_segment(seg, index + 1, index, spec, kind, options));
     }
     if let Some(size) = options.stack {
