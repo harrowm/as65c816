@@ -36,6 +36,11 @@ fn build(source: &Path, config: Option<&Path>, asar: bool) -> String {
     if !result.status.success() {
         // A source that does not build on its own (needs a linker script of another tool) is
         // recorded as such, so a change that makes it build, or stops it, shows up too.
+        eprintln!(
+            "{}: {}",
+            source.display(),
+            String::from_utf8_lossy(&result.stderr)
+        );
         return "does-not-build".to_string();
     }
     let bytes = std::fs::read(&out).unwrap();
