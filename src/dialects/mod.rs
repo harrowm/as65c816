@@ -13,7 +13,7 @@ pub enum Dialect {
     Native,
     /// Strictly ca65's: dotted directives only, and none of our additions.
     Ca65,
-    /// WLA-DX's (the 65816 assembler `wla-65816`). Being built: see `plan_wla.md`.
+    /// WLA-DX's (the 65816 assembler `wla-65816`). See `docs/wla.md`.
     Wla,
     /// asar's: labels need their colon, directives have no dot, `!defines`, free space, patching.
     Asar,

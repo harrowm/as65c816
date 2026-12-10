@@ -14,7 +14,7 @@
 //! | What the output file looks like | [`output::OutputFormat`] | [`output::RawBinary`] |
 //!
 //! Today also: [`encode`], the inverse of the instruction table in
-//! [`m65c816-isa`](https://crates.io/crates/m65c816-isa). See `plan.md` for what comes next.
+//! [`m65c816-isa`](https://crates.io/crates/m65c816-isa). See `plan.md` for what is left.
 
 pub mod arch;
 pub mod asm;

@@ -599,7 +599,7 @@ volume, and `-i disk.po` adds them to a copy of a bootable disk.
 Pinned by tests so they cannot change by accident: direct page versus absolute follows the digits
 written (ca65 follows the value); on the 65816 `brk` and `cop` carry a signature byte (`brk` is two
 bytes, `cop #$12` takes `#`; on the 6502 and 65C02 a bare `brk` is one byte, as everywhere); `mvn $01,$02`
-takes bank numbers. A leading `<` takes the low byte (`ldx <(table-$fa),y`), as in ca65. See [`plan.md`](plan.md), section 15,
+takes bank numbers. A leading `<` takes the low byte (`ldx <(table-$fa),y`), as in ca65. See [`docs/decisions.md`](docs/decisions.md)
 for these and the design decisions.
 
 ## As a library

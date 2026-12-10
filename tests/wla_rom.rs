@@ -483,7 +483,7 @@ fn sine_tables_write_steps_plus_one_values_cut_toward_zero() {
 
 #[test]
 fn tables_write_values_in_columns_and_strings_are_numbers() {
-    // From the real tool (see the survey in `plan_wla.md`).
+    // From the real tool (`wla-65816` 10.8).
     let r = rom(
         ".BANK 0\n.ORG 0\n.TABLE byte, word, BYTE, dw, dsb 2, long, byt\n\
          .ROW \"a\", \"bc\", \"d\", \"ef\", \"g\", \"h\", \"ijk\", \"l\"\n\
