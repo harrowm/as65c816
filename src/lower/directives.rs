@@ -187,7 +187,16 @@ impl Lowerer<'_> {
             ".pullpc" => Some(Item::Rom(RomItem::PullPc)),
             ".pushbase" => Some(Item::Rom(RomItem::PushBase)),
             ".pullbase" => Some(Item::Rom(RomItem::PullBase)),
-            ".warnings" | ".check" | ".asar" | ".optimize" | ".warn" | ".print" => None,
+            ".warnings" | ".check" | ".asar" | ".optimize" => None,
+            // The same message as asar's `print` and `warn`: strings, `hex(x)`, `dec(x)`, `pc`.
+            ".warn" | ".print" => {
+                let text: Vec<String> = args.iter().map(|a| a.text().to_string()).collect();
+                let pieces = self.message_pieces(&text.join(","), loc)?;
+                Some(Item::Message {
+                    warn: name == ".warn",
+                    pieces,
+                })
+            }
             ".scope" | ".proc" => {
                 let given = args
                     .first()

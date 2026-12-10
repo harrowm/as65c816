@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+* **Native `.print` and `.warn`** (with `--rom-directives`) give a note or a warning: strings and
+  numbers, shown once. They were accepted and ignored before.
+
 ## 0.7.0 - 2026-12-10
 
 * **Merlin 32 dialect** (`--dialect merlin`): columns, `:local` labels, `]variables`, expressions
