@@ -52,28 +52,8 @@ impl Dialect {
         self != Dialect::Asar
     }
 
-    /// ca65's macros: a call may leave out its last arguments, `@local` in an argument is the
-    /// caller's, `.paramcount`, and `.define`d names and ca65's functions expand inside bodies.
-    pub fn has_native_macro_rules(self) -> bool {
-        self.shares_native_semantics()
-    }
-
-    /// The text put in front of a directive when one is written out in source (`.db`): ca65 has a
-    /// dot, asar none.
-    pub fn directive_prefix(self) -> &'static str {
-        match self {
-            Dialect::Native | Dialect::Ca65 | Dialect::Wla => ".",
-            Dialect::Asar => "",
-        }
-    }
-
     /// asar's pseudo-opcodes: `inx #3` is three `inx`, `asl #2`, and the long branches.
     pub fn has_pseudo_opcodes(self) -> bool {
-        self == Dialect::Asar
-    }
-
-    /// A string in data takes the width of the data, and goes through a `table` (`'a' = $01`).
-    pub fn strings_have_widths_and_tables(self) -> bool {
         self == Dialect::Asar
     }
 
@@ -85,12 +65,6 @@ impl Dialect {
     /// asar's functions that read files and the ROM (`filesize()`, `read1()`, `readfile1()` ...).
     pub fn has_rom_functions(self) -> bool {
         self == Dialect::Asar
-    }
-
-    /// Native rules for floating point in an expression (`sin`, `pi`; results cut toward zero
-    /// unless a whole number give or take rounding), in place of asar's.
-    pub fn has_native_float_math(self) -> bool {
-        self.shares_native_semantics()
     }
 
     /// The differences in how a line is read into a syntax tree.

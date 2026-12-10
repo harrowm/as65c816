@@ -8,8 +8,38 @@
 
 use super::*;
 
+/// How the common lowering behaves for a front end: the questions it answers about its language.
+/// (The lowerer reads these from the front end it was given; it never looks at the dialect.)
+#[derive(Clone, Copy, Debug)]
+pub(super) struct LowerRules {
+    /// ca65's macros: a call may leave out its last arguments, `@local` in an argument is the
+    /// caller's, `.paramcount`, and `.define`d names and ca65's functions expand inside bodies.
+    pub native_macro_rules: bool,
+    /// Native rules for floating point in an expression (`sin`, `pi`; results cut toward zero
+    /// unless a whole number give or take rounding), in place of asar's.
+    pub native_float_math: bool,
+    /// A string in data takes the width of the data, and goes through a `table` (`'a' = $01`).
+    pub string_widths_and_tables: bool,
+    /// The text put in front of a directive when one is written out in source (`.db`): ca65 has a
+    /// dot, asar none.
+    pub directive_prefix: &'static str,
+}
+
+/// The rules of the native syntax (ca65's), which WLA-DX's front end shares.
+const NATIVE_RULES: LowerRules = LowerRules {
+    native_macro_rules: true,
+    native_float_math: true,
+    string_widths_and_tables: false,
+    directive_prefix: ".",
+};
+
 /// Reads a file of one dialect.
 pub(super) trait Frontend {
+    /// The answers to the lowerer's questions about this language.
+    fn rules(&self) -> LowerRules {
+        NATIVE_RULES
+    }
+
     /// Read `text` (the file `name`, with id `id`) and lower it.
     fn read(&self, lowerer: &mut Lowerer, id: FileId, text: String, name: &str);
 
@@ -85,6 +115,15 @@ impl Frontend for NativeFrontend {
 struct AsarFrontend;
 
 impl Frontend for AsarFrontend {
+    fn rules(&self) -> LowerRules {
+        LowerRules {
+            native_macro_rules: false,
+            native_float_math: false,
+            string_widths_and_tables: true,
+            directive_prefix: "",
+        }
+    }
+
     fn read(&self, lowerer: &mut Lowerer, id: FileId, text: String, name: &str) {
         lowerer.files.push(SourceFile::new(name.to_string(), text));
         lowerer.asar_file(id, name);
