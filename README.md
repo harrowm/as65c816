@@ -623,13 +623,6 @@ Loading files, reporting diagnostics, writing output and writing symbols are tra
 (`SourceLoader`, `DiagnosticSink`, `OutputFormat`, `SymbolFormat`), so an editor, a build system
 or a WASM page can supply its own. `default-features = false` leaves out the command line.
 
-## Adding another assembler's language
-
-Every language (native, ca65, asar, WLA-DX) is read by a front end into one common list of items, and
-one back end does the rest, so a new format is a front end plus a few tables, with no change to the
-back end. `docs/adding-a-dialect.md` is the step-by-step guide: what to add where, how to check it
-against the real tool, and the architecture tests that keep the layers apart.
-
 ## Developing
 
 ```sh
