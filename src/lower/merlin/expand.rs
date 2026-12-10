@@ -44,6 +44,8 @@ struct Expander<'a> {
     emitted: usize,
     /// The macro libraries `USE` has read (a second `USE` of one does nothing).
     used: std::collections::HashSet<String>,
+    /// The segment names a link script has given so far.
+    segments: std::collections::HashSet<String>,
     load: &'a mut dyn FnMut(&str) -> Option<(FileId, String)>,
 }
 
@@ -65,6 +67,7 @@ pub(in crate::lower) fn convert(
         calls: 0,
         emitted: 0,
         used: std::collections::HashSet::new(),
+        segments: std::collections::HashSet::new(),
         load,
     };
     e.run();
@@ -176,10 +179,7 @@ impl Expander<'_> {
             "LUP" => self.lup(&src, &operand),
             "PUT" | "USE" => self.include(&src, &label, &operand),
             "ASM" => self.assemble_file(&src, &operand),
-            "TYP" if is_omf_type(&operand, &self.conv) => self.error(
-                "OMF output from a link script is not done: only fixed-address types (such as $06) are",
-                &src,
-            ),
+            "TYP" => self.conv.omf = is_omf_type(&operand, &self.conv),
             "PMC" | ">>>" => {
                 let end = operand.find(['.', ',', ' ']).unwrap_or(operand.len());
                 let name = operand[..end].to_string();
@@ -243,6 +243,23 @@ impl Expander<'_> {
             return self.error(&format!("cannot read the file {name}"), src);
         };
         self.calls += 1;
+        if self.conv.omf {
+            // One segment to a file, named by the `SNA` line that follows (no name if there is none).
+            let name = self
+                .queue
+                .iter()
+                .take_while(|l| !fields(&l.text).opcode.eq_ignore_ascii_case("ASM"))
+                .map(|l| fields(&l.text))
+                .find(|f| f.opcode.eq_ignore_ascii_case("SNA"))
+                .map_or_else(String::new, |f| f.operand.trim().to_string());
+            let mut name = name.trim_matches(['"', '\'']).to_string();
+            // (Two files may share a name, or have none: they are still two segments.)
+            if self.segments.contains(&name) {
+                name = format!("{name}\u{1}{}", self.segments.len());
+            }
+            self.segments.insert(name.clone());
+            self.emit(format!(".segment \"{name}\""), src);
+        }
         let lines: Vec<Src> = lines_of(&text, file, src.depth + 1).into_iter().collect();
         let private = private_labels(&lines, self.calls);
         for mut l in lines.into_iter().rev() {

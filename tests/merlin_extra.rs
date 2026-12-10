@@ -84,10 +84,70 @@ fn a_link_script_joins_files_with_private_labels_and_ent_ext() {
     );
 }
 
+/// The OMF file a link script makes, written as Merlin does.
+fn omf_of(files: &[(&str, &str)]) -> String {
+    let mut loader = MemoryLoader::new();
+    for (name, text) in files {
+        loader.insert(*name, text.as_bytes());
+    }
+    let mut sink = Diagnostics::new();
+    let mut options = Options::default();
+    options.language.dialect = Dialect::Merlin;
+    options.linking.object = true;
+    let out = assemble("t.s", &loader, &mut sink, &options);
+    let object = out.object.expect("an object");
+    let options = as65c816::omf::OmfOptions {
+        merlin: true,
+        ..Default::default()
+    };
+    let bytes = as65c816::omf::link_omf(&[object], &options).expect("a load file");
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
 #[test]
-fn a_link_script_for_an_omf_file_says_it_is_not_done() {
-    let (_, errors) = build(&[("t.s", " TYP $B3\n DSK out\n ASM a.s\n"), ("a.s", " NOP\n")]);
-    assert!(errors.iter().any(|e| e.contains("OMF")), "{errors:?}");
+fn a_link_script_for_an_omf_file_makes_the_segments_merlin_makes() {
+    // Hex from the real merlin32 for this script: one segment to a file, named by SNA, with a
+    // SUPER record for the `JSR` that goes from one segment into the other.
+    let hex = omf_of(&[
+        (
+            "t.s",
+            " TYP $B3\n DSK out\n ASM a.s\n SNA outa\n ASM b.s\n SNA outb\n",
+        ),
+        (
+            "a.s",
+            " REL\n EXT NEXT\nMAIN JSR NEXT\n LDA #1\n RTS\n ENT MAIN\n",
+        ),
+        ("b.s", " REL\n ENT NEXT\nNEXT LDX #2\n RTS\n"),
+    ]);
+    assert_eq!(
+        hex,
+        "540000000000000006000000000a04020000010000100000000000000000000000000100000000002c004000\
+         202020202020202020206f757461202020202020f206000000200000a90160f7030000000f00010049000000\
+         0000000003000000000a04020000010000100000000000000000000000000200000000002c00400020202020\
+         2020202020206f757462202020202020f203000000a2026000"
+    );
+}
+
+#[test]
+fn omf_segments_without_a_name_or_with_a_long_one() {
+    // Also from the real merlin32: no SNA is ten blanks, and a longer name has a length byte.
+    let files = |link: &'static str| {
+        [
+            ("t.s", link),
+            ("a.s", " REL\n EXT FAR\n JSR FAR\n RTS\n"),
+            ("b.s", " REL\n ENT FAR\nFAR NOP\n RTL\n"),
+        ]
+    };
+    let unnamed = omf_of(&files(" TYP $B3\n ASM a.s\n ASM b.s\n"));
+    assert!(
+        unnamed.contains("2020202020202020202020202020202020202020f2"),
+        "{unnamed}"
+    );
+    assert_eq!(unnamed.len(), 308);
+    let long = omf_of(&files(
+        " TYP $B3\n ASM a.s\n SNA aaaaaaaaaaaaaaaaaaa\n ASM b.s\n SNA x\n",
+    ));
+    assert!(long.contains(&format!("13{}", "61".repeat(19))), "{long}");
 }
 
 #[test]

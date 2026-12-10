@@ -37,6 +37,9 @@ struct Convert {
     dum: Option<i64>,
     /// How many `DO`/`IF` are open (a `FIN` with none open is ignored, as in Merlin).
     open_ifs: usize,
+    /// A link script for an OMF file (`TYP $B3`): each file is a segment, and `ORG` and `REL` mean
+    /// nothing because the loader places it.
+    omf: bool,
 }
 
 /// The fields of a line: label (starts in column 0), opcode, operand, comment.
@@ -374,6 +377,7 @@ impl Convert {
             pc: None,
             dum: None,
             open_ifs: 0,
+            omf: false,
         }
     }
 
@@ -553,7 +557,7 @@ impl Convert {
             }
         };
         Some(match op {
-            "ORG" if operand.is_empty() => String::new(),
+            "ORG" if operand.is_empty() || self.omf => String::new(),
             "ORG" => match expr(operand, Ctx::Word) {
                 Some(e) => format!(".org {e}"),
                 None => unreadable(operand),
@@ -562,6 +566,8 @@ impl Convert {
             "DW" | "DA" => list(".word", Ctx::Byte),
             "DDB" => list(".dbyt", Ctx::Byte),
             "ADR" => list(".faraddr", Ctx::Byte),
+            // (An OMF file cannot hold a four byte address: it is three bytes and a zero.)
+            "ADRL" if self.omf => format!("{}\n .byte 0", list(".faraddr", Ctx::Byte)),
             "ADRL" => list(".dword", Ctx::Byte),
             "HEX" => {
                 let digits: String = operand.chars().filter(|c| *c != ',').collect();
@@ -746,6 +752,17 @@ impl Convert {
                 _ => (None, operand),
             };
             return match expr(rest, Ctx::Byte) {
+                Some(e) if self.omf && !e.starts_with('(') => {
+                    // An OMF file needs the plain address, which the loader works out.
+                    let value = match prefix {
+                        Some('<') if immediate => e,
+                        Some('<') => format!("{e}&$FF"),
+                        Some('>') => format!("{e}>>8"),
+                        Some(_) => format!("{e}>>16"),
+                        None => e,
+                    };
+                    format!("{lower} {value}")
+                }
                 Some(e) => {
                     let value = match prefix {
                         Some('<') if immediate => e,
@@ -803,6 +820,8 @@ impl Convert {
             Some('>') => format!(">(({e})&$FFFFFF)"),
             Some('^') => format!("<((({e})>>16)&$FF)"),
             Some(_) => format!("!(({e})&$FFFF)"),
+            // (In an OMF file the loader works out an address, which a mask would hide from it.)
+            None if self.omf => e,
             None if wide => format!("(({e})&$FFFFFF)"),
             // (A long branch stays inside its bank: the target is cut to 16 bits.)
             None if matches!(op, "BRL" | "PER") => format!("(({e})&$FFFF)"),

@@ -299,6 +299,9 @@ struct OmfArgs {
     /// OMF: the load name of the segments (up to 10 characters).
     #[arg(long, requires = "omf", default_value = "")]
     omf_load_name: String,
+    /// OMF: write the file as Merlin 32 does (fixed 10-character names, SUPER relocations).
+    #[arg(long, requires = "omf")]
+    omf_merlin: bool,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -336,6 +339,7 @@ impl OmfArgs {
             stack: self.omf_stack,
             entry: self.omf_entry.clone(),
             load_name: self.omf_load_name.clone(),
+            merlin: self.omf_merlin,
         }
     }
 }

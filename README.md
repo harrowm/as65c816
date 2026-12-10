@@ -309,7 +309,7 @@ Options: `--omf-segment NAME=kind,attributes,...` (kinds `code`, `data`, `jump-t
 `init`, `dp-stack`; attributes `dynamic`, `private`, `position-independent`, `reloadable`,
 `absolute-bank`, `no-special-memory`, `bank-relative`, `skip`; also `align=none|page|bank`,
 `org=ADDR`, `load-name=NAME`); `--omf-stack SIZE` (adds a direct page and stack segment);
-`--omf-entry NAME` (where the program starts); `--omf-load-name`; `--omf-version 2.0|2.1`
+`--omf-entry NAME` (where the program starts); `--omf-merlin` (write the file as Merlin 32 does, for its link scripts: `docs/merlin.md`); `--omf-load-name`; `--omf-version 2.0|2.1`
 (2.1 adds `TEMPORG` and the bank-relative and skip attributes); and `--omf-compress
 none|compact|super` for `RELOC`/`INTERSEG` (every loader), `cRELOC`/`cINTERSEG`, or `SUPER`
 records (GS/OS 5 and later; the smallest). Sections named `DATA`, `BSS` and `RODATA` are data
