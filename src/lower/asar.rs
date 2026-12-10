@@ -6,6 +6,7 @@
 use super::frontend::Pseudo;
 use super::*;
 
+mod conditions;
 mod macros;
 mod spc;
 mod structs;
@@ -316,7 +317,7 @@ impl Lowerer<'_> {
 
     /// Is the expression true (`if`, `elseif`, `while`)? A fraction counts as true when asar's
     /// `math round` is off; an expression that cannot be worked out is false.
-    fn asar_truth(&mut self, ctx_id: FileId, line: usize, text: &str) -> bool {
+    pub(in crate::lower) fn asar_truth(&mut self, ctx_id: FileId, line: usize, text: &str) -> bool {
         let Some((node, loc)) = self.asar_parse(ctx_id, line, text) else {
             return false;
         };
@@ -463,7 +464,7 @@ impl Lowerer<'_> {
                 let truth = parent_active && {
                     self.flush(ctx, current);
                     let text = self.expand_defines(rest, 0);
-                    self.asar_truth(ctx.id, line, &text)
+                    self.asar_condition(ctx.id, line, &text)
                 };
                 ctx.conds.open(parent_active, truth);
             }
@@ -483,7 +484,7 @@ impl Lowerer<'_> {
                     } else {
                         self.flush(ctx, current);
                         let text = self.expand_defines(rest, 0);
-                        self.asar_truth(ctx.id, line, &text)
+                        self.asar_condition(ctx.id, line, &text)
                     }
                 };
                 ctx.conds.next_branch(|| truth, word == "else");
@@ -508,7 +509,7 @@ impl Lowerer<'_> {
         for _ in 0..65536 {
             self.flush(ctx, current);
             let text = self.expand_defines(cond, 0);
-            if !self.asar_truth(ctx.id, line, &text) {
+            if !self.asar_condition(ctx.id, line, &text) {
                 return;
             }
             self.exec(ctx, body, current, depth + 1);

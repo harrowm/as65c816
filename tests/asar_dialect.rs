@@ -521,3 +521,33 @@ fn a_fraction_is_true_in_a_test_only_once_math_round_is_off() {
         .unwrap();
     assert_eq!(&modern[..8], &[1, 7, 12, 0, 1, 0xff, 4, 6]);
 }
+
+/// 1 or 0: what an `if` with this condition does (`db 1` when true, `db 0` when not).
+fn condition(text: &str) -> Result<u8, Vec<String>> {
+    asar(&format!(
+        "asar 1.90\nlorom\norg $008000\nif {text}\n db 1\nelse\n db 0\nendif\n"
+    ))
+    .map(|rom| rom[0])
+}
+
+#[test]
+fn conditions_follow_asars_order_not_cs() {
+    // All from the real asar: `&&` and `||` are one rank and stop at the deciding term.
+    assert_eq!(condition("1 == 1 || 0 == 1 && 0 == 1"), Ok(1));
+    assert_eq!(condition("0 == 1 && 0 == 1 || 1 == 1"), Ok(0));
+    assert_eq!(condition("1 || 0 && 0"), Ok(1));
+    assert_eq!(condition("0 && 0 || 1"), Ok(0));
+    assert_eq!(condition("1 < 2 && 2 < 3"), Ok(1));
+    assert_eq!(condition("1 <= 0 || 5 > 4"), Ok(1));
+    assert_eq!(condition("1+1 == 2"), Ok(1));
+    assert_eq!(condition("3 >= 3"), Ok(1));
+    assert_eq!(condition("1 != 2"), Ok(1));
+    assert_eq!(condition("1 = 1"), Ok(1));
+}
+
+#[test]
+fn a_condition_that_mixes_operators_or_chains_a_comparison_is_an_error() {
+    // The real asar refuses both (`Invalid condition`, `Broken if command`).
+    assert!(condition("1 == 1 && 1 == 0 || 1 == 1").is_err());
+    assert!(condition("2 > 1 == 1").is_err());
+}
