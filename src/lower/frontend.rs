@@ -58,6 +58,9 @@ pub(super) trait Frontend {
     /// Before the first file is read.
     fn begin(&self, _lowerer: &mut Lowerer) {}
 
+    /// Before each of the files is read (the entry and then the others), by its name.
+    fn file_start(&self, _lowerer: &mut Lowerer, _name: &str) {}
+
     /// After the last file is read: what must have been closed by now.
     fn finish(&self, _lowerer: &mut Lowerer) {}
 
@@ -268,6 +271,14 @@ impl Frontend for WlaFrontend {
     fn read(&self, lowerer: &mut Lowerer, id: FileId, text: String, name: &str) {
         lowerer.files.push(SourceFile::new(name.to_string(), text));
         lowerer.wla_file(id, name);
+    }
+
+    fn file_start(&self, lowerer: &mut Lowerer, name: &str) {
+        lowerer.library_place(name);
+    }
+
+    fn finish(&self, lowerer: &mut Lowerer) {
+        lowerer.discard_unused_sections();
     }
 }
 

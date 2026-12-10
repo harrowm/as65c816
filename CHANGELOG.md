@@ -4,6 +4,10 @@
 
 * **Native `.print` and `.warn`** (with `--rom-directives`) give a note or a warning: strings and
   numbers, shown once. They were accepted and ignored before.
+* **WLA-DX link files:** `build --dialect wla --linkfile FILE` reads `[objects]`, `[libraries]` (with
+  bank, slot and base), `[definitions]`, `[header]`, `[footer]`, `[sections]` and `[ramsections]`;
+  `--discard-unused` is `wlalink -d`. Checked against the real linker. `AFTER ... OFFSET n` now
+  leaves the gap.
 
 ## 0.7.0 - 2026-12-10
 

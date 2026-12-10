@@ -15,7 +15,22 @@ state of a pass (register widths, addresses, alignment) is an `Item` or a host f
 * State functions: `slot() base() org() orga() accu() index() align() section.alignment`, `bank()`.
 * Several objects in one build (exports, link-time `-D` definitions).
 
+## Link files
+`build --dialect wla --linkfile FILE [--discard-unused]` reads a `wlalink` link file. Each `x.o` or
+`x.lib` in it stands for the source `x.s` (or `.asm`) beside it; the sources are built together in
+the file's order. Checked byte for byte against the real `wla-65816` and `wlalink`:
+
+* `[objects]`, and `[libraries]` with `bank B slot S [base N] file.lib` (the library's sections go in
+  that bank and slot; sections are placed largest first as `wlalink` does).
+* `[definitions]` (as `-D`), `[header]` and `[footer]` (files put before and after the ROM).
+* `[sections]` and `[ramsections]` rules: `bank`, `slot`, `org`, `orga`, `force`/`free`/... types,
+  `priority`, `align`, `offset`, `after`, `appendto`. An `org` fixes the section there.
+* `--discard-unused` is `wlalink -d`: FREE, SEMI* and RAM sections nothing refers to are left out.
+
+`[sectionwriteorder]` and `[ramsectionwriteorder]` are refused with a message.
+
 ## Not supported
-* Object/library files (`.o`, `.lib`) written to disk, `.LIBRARY`, linker scripts other than what the
-  corpus uses, other CPUs.
+* WLA's binary `.o` and `.lib` files are not read or written: the sources are built in one go.
+  `.LIBRARY` is not a directive of WLA-DX 10.8, so there is nothing to support.
+* The `window`, `bitwindow`, `keep` and `span` rules of `[sections]`; other CPUs.
 * Floating point is worked out at assembly time, with fractions cut toward zero as the real tools do.

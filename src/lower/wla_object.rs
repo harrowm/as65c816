@@ -50,6 +50,9 @@ impl LinkSeed {
     }
 }
 
+/// What a link file says (shared by the files read).
+pub(crate) type Plan = std::rc::Rc<crate::wla_link::LinkPlan>;
+
 impl Lowerer<'_> {
     /// The object file is read: an export that named things defined further down the file is a
     /// number now. The result is everything the file exports.
@@ -108,6 +111,40 @@ impl Lowerer<'_> {
                 },
                 item: Item::Width(change),
             });
+        }
+    }
+
+    /// `wlalink -d`: sections that nothing refers to are left out.
+    pub(super) fn discard_unused_sections(&mut self) {
+        if self.cache.plan.as_ref().is_some_and(|p| p.discard_unused) {
+            crate::unused::discard_unreferenced(&mut self.stmts);
+        }
+    }
+
+    /// A file the link file lists as a library goes in its bank and slot (and `.BASE`).
+    pub(super) fn library_place(&mut self, name: &str) {
+        let Some(library) = self
+            .cache
+            .plan
+            .as_ref()
+            .and_then(|p| p.library_for(name))
+            .cloned()
+        else {
+            return;
+        };
+        let loc = Loc {
+            file: FileId(0),
+            range: TextRange::default(),
+        };
+        let mut items = vec![Item::Section(SectionItem::Bank {
+            bank: library.bank,
+            slot: Some(library.slot),
+        })];
+        if let Some(base) = library.base {
+            items.push(Item::Section(SectionItem::Base(base)));
+        }
+        for item in items {
+            self.stmts.push(Stmt { loc, item });
         }
     }
 

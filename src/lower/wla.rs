@@ -1020,8 +1020,71 @@ impl Lowerer<'_> {
             ram,
             return_org: false,
         };
-        let mut i = 0;
         let mut banks: Option<Vec<u32>> = None;
+        self.section_words(id, line, &mut decl, &mut banks, &words);
+        // What the link file says about this section goes over what the source said.
+        let rule = self
+            .cache
+            .plan
+            .as_ref()
+            .and_then(|p| p.section_rule(&decl.name, ram))
+            .map(|r| r.words.clone());
+        if let Some(rule) = rule {
+            let rule: Vec<&str> = rule.iter().map(String::as_str).collect();
+            let before = decl.kind.clone();
+            self.section_words(id, line, &mut decl, &mut banks, &rule);
+            // An `org` in the link file puts the section there, whatever its type was (unless the
+            // rule gives it another).
+            let says_type = rule.iter().any(|w| {
+                matches!(
+                    w.to_ascii_lowercase().as_str(),
+                    "force"
+                        | "free"
+                        | "semifree"
+                        | "semisubfree"
+                        | "superfree"
+                        | "semisuperfree"
+                        | "overwrite"
+                )
+            });
+            let moved = rule
+                .iter()
+                .any(|w| matches!(w.to_ascii_lowercase().as_str(), "org" | "orga"));
+            if moved
+                && !says_type
+                && matches!(before, Kind::Free | Kind::SemiFree | Kind::SemiSubFree)
+            {
+                decl.kind = Kind::Force;
+            }
+        }
+        if let (Kind::SemiSuperFree(list), Some(banks)) = (&mut decl.kind, banks) {
+            *list = banks;
+        }
+        self.wla.in_ram = ram;
+        self.wla_item(
+            plain,
+            line,
+            Item::Section(SectionItem::Begin(decl)),
+            current,
+        );
+        // The `_labels` of a section are its own: a new section starts a new scope for them.
+        self.wla.sections_opened += 1;
+        self.wla.scopes_made += 1;
+        self.wla.labels.new_local_scope(self.wla.scopes_made);
+    }
+}
+
+impl Lowerer<'_> {
+    /// The parameters of a `.SECTION` (or of a link file's rule for one), applied to `decl`.
+    fn section_words(
+        &mut self,
+        id: FileId,
+        line: usize,
+        decl: &mut SectionDecl,
+        banks: &mut Option<Vec<u32>>,
+        words: &[&str],
+    ) {
+        let mut i = 0;
         while i < words.len() {
             let w = words[i].to_ascii_lowercase();
             let mut value = |this: &mut Self| -> Option<i64> {
@@ -1052,7 +1115,7 @@ impl Lowerer<'_> {
                 }
                 "banks" => {
                     i += 1;
-                    banks = words.get(i).map(|list| {
+                    *banks = words.get(i).map(|list| {
                         list.split('/')
                             .filter_map(|b| self.wla_value(id, line, b).map(|b| b as u32))
                             .collect()
@@ -1072,20 +1135,6 @@ impl Lowerer<'_> {
             }
             i += 1;
         }
-        if let (Kind::SemiSuperFree(list), Some(banks)) = (&mut decl.kind, banks) {
-            *list = banks;
-        }
-        self.wla.in_ram = ram;
-        self.wla_item(
-            plain,
-            line,
-            Item::Section(SectionItem::Begin(decl)),
-            current,
-        );
-        // The `_labels` of a section are its own: a new section starts a new scope for them.
-        self.wla.sections_opened += 1;
-        self.wla.scopes_made += 1;
-        self.wla.labels.new_local_scope(self.wla.scopes_made);
     }
 }
 

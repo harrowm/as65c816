@@ -75,9 +75,10 @@ pub(crate) struct ParseCache {
     pub auto_import: bool,
     /// The ROM-patching directives are on for native syntax too (`Options::rom_directives`).
     pub rom_directives: bool,
-    /// What the files of a WLA-DX program export, as the last round found it: the next round
-    /// starts from it, and usually reads the files once to confirm it.
+    /// What the files of a WLA-DX program export, as the last round found it (the next starts from it).
     link: wla_object::LinkSeed,
+    /// WLA-DX: what the link file says.
+    pub plan: Option<wla_object::Plan>,
 }
 
 impl ParseCache {
@@ -651,6 +652,7 @@ fn lower_files(
             found.files.push(lowerer.finish_object());
             lowerer.next_object(defines, i, seed);
         }
+        frontend::for_dialect(lowerer.cache.dialect).file_start(&mut lowerer, name);
         lowerer.file(name, None, None);
     }
     found.files.push(lowerer.finish_object());
@@ -684,6 +686,14 @@ fn lower_files(
         );
     }
     frontend::for_dialect(lowerer.cache.dialect).finish(&mut lowerer);
+    if lowerer
+        .cache
+        .plan
+        .as_ref()
+        .is_some_and(|p| p.discard_unused)
+    {
+        crate::unused::discard_unreferenced(&mut lowerer.stmts);
+    }
     if !lowerer.asar.warn_stack.is_empty() {
         lowerer.error("E0003", "`warnings push` without a `warnings pull`", None);
     }
