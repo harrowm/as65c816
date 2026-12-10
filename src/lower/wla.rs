@@ -855,7 +855,6 @@ impl Lowerer<'_> {
             "dsb" | "ds" => {
                 let parts = count_and_value(args);
                 match parts.as_slice() {
-                    [n] => self.wla_plain(plain, line, &format!(".res {n}")),
                     [n, v] => self.wla_plain(plain, line, &format!(".res {n}, {v}")),
                     _ => self.wla_error(id, line, format!("`.{word}` takes a count and a value")),
                 }

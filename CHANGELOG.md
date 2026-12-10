@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- WLA-DX dialect: `.DSB`/`.DSW`/`.DSL`/`.DSD` without a value are refused, as `wla-65816` does; a `{...}` that is not part of a name (`.db {1+1}`) is refused too (`var{%.1d{n}}` and `{n}x` still work).
+
 ## 0.4.0
 
 - **`--dialect wla`**: WLA-DX's 65816 language, built to the same ROM as `wla-65816` + `wlalink`: memory maps, every kind of section, `.RAMSECTION`, `.SNESHEADER`, structs/enums, macros, `.DEFINE`/`.FUNCTION`, `.ASCIITABLE`, the state functions (`slot()`, `base()`, `accu()`...), `.ASSERT`/`.FAIL`, and several object files in one build (`build main.s other.s -D NAME=v`, `Options::objects`). All 28 programs of WLA-DX's own test suite that the real tools accept build byte for byte (`tests/wla_corpus.rs`). See `docs/wla.md`.

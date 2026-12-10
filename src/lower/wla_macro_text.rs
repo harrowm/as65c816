@@ -457,6 +457,14 @@ pub(super) fn replace_braces(
         let inner = &rest[at + 1..];
         let close = matching_brace(inner).ok_or_else(|| "a `{` has no `}`".to_string())?;
         let body = &inner[..close];
+        // WLA-DX only reads `{...}` as part of a name (`var{%.1d{n}}`, `{n}x`): on its own it is no
+        // number.
+        let word = |c: char| c.is_alphanumeric() || c == '_';
+        if !(out.chars().last().is_some_and(word)
+            || inner[close + 1..].chars().next().is_some_and(word))
+        {
+            return Err("`{...}` is only read as part of a name".to_string());
+        }
         let (format, expr) = match body.strip_prefix('%') {
             Some(spec) => {
                 let open = spec
@@ -696,11 +704,14 @@ mod tests {
         let mut value = |e: &str| e.parse::<i64>().ok();
         assert_eq!(replace_braces("v{%.1d{1}}", &mut value).unwrap(), "v1");
         assert_eq!(replace_braces("v{%.3d{7}}", &mut value).unwrap(), "v007");
-        assert_eq!(replace_braces("{%02x{10}}", &mut value).unwrap(), "0a");
-        assert_eq!(replace_braces("{%X{255}}", &mut value).unwrap(), "FF");
-        assert_eq!(replace_braces("{%4d{5}}", &mut value).unwrap(), "   5");
-        assert!(replace_braces("{%q{5}}", &mut value).is_err());
-        assert!(replace_braces("{%d}", &mut value).is_err());
+        assert_eq!(replace_braces("a{%02x{10}}", &mut value).unwrap(), "a0a");
+        assert_eq!(replace_braces("a{%X{255}}", &mut value).unwrap(), "aFF");
+        assert_eq!(replace_braces("a{%4d{5}}", &mut value).unwrap(), "a   5");
+        assert!(replace_braces("a{%q{5}}", &mut value).is_err());
+        assert!(replace_braces("a{%d}", &mut value).is_err());
+        // On its own a brace group is not part of a name, and the real tool refuses it.
+        assert!(replace_braces(".db {1}", &mut value).is_err());
+        assert_eq!(replace_braces("{1}x", &mut value).unwrap(), "1x");
     }
 
     #[test]
@@ -708,8 +719,8 @@ mod tests {
         let mut value = |e: &str| e.parse::<i64>().ok().or_else(|| (e == "1+1").then_some(2));
         assert_eq!(replace_braces("L_{1+1}x{7}", &mut value).unwrap(), "L_2x7");
         assert_eq!(
-            replace_braces("\"{no}\" {3}", &mut value).unwrap(),
-            "\"{no}\" 3"
+            replace_braces("\"{no}\" a{3}", &mut value).unwrap(),
+            "\"{no}\" a3"
         );
         assert!(replace_braces("a{", &mut value).is_err());
         assert!(replace_braces("a{x}", &mut value).is_err());
