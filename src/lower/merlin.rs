@@ -5,6 +5,10 @@
 //! This pass keeps the number of lines the same, so a message points at the user's line, and
 //! gives back text the native reader takes. See `docs/merlin.md`.
 
+mod expand;
+
+pub(super) use expand::convert;
+
 use crate::arch::Arch;
 
 /// The value of a width flag set by `MX`, `REP` or `SEP`: is the register 8 bits wide?
@@ -31,22 +35,8 @@ struct Convert {
     pc: Option<i64>,
     /// Address of the next byte inside `DUM`, when it is known as a number.
     dum: Option<i64>,
-}
-
-/// Merlin text in, native text out (the same number of lines).
-pub(super) fn to_native(text: &str) -> String {
-    let mut conv = Convert {
-        consts: std::collections::HashMap::new(),
-        widths: Widths { m8: true, x8: true },
-        pc: None,
-        dum: None,
-    };
-    let mut out = String::with_capacity(text.len() + 64);
-    for line in text.lines() {
-        out.push_str(&conv.line(line.trim_end_matches('\r')));
-        out.push('\n');
-    }
-    out
+    /// How many `DO`/`IF` are open (a `FIN` with none open is ignored, as in Merlin).
+    open_ifs: usize,
 }
 
 /// The fields of a line: label (starts in column 0), opcode, operand, comment.
@@ -98,8 +88,62 @@ fn fields(line: &str) -> Fields<'_> {
 /// The directives that need an operand this pass can read (so that a bad one is an error here).
 const DIRECTIVES: &[&str] = &[
     "ORG", "DB", "DFB", "DW", "DA", "DDB", "ADR", "ADRL", "HEX", "DS", "ASC", "DCI", "INV", "FLS",
-    "REV", "STR", "STRL", "MX", "DO", "LUP",
+    "REV", "STR", "STRL", "MX", "DO", "IF",
 ];
+
+/// Is `op` something Merlin reads itself, so that a macro of that name is not called?
+fn is_builtin(op: &str) -> bool {
+    DIRECTIVES.contains(&op)
+        || Arch::W65816.has_mnemonic(op)
+        || matches!(
+            op,
+            "EQU"
+                | "="
+                | "ELSE"
+                | "FIN"
+                | "DUM"
+                | "DEND"
+                | "END"
+                | "XC"
+                | "LST"
+                | "EXP"
+                | "PAG"
+                | "SKP"
+                | "TR"
+                | "AST"
+                | "CYC"
+                | "DAT"
+                | "USR"
+                | "LNK"
+                | "SAV"
+                | "DSK"
+                | "TYP"
+                | "REL"
+                | "OBJ"
+                | "EXT"
+                | "ENT"
+                | "EXD"
+                | "ERR"
+                | "ASM"
+                | "AUX"
+                | "XPL"
+                | "KND"
+                | "ALI"
+                | "LNA"
+                | "SNA"
+                | "PUT"
+                | "USE"
+                | "LUP"
+                | "PMC"
+        )
+}
+
+/// `text` with every whole word `from` (in any case) replaced by `to`.
+fn word_replace(text: &str, from: &str, to: &str) -> String {
+    super::expansion::substitute_words(text, |w| {
+        w.eq_ignore_ascii_case(from).then(|| to.to_string())
+    })
+}
 
 /// What stands for a line this pass cannot read: a native error that names it.
 fn unreadable(text: &str) -> String {
@@ -323,6 +367,45 @@ fn number(text: &str) -> Option<i64> {
 }
 
 impl Convert {
+    fn new() -> Self {
+        Convert {
+            consts: std::collections::HashMap::new(),
+            widths: Widths { m8: true, x8: true },
+            pc: None,
+            dum: None,
+            open_ifs: 0,
+        }
+    }
+
+    /// The native text of a condition (`DO`, `IF`). `MX` stands for the register widths now (3 is
+    /// both 8 bits), and `c=text` (a single character, then `=`) asks whether `text` begins with
+    /// that character, which is how a macro tells `#5` from `$5`.
+    fn condition(&self, text: &str, is_if: bool) -> Option<String> {
+        let text = text.trim();
+        // `IF` is true when the operand starts with `MX` and the expression is not zero; any
+        // other operand is a character test: true when its first and third characters are equal.
+        if is_if && !text.get(..2).is_some_and(|h| h.eq_ignore_ascii_case("MX")) {
+            let mut chars = text.chars();
+            let (first, third) = (chars.next(), chars.nth(1));
+            return Some(u8::from(first.is_some() && first == third).to_string());
+        }
+        // (A `#` is only how a macro's argument was written.)
+        let stripped = text.replace('#', "");
+        let text = stripped.as_str();
+        let mx = (u8::from(self.widths.m8) << 1 | u8::from(self.widths.x8)).to_string();
+        let words = text.split(|c: char| !c.is_alphanumeric() && c != '_');
+        let mut replaced = text.to_string();
+        if words.clone().any(|w| w.eq_ignore_ascii_case("MX")) {
+            replaced = word_replace(text, "MX", &mx);
+        }
+        expr(&replaced, Ctx::Word)
+    }
+
+    /// The value of a count (`LUP 3`) when it is a number or made of names known so far.
+    fn eval_count(&self, text: &str) -> Option<i64> {
+        eval(&text.replace('#', ""), &self.consts, self.pc)
+    }
+
     /// `operand` with a bare `*` replaced by the running address inside `DUM`.
     fn star(&self, operand: &str) -> String {
         match (self.dum, operand.trim()) {
@@ -357,10 +440,6 @@ impl Convert {
         if f.label.starts_with(']') && op.is_empty() {
             // A variable label: the address here, redefined each time it is written.
             return format!("{label} .set *");
-        }
-        if op == "MAC" {
-            let params: Vec<String> = (1..=8).map(|n| format!("p{n}")).collect();
-            return format!(".macro {label} {}", params.join(", "));
         }
         if op == "DUM" {
             self.dum = eval(operand, &self.consts, None);
@@ -400,7 +479,8 @@ impl Convert {
                 format!("{label} = {addr}")
             };
         }
-        let head = if f.label.is_empty() {
+        let var_label = f.label.starts_with(']');
+        let head = if f.label.is_empty() || var_label {
             String::new()
         } else {
             format!("{label}: ")
@@ -411,6 +491,19 @@ impl Convert {
         let body = self
             .directive(&op, operand)
             .unwrap_or_else(|| self.instruction(&op, operand));
+        if !f.label.is_empty() && matches!(op.as_str(), "FIN" | "ELSE" | "DO" | "IF") {
+            // The reader drops a label on a line that opens or closes a condition, so the label
+            // gets a line of its own: before an opening, after a closing (always defined).
+            return if matches!(op.as_str(), "FIN") {
+                format!("{body}\n{label}:")
+            } else {
+                format!("{label}:\n{body}")
+            };
+        }
+        if var_label {
+            // A `]label` is the address here, set again each time it is written.
+            return format!("{label} .set *\n {body}");
+        }
         format!("{head} {body}")
     }
 
@@ -425,6 +518,17 @@ impl Convert {
 
     /// The text for a directive; `None` for something that is not one, or whose operand is bad.
     fn directive_text(&mut self, op: &str, operand: &str) -> Option<String> {
+        // Nothing after the directive: the strings that count their length are a zero length, the
+        // data directives write nothing (an argument of a macro was left out), the rest are errors.
+        if operand.trim().is_empty() {
+            match op {
+                "STR" => return Some(".byte 0".to_string()),
+                "STRL" => return Some(".byte 0, 0".to_string()),
+                "ASC" | "DCI" | "INV" | "FLS" | "HEX" | "DB" | "DFB" | "DW" | "DA" | "DDB"
+                | "ADR" | "ADRL" | "ORG" => return Some(String::new()),
+                _ => {}
+            }
+        }
         // Merlin keeps the low bytes of a value that is too big for its field, so each item is cut.
         let list = |f: &str, e: Ctx| -> String {
             let mask = match f {
@@ -433,13 +537,17 @@ impl Convert {
                 ".dword" => "$FFFFFFFF",
                 _ => "$FFFF",
             };
+            // (An argument that was left out makes an empty item, which is nothing.)
             let items: Option<Vec<String>> = split_commas(operand)
                 .into_iter()
+                .filter(|p| !p.trim().is_empty())
                 .map(|p| {
                     expr(p.trim().trim_start_matches('#'), e).map(|x| format!("(({x})&{mask})"))
                 })
                 .collect();
             match items {
+                // (No items at all is nothing to write, as when every argument was left out.)
+                Some(items) if items.is_empty() => String::new(),
                 Some(items) => format!("{f} {}", items.join(", ")),
                 None => unreadable(operand),
             }
@@ -476,15 +584,6 @@ impl Convert {
                     }
                 }
             }
-            "PMC" | ">>>" => {
-                let end = operand.find(['.', ',', ' ']).unwrap_or(operand.len());
-                let args: Vec<String> = operand[(end + 1).min(operand.len())..]
-                    .split(';')
-                    .filter(|a| !a.trim().is_empty())
-                    .map(|a| a.trim().to_string())
-                    .collect();
-                format!("{} {}", name(&operand[..end]), args.join(", "))
-            }
             "ASC" | "DCI" | "INV" | "FLS" | "REV" | "STR" | "STRL" => string_data(op, operand)?,
             "MX" => {
                 let v = number(operand)?;
@@ -495,31 +594,45 @@ impl Convert {
                 // Immediates are written with their width (`lda.w #1`), so the back end needs none.
                 String::new()
             }
-            "DO" => format!(".if {}", expr(operand, Ctx::Word)?),
-            "ELSE" => ".else".to_string(),
-            "FIN" => ".endif".to_string(),
-            "LUP" => format!(".repeat {}", expr(operand, Ctx::Word)?),
-            "--^" => ".endrep".to_string(),
-            "MAC" => ".macro".to_string(),
-            "<<<" => ".endmacro".to_string(),
-            "END" | "XC" | "LST" | "EXP" | "PAG" | "SKP" | "TR" | "AST" | "CYC" | "DAT" | "USR"
-            | "LNK" | "SAV" | "DSK" | "TYP" | "REL" | "OBJ" | "EXT" | "ENT" | "EXD" | "ERR" => {
-                String::new()
+            "DO" | "IF" => {
+                self.open_ifs += 1;
+                format!(".if {}", self.condition(operand, op == "IF")?)
             }
-            "PUT" | "USE" => format!(".include \"{}\"", include_name(operand)),
+            "ELSE" => ".else".to_string(),
+            "FIN" if self.open_ifs == 0 => String::new(),
+            "FIN" => {
+                self.open_ifs -= 1;
+                ".endif".to_string()
+            }
+            "END" | "XC" | "LST" | "EXP" | "PAG" | "SKP" | "TR" | "AST" | "CYC" | "DAT" | "USR"
+            | "LNK" | "SAV" | "DSK" | "TYP" | "REL" | "OBJ" | "EXT" | "ENT" | "EXD" | "ERR"
+            | "AUX" | "XPL" | "KND" | "ALI" | "LNA" | "SNA" => String::new(),
             _ => return None,
         })
     }
 
     /// An instruction, or a macro call when the name is not an instruction.
     fn instruction(&mut self, op: &str, operand: &str) -> String {
+        // `LDAL` and friends are the long forms; `JMPL` is `JML`, and `JMP >x` is too.
+        let long = ["ADC", "AND", "CMP", "EOR", "LDA", "ORA", "SBC", "STA"];
+        let (op, forced) = match op.strip_suffix('L') {
+            Some(base) if long.contains(&base) => (base, true),
+            Some("JMP") => ("JML", false),
+            _ => (op, false),
+        };
+        let long_operand;
+        let operand = if forced && !operand.starts_with(['(', '[', '#', '>']) {
+            long_operand = format!(">{operand}");
+            &long_operand
+        } else if op == "JMP" && operand.starts_with('>') {
+            return self.instruction("JML", &operand[1..]);
+        } else {
+            operand
+        };
         if !Arch::W65816.has_mnemonic(op) {
-            let args: Vec<String> = operand
-                .split(';')
-                .filter(|a| !a.trim().is_empty())
-                .map(|a| a.trim().to_string())
-                .collect();
-            return format!("{} {}", name(op), args.join(", "));
+            return unreadable(&format!(
+                "{op} {operand}: not an opcode, directive or macro"
+            ));
         }
         let lower = op.to_ascii_lowercase();
         let index_register = matches!(op, "LDX" | "LDY" | "CPX" | "CPY");
@@ -545,13 +658,28 @@ impl Convert {
         if operand.is_empty() {
             return lower;
         }
+        // `REP %00100000` with no `#` means the same as with one.
+        let bare = matches!(op, "REP" | "SEP") && !operand.starts_with('#');
+        let owned;
+        let operand = if bare {
+            owned = format!("#{operand}");
+            owned.as_str()
+        } else {
+            operand
+        };
         let hash = operand.starts_with('#');
-        let operand = if op == "PEA" {
+        let operand = if matches!(op, "PEA" | "MVN" | "MVP") {
             operand.trim_start_matches('#')
         } else {
             operand
         };
-        if let Some(imm) = operand.strip_prefix('#').filter(|_| op != "PEA") {
+        if let Some(imm) = operand
+            .strip_prefix('#')
+            .filter(|_| !matches!(op, "PEA" | "MVN" | "MVP"))
+        {
+            // (A later `#` is how a macro's argument was written: `#3+#2`.)
+            let imm = imm.replace('#', "");
+            let imm = imm.as_str();
             let c = if matches!(op, "REP" | "SEP" | "COP" | "BRK" | "WDM") {
                 Ctx::Byte
             } else {
@@ -598,10 +726,11 @@ impl Convert {
         if matches!(op, "MVN" | "MVP") {
             let banks: Option<Vec<String>> = split_commas(operand)
                 .into_iter()
-                .map(|p| match eval(p, &self.consts, self.pc) {
+                .map(|p| p.replace('#', ""))
+                .map(|p| match eval(&p, &self.consts, self.pc) {
                     Some(v) if v < 256 => Some(v.to_string()),
                     Some(v) => Some(((v >> 16) & 0xFF).to_string()),
-                    None => expr(p, Ctx::Byte).map(|e| format!("0+((({e})>>16)&$FF)")),
+                    None => expr(&p, Ctx::Byte).map(|e| format!("0+((({e})>>16)&$FF)")),
                 })
                 .collect();
             return match banks {
@@ -675,6 +804,8 @@ impl Convert {
             Some('^') => format!("<((({e})>>16)&$FF)"),
             Some(_) => format!("!(({e})&$FFFF)"),
             None if wide => format!("(({e})&$FFFFFF)"),
+            // (A long branch stays inside its bank: the target is cut to 16 bits.)
+            None if matches!(op, "BRL" | "PER") => format!("(({e})&$FFFF)"),
             None if matches!(
                 op,
                 "BRA"
@@ -717,33 +848,47 @@ impl Convert {
     }
 }
 
-/// The file `PUT`/`USE` names: Merlin looks for it with `.s` added.
-fn include_name(operand: &str) -> String {
-    let n = operand.trim().trim_matches('"');
-    if n.contains('.') {
-        n.to_string()
-    } else {
-        format!("{n}.s")
-    }
-}
-
-/// `ASC`, `DCI`, `REV`, `STR`, `STRL`, `INV` and `FLS`: the bytes of a quoted string. A quote of
-/// `"` sets the high bit, any other delimiter leaves it; bytes after the string are hex.
+/// `ASC`, `DCI`, `REV`, `STR`, `STRL`, `INV` and `FLS`: the bytes of an operand made of quoted
+/// strings and bare hex bytes (`"ab"8D'c'`, `$10`). A `"` string sets the high bit, a `'` one
+/// does not.
 fn string_data(op: &str, operand: &str) -> Option<String> {
-    let delim = operand.chars().next()?;
-    let start = delim.len_utf8();
-    let end = operand[start..].find(delim)? + start;
-    let text = &operand[start..end];
-    let after = operand[end + delim.len_utf8()..].trim_start_matches(',');
-    let high = if delim == '"' { 0x80u32 } else { 0 };
-    let mut bytes: Vec<u32> = text.chars().map(|c| u32::from(c) + high).collect();
+    let mut bytes: Vec<u32> = Vec::new();
+    let mut rest = operand.trim();
+    while let Some(c) = rest.chars().next() {
+        if c == '"' || c == '\'' {
+            let start = c.len_utf8();
+            let end = rest[start..].find(c)? + start;
+            let high = if c == '"' { 0x80u32 } else { 0 };
+            bytes.extend(rest[start..end].chars().map(|ch| u32::from(ch) + high));
+            rest = &rest[end + c.len_utf8()..];
+        } else if matches!(c, '$' | ',' | ' ' | '#') {
+            rest = &rest[c.len_utf8()..];
+        } else {
+            let end = rest
+                .find(|d: char| !d.is_ascii_hexdigit())
+                .unwrap_or(rest.len());
+            let digits = &rest[..end];
+            if digits.is_empty() || !digits.len().is_multiple_of(2) {
+                return None;
+            }
+            for pair in digits.as_bytes().chunks(2) {
+                bytes.push(u32::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()?);
+            }
+            rest = &rest[end..];
+        }
+    }
+    if bytes.is_empty() {
+        return None;
+    }
     match op {
         "REV" => bytes.reverse(),
         "DCI" => {
             let last = bytes.last_mut()?;
             *last ^= 0x80;
         }
-        "INV" => bytes.iter_mut().for_each(|b| *b = (*b & 0x7F) - 0x40),
+        "INV" => bytes
+            .iter_mut()
+            .for_each(|b| *b = (*b & 0x7F).wrapping_sub(0x40)),
         "FLS" => bytes.iter_mut().for_each(|b| *b &= 0x7F),
         "STR" => bytes.insert(0, u32::try_from(bytes.len()).ok()?),
         "STRL" => {
@@ -753,9 +898,6 @@ fn string_data(op: &str, operand: &str) -> Option<String> {
         }
         _ => {}
     }
-    let mut items: Vec<String> = bytes.iter().map(|b| format!("${:02X}", b & 0xFF)).collect();
-    for h in after.as_bytes().chunks(2) {
-        items.push(format!("${}", String::from_utf8_lossy(h)));
-    }
+    let items: Vec<String> = bytes.iter().map(|b| format!("${:02X}", b & 0xFF)).collect();
     Some(format!(".byte {}", items.join(", ")))
 }

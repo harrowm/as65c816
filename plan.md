@@ -14,10 +14,8 @@ server cover the 65816; SPC700 and Super FX are assembled as well.
 
 ## Open
 
-1. **Merlin 32, the rest** (the reader exists: `docs/merlin.md`). Open: several `ORG`s in one file
-   (Merlin packs the bytes, we leave a gap), macros that run on into the next (the toolbox
-   libraries), macro-defined opcodes with `#` arguments, labels in a macro used twice, `ENT`/`EXT`
-   and OMF output. The macro points need a real macro expander in the converter and a line map.
+1. **Merlin 32, the rest:** only Merlin's own OMF layout from a link script (`TYP $B3`) is open; the
+   rest is done (`docs/merlin.md`).
 2. ~~Small asar items~~ done: `print pc`, strict `table` file checks (`freespaceuse` and `table` already existed).
 3. **Mutation sweep** on GitHub Actions only (never locally: it overloads the machine). The first
    partial sweep missed 556 mutants; the later code (front-end hooks, asar conditions, fixpoint,

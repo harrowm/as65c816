@@ -5,7 +5,10 @@
 * **Merlin 32 dialect** (`--dialect merlin`): columns, `:local` labels, `]variables`, expressions
   without precedence, Merlin's size prefixes and register widths, the data and string
   directives, `DO`/`LUP`/`DUM`/`MAC`. Checked against the real `merlin32`, including its own sample
-  program; see `docs/merlin.md` for what is not done.
+  program and all 46 of its toolbox macro libraries (47,214 calls, same bytes). Macros are
+  expanded as text (run-on macros, `#` arguments, private labels), several `ORG`s pack the bytes
+  as Merlin does, and link scripts with `ASM`, `ENT` and `EXT` work; see `docs/merlin.md` for what
+  is not done (OMF output).
 * **asar:** `print pc`; table files (`table "file"`) are checked as asar checks them, with its
   error text and line numbers.
 * `plan.md` now lists only what is left; the decisions moved to `docs/decisions.md`.

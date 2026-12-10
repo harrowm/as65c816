@@ -188,6 +188,123 @@ fn prefixes_apply_to_the_whole_expression() {
 }
 
 #[test]
+fn macros_run_on_into_the_next() {
+    let source = " ORG $8000\nA MAC\n DB 1\nB MAC\n DB 2\n <<<\n A\n B\n";
+    assert_eq!(hex(&bytes(source)), "010202");
+}
+
+#[test]
+fn macro_arguments_are_text() {
+    let source = " ORG $8000\nLD MAC\n LDA ]1\n <<<\n LD #5\n LD $12,X\n LD ($12),Y\n LD [$12]\n";
+    assert_eq!(hex(&bytes(source)), "a905b512b112a712");
+}
+
+#[test]
+fn macros_call_macros() {
+    let source = " ORG $8000\nIN MAC\n DB ]1\n <<<\nOUT MAC\n IN ]1\n IN ]2\n <<<\n OUT 3;4\n";
+    assert_eq!(hex(&bytes(source)), "0304");
+}
+
+#[test]
+fn missing_arguments_are_empty() {
+    let source = " ORG $8000\nM MAC\n DB ]0,]1,]2,]3\n <<<\n M\n M 1\n M 1;2;3\n";
+    assert_eq!(hex(&bytes(source)), "00010103010203");
+}
+
+#[test]
+fn a_macros_labels_are_its_own() {
+    let source = " ORG $8000\nM MAC\nL1 NOP\n BRA L1\n BRA :X\n:X NOP\n <<<\n M\nZ NOP\n M\n";
+    assert_eq!(hex(&bytes(source)), "ea80fd8000eaeaea80fd8000ea");
+}
+
+#[test]
+fn a_label_on_a_macro_call() {
+    let source = " ORG $8000\nM MAC\n NOP\n <<<\nHERE M\n DW HERE\n";
+    assert_eq!(hex(&bytes(source)), "ea0080");
+}
+
+#[test]
+fn loop_count_from_an_equate() {
+    let source = " ORG $8000\nN EQU 2\n LUP N+1\n NOP\n --^\n";
+    assert_eq!(hex(&bytes(source)), "eaeaea");
+}
+
+#[test]
+fn conditions_inside_macros() {
+    let source = " ORG $8000\nM MAC\n DO ]1\n DB 1\n ELSE\n DB 2\n FIN\n <<<\n M 1\n M 0\n";
+    assert_eq!(hex(&bytes(source)), "0102");
+}
+
+#[test]
+fn loops_with_letters_in_labels() {
+    let source = " ORG $8000\n LUP 3\nL@ NOP\n --^\n";
+    assert_eq!(hex(&bytes(source)), "eaeaea");
+}
+
+#[test]
+fn a_loop_in_a_macro() {
+    let source = " ORG $8000\nM MAC\n LUP ]1\n DB ]1\n --^\n <<<\n M 2\n";
+    assert_eq!(hex(&bytes(source)), "0202");
+}
+
+#[test]
+fn several_orgs_pack_the_bytes() {
+    let source = " ORG $8000\nA DB 1\n ORG $9000\nB DB 2\n ORG $8100\nC DB 3\n DW A,B,C\n";
+    assert_eq!(hex(&bytes(source)), "010203008000900081");
+}
+
+#[test]
+fn an_org_with_no_operand_is_nothing() {
+    let source = " ORG $8000\n DB 1\n ORG\n DB 2\n";
+    assert_eq!(hex(&bytes(source)), "0102");
+}
+
+#[test]
+fn strings_of_quotes_and_hex() {
+    let source = " ORG $8000\n STR $10\n STR $1020\n ASC $10\n ASC 8D\"a\"8D\n ASC \"a\"8D'b'\n";
+    assert_eq!(hex(&bytes(source)), "0110021020108de18de18d62");
+}
+
+#[test]
+fn empty_operands() {
+    let source = " ORG $8000\n STR\n STRL\n ASC\n DCI\n HEX\n DB\n DDB\n INV\n DB 1\n";
+    assert_eq!(hex(&bytes(source)), "00000001");
+}
+
+#[test]
+fn rep_and_sep_without_a_hash() {
+    let source = " ORG $8000\n REP %00100000\n LDA #$1234\n SEP $20\n LDA #$12\n";
+    assert_eq!(hex(&bytes(source)), "c220a93412e220a912");
+}
+
+#[test]
+fn a_hash_in_a_condition_or_count() {
+    let source = " ORG $8000\nM MAC\n DO ]1\n DB 1\n FIN\n LUP ]1\n NOP\n --^\n <<<\n M #2\n";
+    assert_eq!(hex(&bytes(source)), "01eaea");
+}
+
+#[test]
+fn long_aliases() {
+    let source = " ORG $8000\n LDAL $12\n LDAL $123456,X\n STAL $12\n ADCL $12\n JMPL $1234\n ANDL $12\n CMPL $12\n EORL $12\n ORAL $12\n SBCL $12\n JMP >$1234\n";
+    assert_eq!(
+        hex(&bytes(source)),
+        "af120000bf5634128f1200006f1200005c3412002f120000cf1200004f1200000f120000ef1200005c341200"
+    );
+}
+
+#[test]
+fn conditions_on_the_register_widths() {
+    let source = " ORG $8000\n DO MX&2\n DB 1\n FIN\n MX %00\n IF MX=0\n DB 2\n FIN\n";
+    assert_eq!(hex(&bytes(source)), "0102");
+}
+
+#[test]
+fn character_tests_in_conditions() {
+    let source = " ORG $8000\nM MAC\n IF #=]1\n DB 1\n ELSE\n DB 2\n FIN\n <<<\n M #5\n M $5\n";
+    assert_eq!(hex(&bytes(source)), "0102");
+}
+
+#[test]
 fn pea_and_block_moves() {
     let source = " ORG $8000\nB2 EQU $020000\nB3 EQU $030000\nS NOP\n MVN B2,B3\n MVP B3,B2\n MVN $010000,$02\n PEA ^S\n PEA S\n PEA #$12345\n PEA <$12345\n PEA >$12345\n PEA #<$12345\n PEA #^$123456\n";
     assert_eq!(

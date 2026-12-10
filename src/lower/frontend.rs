@@ -236,12 +236,27 @@ impl Frontend for MerlinFrontend {
     }
 
     fn read(&self, lowerer: &mut Lowerer, id: FileId, text: String, name: &str) {
-        let native = super::merlin::to_native(&text);
         lowerer
             .files
-            .push(SourceFile::new(name.to_string(), native.clone()));
-        let parsed = lowerer.cache.parse(&native);
-        lowerer.run(id, parsed.syntax(), parsed.errors, name);
+            .push(SourceFile::new(name.to_string(), text.clone()));
+        let loader = lowerer.loader;
+        let files = &mut lowerer.files;
+        let mut load = |request: &str| {
+            let loaded = loader.load(request, Some(name)).ok()?;
+            let text = String::from_utf8_lossy(&loaded.bytes).into_owned();
+            let file = FileId(u32::try_from(files.len()).ok()?);
+            files.push(SourceFile::new(loaded.name, text.clone()));
+            Some((file, text))
+        };
+        let converted = super::merlin::convert(&text, id, &mut load);
+        let derived = FileId(u32::try_from(lowerer.files.len()).unwrap_or(u32::MAX));
+        lowerer.files.push(SourceFile::mapped(
+            name.to_string(),
+            converted.text.clone(),
+            converted.lines,
+        ));
+        let parsed = lowerer.cache.parse(&converted.text);
+        lowerer.run(derived, parsed.syntax(), parsed.errors, name);
     }
 }
 
@@ -254,4 +269,20 @@ impl Frontend for WlaFrontend {
         lowerer.files.push(SourceFile::new(name.to_string(), text));
         lowerer.wla_file(id, name);
     }
+}
+
+/// Where a place in text a front end built line by line (`line_map`) came from: the whole original
+/// line. `None` when the file has no line map.
+pub(super) fn mapped_span(files: &[SourceFile], file: &SourceFile, span: Span) -> Option<Span> {
+    let line = file.line_col(span.start).0.checked_sub(1)?;
+    let &(from, number) = file.line_map.get(line)?;
+    let original = files.get(from.0 as usize)?;
+    let start = original.line_start(number as usize);
+    let next = original.line_start(number as usize + 1);
+    let text = original.text[start..next].trim_end_matches(['\n', '\r']);
+    Some(Span {
+        file: from,
+        start: u32::try_from(start).unwrap_or(u32::MAX),
+        end: u32::try_from(start + text.len()).unwrap_or(u32::MAX),
+    })
 }
