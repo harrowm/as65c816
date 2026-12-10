@@ -42,13 +42,6 @@ pub(super) struct AsarState {
     pub(super) struct_pos: i64,
 }
 
-/// How an `if` stands.
-struct Cond {
-    parent_active: bool,
-    taken: bool,
-    active: bool,
-}
-
 /// A macro, as asar has it: parameters named in `<angle brackets>` in the body.
 #[derive(Clone)]
 pub(super) struct AsarMacro {
@@ -192,12 +185,12 @@ struct Ctx {
     buf: String,
     start: usize,
     cur: usize,
-    conds: Vec<Cond>,
+    conds: super::cond::CondStack,
 }
 
 impl Ctx {
     fn active(&self) -> bool {
-        self.conds.last().is_none_or(|c| c.active)
+        self.conds.active()
     }
 }
 
@@ -530,7 +523,7 @@ impl Lowerer<'_> {
             buf: String::new(),
             start: 0,
             cur: 0,
-            conds: Vec::new(),
+            conds: super::cond::CondStack::default(),
         };
         self.exec(&mut ctx, &stmts, current, 0);
         self.flush(&mut ctx, current);
@@ -720,11 +713,7 @@ impl Lowerer<'_> {
                     let text = self.expand_defines(rest, 0);
                     self.asar_eval(ctx.id, line, &text).is_some_and(|v| v != 0)
                 };
-                ctx.conds.push(Cond {
-                    parent_active,
-                    taken: truth,
-                    active: parent_active && truth,
-                });
+                ctx.conds.open(parent_active, truth);
             }
             "elseif" | "else" => {
                 let Some(frame) = ctx.conds.last() else {
@@ -745,12 +734,10 @@ impl Lowerer<'_> {
                         self.asar_eval(ctx.id, line, &text).is_some_and(|v| v != 0)
                     }
                 };
-                let frame = ctx.conds.last_mut().expect("checked");
-                frame.active = truth;
-                frame.taken |= truth;
+                ctx.conds.next_branch(|| truth, word == "else");
             }
             _ => {
-                if ctx.conds.pop().is_none() {
+                if ctx.conds.close().is_none() {
                     self.error("E0003", "`endif` without a matching `if`", Some(loc));
                 }
             }

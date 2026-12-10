@@ -25,6 +25,7 @@ use m65c816_isa::opcodes::{Mnemonic, Mode};
 
 mod asar;
 pub(crate) mod ca65;
+mod cond;
 mod frontend;
 mod shared;
 mod text;
@@ -548,7 +549,7 @@ fn lower_files(
         consts: HashMap::new(),
         known: HashSet::new(),
         macros: HashMap::new(),
-        conds: Vec::new(),
+        conds: cond::CondStack::default(),
         scope: String::new(),
         scope_path: Vec::new(),
         scope_opened: Vec::new(),
@@ -790,18 +791,6 @@ struct Collect {
     counter: Option<String>,
 }
 
-/// One `.if` level.
-struct Cond {
-    /// Is the enclosing code being assembled?
-    parent_active: bool,
-    /// Has a branch of this `.if` already been taken?
-    taken: bool,
-    active: bool,
-    seen_else: bool,
-    /// Decided by the assembler (see [`LateIf`]): every branch is read.
-    late: bool,
-}
-
 /// Macro expansions nested deeper than this are an error.
 const MAX_EXPANSION_DEPTH: usize = 32;
 
@@ -824,7 +813,7 @@ struct Lowerer<'a> {
     /// Every name defined so far (for `.ifdef`).
     known: HashSet<String>,
     macros: HashMap<String, Rc<MacroDef>>,
-    conds: Vec<Cond>,
+    conds: cond::CondStack,
     /// The scope of `@local` names: the last global label, plus a suffix inside macro expansions.
     scope: String,
     /// ca65's `.scope` and `.proc`: the names of the ones that are open, outermost first, and how
@@ -1246,7 +1235,7 @@ impl Lowerer<'_> {
     // --- the line-by-line driver: conditionals, macros, repeats ---
 
     fn active(&self) -> bool {
-        !self.ended && self.conds.last().is_none_or(|c| c.active)
+        !self.ended && self.conds.active()
     }
 
     /// Lower every line of a parsed file (or macro expansion).
@@ -1254,7 +1243,7 @@ impl Lowerer<'_> {
     /// not when it is in a skipped `.if` branch. (A macro body is reported where it is written, and
     /// again each time it is called.)
     fn run(&mut self, id: FileId, root: SyntaxNode, errors: Vec<ParseError>, current: &str) {
-        let cond_base = self.conds.len();
+        let cond_base = self.conds.depth();
         let mut collect: Option<Collect> = None;
         for line in root.children() {
             let orig_range = line.text_range();
@@ -1511,7 +1500,7 @@ impl Lowerer<'_> {
                 Some(c.loc),
             );
         }
-        if self.conds.len() > cond_base {
+        if self.conds.depth() > cond_base {
             let loc = Loc {
                 file: id,
                 range: root.text_range(),
@@ -1964,13 +1953,7 @@ impl Lowerer<'_> {
                 } else if name == ".if" {
                     if let Some(expr) = self.late_condition(first_arg.as_ref(), loc) {
                         self.push_late(LateIf::If(expr), loc);
-                        self.conds.push(Cond {
-                            parent_active,
-                            taken: true,
-                            active: true,
-                            seen_else: false,
-                            late: true,
-                        });
+                        self.conds.open_late(parent_active);
                         return;
                     }
                     self.const_eval(first_arg.as_ref(), loc, ".if")
@@ -1997,13 +1980,7 @@ impl Lowerer<'_> {
                         }
                     }
                 };
-                self.conds.push(Cond {
-                    parent_active,
-                    taken: truth,
-                    active: parent_active && truth,
-                    seen_else: false,
-                    late: false,
-                });
+                self.conds.open(parent_active, truth);
             }
             ".elseif" | ".else" => {
                 let Some(frame) = self.conds.last() else {
@@ -2037,20 +2014,20 @@ impl Lowerer<'_> {
                     }
                     return;
                 }
-                let truth = if !parent_active || taken {
-                    false
-                } else if name == ".elseif" {
-                    self.const_eval(first_arg.as_ref(), loc, ".elseif")
-                        .is_some_and(|v| v != 0)
-                } else {
-                    true
+                let elseif = name == ".elseif";
+                let truth = |this: &mut Self| {
+                    if elseif {
+                        this.const_eval(first_arg.as_ref(), loc, ".elseif")
+                            .is_some_and(|v| v != 0)
+                    } else {
+                        true
+                    }
                 };
-                let frame = self.conds.last_mut().expect("checked");
-                frame.active = parent_active && truth;
-                frame.taken |= truth;
-                frame.seen_else = name == ".else";
+                // (The condition is only worked out where the branch could be taken.)
+                let take = parent_active && !taken && truth(self);
+                self.conds.next_branch(|| take, !elseif);
             }
-            _ => match self.conds.pop() {
+            _ => match self.conds.close() {
                 None => self.error("E0003", "`.endif` without a matching `.if`", Some(loc)),
                 Some(frame) if frame.late && frame.parent_active => {
                     self.push_late(LateIf::End, loc);
