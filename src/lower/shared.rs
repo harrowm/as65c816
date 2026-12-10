@@ -6,6 +6,8 @@ use std::collections::HashMap;
 
 #[derive(Default)]
 pub(super) struct SharedState {
+    /// The ROM-patching directives (asar's, and native syntax's with `--rom-directives`).
+    pub(super) rom: super::rom::RomState,
     /// Unnamed labels (`+`, `--`, ...): how many of each have been defined so far.
     pub(super) anonymous: HashMap<String, usize>,
     /// A prefix for the names of unnamed labels: a macro that keeps its own sets them apart from

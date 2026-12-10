@@ -31,6 +31,7 @@ mod expansion;
 mod expressions;
 mod frontend;
 mod instructions;
+mod rom;
 mod shared;
 mod state;
 mod text;
@@ -583,12 +584,6 @@ fn lower_files(
             defines: HashMap::new(),
             macros: HashMap::new(),
             functions: HashMap::new(),
-            fill_pattern: vec![0],
-            pad_pattern: vec![0],
-            ns_list: Vec::new(),
-            ns_nested: false,
-            ns_saved: Vec::new(),
-            mapper: crate::rom::Mapper::default(),
             sublabels: Vec::new(),
             structs: HashMap::new(),
             xkas: false,

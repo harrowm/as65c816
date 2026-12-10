@@ -132,9 +132,10 @@ fn the_common_lowerer_asks_the_dialect_only_for_data() {
 
 #[test]
 fn front_ends_do_not_reach_into_each_other() {
-    let asar = ["src/lower/asar.rs"];
+    let mut asar = vec!["src/lower/asar.rs".to_string()];
+    asar.extend(files("src/lower/asar", ""));
     for file in asar {
-        let text = squeezed(file);
+        let text = squeezed(&file);
         assert!(
             !text.contains("self.wla.") && !text.contains("WlaState"),
             "{file} uses WLA-DX's state"
