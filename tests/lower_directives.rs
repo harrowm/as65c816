@@ -44,7 +44,7 @@ fn errors(source: &str) -> Vec<String> {
 /// As [`bytes`], with the ROM-patching directives allowed in native syntax.
 fn rom_bytes(source: &str) -> Vec<u8> {
     let mut options = Options::default();
-    options.rom_directives = true;
+    options.language.rom_directives = true;
     let (out, errors) = build(&[("main.s", source.as_bytes())], &options);
     assert!(errors.is_empty(), "{errors:?}");
     out
@@ -83,8 +83,8 @@ fn asar_errors(source: &str, files: &[(&str, &[u8])]) -> Vec<String> {
     let mut all = vec![("main.s", source.as_bytes())];
     all.extend_from_slice(files);
     let mut options = Options::default();
-    options.dialect = as65c816::Dialect::Asar;
-    options.rom = Some(vec![0; 0x8000]);
+    options.language.dialect = as65c816::Dialect::Asar;
+    options.inputs.rom = Some(vec![0; 0x8000]);
     build(&all, &options)
         .1
         .into_iter()
@@ -101,8 +101,8 @@ fn asar_rom(source: &str, files: &[(&str, &[u8])]) -> Vec<u8> {
     }
     let mut sink = Diagnostics::new();
     let mut options = Options::default();
-    options.dialect = as65c816::Dialect::Asar;
-    options.rom = Some(vec![0; 0x8000]);
+    options.language.dialect = as65c816::Dialect::Asar;
+    options.inputs.rom = Some(vec![0; 0x8000]);
     let assembly = assemble("main.s", &loader, &mut sink, &options);
     let messages: Vec<String> = sink.iter().map(|d| d.message.clone()).collect();
     assert!(assembly.succeeded(), "{messages:?}");
@@ -194,6 +194,12 @@ fn a_string_in_wide_data_goes_through_the_character_table() {
 }
 
 /// Assemble `db <expr>` values in asar's dialect, with `data.bin` (10 bytes: 1..=10) beside it.
+/// As `values`, for a patch that says `asar 1.90` (nothing cut between operations).
+fn modern_values(list: &str, n: usize) -> Vec<u8> {
+    let source = format!("asar 1.90\nlorom\norg $8000\ndb {list}\n");
+    asar_rom(&source, &[])[..n].to_vec()
+}
+
 fn values(list: &str, n: usize) -> Vec<u8> {
     let source = format!("lorom\norg $8000\ndb {list}\n");
     let rom = asar_rom(&source, &[("data.bin", &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10])]);
@@ -293,14 +299,14 @@ fn asar_words_the_native_dialect_accepts_and_ignores() {
 
 #[test]
 fn power_and_decimal_sums_in_asar_expressions() {
-    assert_eq!(values("2**3, 3**2, 2**0", 3), [8, 9, 1]);
+    assert_eq!(modern_values("2**3, 3**2, 2**0", 3), [8, 9, 1]);
     // Math is done in floating point: a sum of decimals that comes out whole is that number.
     assert_eq!(
-        values("0.5+0.5, 1.5+1.5, 2.25*4, (0.1+0.2)*10, -(0.5+0.5)+3", 5),
+        modern_values("0.5+0.5, 1.5+1.5, 2.25*4, (0.1+0.2)*10, -(0.5+0.5)+3", 5),
         [1, 3, 9, 3, 2]
     );
     // One that does not is not zero, and keeps its sign.
-    assert_eq!(values("0.5+0.25 != 0, 0.1+0.1 > 0", 2), [1, 1]);
+    assert_eq!(modern_values("0.5+0.25 != 0, 0.1+0.1 > 0", 2), [1, 1]);
 }
 
 fn data(source: &str) -> Vec<u8> {
@@ -309,8 +315,8 @@ fn data(source: &str) -> Vec<u8> {
     loader.insert("main.s", source.as_bytes());
     let mut sink = Diagnostics::new();
     let mut options = Options::default();
-    options.dialect = as65c816::Dialect::Asar;
-    options.rom = Some((0..0x10_0000).map(|i| (i % 251) as u8).collect());
+    options.language.dialect = as65c816::Dialect::Asar;
+    options.inputs.rom = Some((0..0x10_0000).map(|i| (i % 251) as u8).collect());
     let assembly = assemble("main.s", &loader, &mut sink, &options);
     let messages: Vec<String> = sink.iter().map(|d| d.message.clone()).collect();
     assert!(assembly.succeeded(), "{messages:?}");

@@ -655,29 +655,29 @@ fn assemble_args(args: &BuildArgs) -> Result<as65c816::asm::Assembly, ExitCode> 
     let loader = FsLoader { include_dirs };
     let mut diagnostics = Diagnostics::new();
     if let Some(cpu) = args.cpu {
-        options.cpu = cpu.into();
+        options.language.cpu = cpu.into();
     }
     if let Some(arch) = args.arch {
-        options.arch = arch.into();
+        options.language.arch = arch.into();
     }
     for (name, value) in &args.define {
         // The command line wins over the project file.
-        options.defines.retain(|(n, _)| n != name);
-        options.defines.push((name.clone(), *value));
+        options.inputs.defines.retain(|(n, _)| n != name);
+        options.inputs.defines.push((name.clone(), *value));
     }
-    options.objects = args
+    options.inputs.objects = args
         .more
         .iter()
         .map(|p| p.to_string_lossy().to_string())
         .collect();
     if args.ca65_sizing {
-        options.width_hints = false;
-        options.bank_relative_labels = true;
-        options.linear_widths = true;
+        options.checks.width_hints = false;
+        options.linking.bank_relative_labels = true;
+        options.checks.linear_widths = true;
     }
-    options.warn_unused |= args.warn_unused;
-    options.rom_directives = args.rom_directives;
-    options.dialect = match (args.dialect, args.asar) {
+    options.checks.warn_unused |= args.warn_unused;
+    options.language.rom_directives = args.rom_directives;
+    options.language.dialect = match (args.dialect, args.asar) {
         (Some(dialect), false) => dialect,
         (None, true) | (Some(as65c816::Dialect::Asar), true) => as65c816::Dialect::Asar,
         (None, false) => as65c816::Dialect::Native,
@@ -687,20 +687,20 @@ fn assemble_args(args: &BuildArgs) -> Result<as65c816::asm::Assembly, ExitCode> 
         }
     };
     if args.no_dotless {
-        options.dotless = false;
+        options.language.dotless = false;
     }
-    options.auto_import = args.auto_import;
+    options.linking.auto_import = args.auto_import;
     if args.object || args.omf.omf {
         // The layout is the linker's business (or the loader's).
-        options.object = true;
-        options.layout = None;
+        options.linking.object = true;
+        options.linking.layout = None;
     }
     if let Some(path) = &args.config {
         let parsed = std::fs::read_to_string(path)
             .map_err(|e| e.to_string())
             .and_then(|text| as65c816::config::parse_layout(&text));
         match parsed {
-            Ok(layout) => options.layout = Some(layout),
+            Ok(layout) => options.linking.layout = Some(layout),
             Err(e) => {
                 eprintln!("error: {}: {e}", path.display());
                 return Err(ExitCode::from(2));

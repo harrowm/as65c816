@@ -92,7 +92,7 @@ fn ifdef_and_ifndef() {
 #[test]
 fn defines_from_the_command_line() {
     let mut options = Options::default();
-    options.defines = vec![("DEBUG".into(), 1), ("BANK".into(), 0x7E)];
+    options.inputs.defines = vec![("DEBUG".into(), 1), ("BANK".into(), 0x7E)];
     let source = ".if DEBUG\n.db BANK\n.else\n.db 0\n.endif\n.ifdef DEBUG\n.db 5\n.endif";
     assert_eq!(bytes_with(source, &options), [0x7E, 5]);
     assert_eq!(bytes(".ifdef DEBUG\n.db 1\n.endif\n.db 2"), [2]);
@@ -327,7 +327,7 @@ fn comparisons_drive_conditionals() {
     let source = "LIMIT=5\n.if LIMIT>3 && LIMIT<10\n.db 1\n.endif\n.if LIMIT==5\n.db 2\n.endif\n.if LIMIT!=5||0\n.db 3\n.endif";
     assert_eq!(bytes(source), [1, 2]);
     let mut options = Options::default();
-    options.defines = vec![("LEVEL".into(), 2)];
+    options.inputs.defines = vec![("LEVEL".into(), 2)];
     assert_eq!(
         bytes_with(".if LEVEL>=2\n.db 7\n.else\n.db 8\n.endif", &options),
         [7]

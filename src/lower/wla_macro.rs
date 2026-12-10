@@ -138,25 +138,11 @@ impl Lowerer<'_> {
 /// `text` with each whole word that is one of `from` replaced by the matching `to`, in
 /// parentheses.
 pub(super) fn replace_words(text: &str, from: &[String], to: &[String]) -> String {
-    let mut out = String::new();
-    let mut word = String::new();
-    let flush = |word: &mut String, out: &mut String| {
-        match from.iter().position(|f| f == word) {
-            Some(i) => out.push_str(&format!("({})", to[i])),
-            None => out.push_str(word),
-        }
-        word.clear();
-    };
-    for c in text.chars() {
-        if c.is_ascii_alphanumeric() || c == '_' {
-            word.push(c);
-        } else {
-            flush(&mut word, &mut out);
-            out.push(c);
-        }
-    }
-    flush(&mut word, &mut out);
-    out
+    super::expansion::substitute_words(text, |word| {
+        from.iter()
+            .position(|f| f == word)
+            .map(|i| format!("({})", to[i]))
+    })
 }
 
 /// The arguments of a macro call: split at the commas that are not inside quotes or parentheses.

@@ -11,10 +11,10 @@ fn rom_of(source: &str, len: usize) -> Vec<u8> {
     loader.insert("t.asm", source.as_bytes());
     let mut sink = Diagnostics::new();
     let mut options = Options::default();
-    options.dialect = as65c816::Dialect::Asar;
+    options.language.dialect = as65c816::Dialect::Asar;
     let mut rom = vec![0xAA; len];
     rom[0x8000..].fill(0);
-    options.rom = Some(rom);
+    options.inputs.rom = Some(rom);
     let assembly = assemble("t.asm", &loader, &mut sink, &options);
     let errors: Vec<_> = sink
         .iter()
@@ -170,8 +170,8 @@ fn lorom(body: &str) -> (Vec<u8>, Vec<String>) {
     loader.insert("t.asm", format!("lorom\n{body}\n").as_bytes());
     let mut sink = Diagnostics::new();
     let mut options = Options::default();
-    options.dialect = as65c816::Dialect::Asar;
-    options.rom = Some(vec![0; 0x10_0000]);
+    options.language.dialect = as65c816::Dialect::Asar;
+    options.inputs.rom = Some(vec![0; 0x10_0000]);
     let assembly = assemble("t.asm", &loader, &mut sink, &options);
     let errors = sink
         .iter()
@@ -231,8 +231,8 @@ fn the_half_check_also_stops_code_at_the_middle_of_a_bank() {
     );
     let mut sink = Diagnostics::new();
     let mut options = Options::default();
-    options.dialect = as65c816::Dialect::Asar;
-    options.rom = Some(vec![0; 0x10_0000]);
+    options.language.dialect = as65c816::Dialect::Asar;
+    options.inputs.rom = Some(vec![0; 0x10_0000]);
     let _ = assemble("t.asm", &loader, &mut sink, &options);
     assert!(
         sink.iter().any(|d| d.message.contains("bank border")),

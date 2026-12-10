@@ -40,7 +40,7 @@ fn object(name: &str, source: &str) -> Result<Object, Vec<&'static str>> {
     loader.insert(name, source.as_bytes());
     let mut sink = Diagnostics::new();
     let mut options = Options::default();
-    options.object = true;
+    options.linking.object = true;
     let assembly = assemble(name, &loader, &mut sink, &options);
     let codes: Vec<&'static str> = sink
         .iter()
@@ -67,7 +67,7 @@ fn whole(source: &str, layout: Layout) -> Vec<u8> {
     loader.insert("whole.s", source.as_bytes());
     let mut sink = Diagnostics::new();
     let mut options = Options::default();
-    options.layout = Some(layout);
+    options.linking.layout = Some(layout);
     let assembly = assemble("whole.s", &loader, &mut sink, &options);
     let messages: Vec<_> = sink.iter().map(|d| d.message.clone()).collect();
     assert!(assembly.succeeded(), "{messages:?}");
@@ -312,8 +312,8 @@ fn mistakes_in_an_object_are_reported() {
     let mut loader = MemoryLoader::new();
     loader.insert("m.s", b" nop\n".as_slice());
     let mut options = Options::default();
-    options.object = true;
-    options.layout = Some(rom());
+    options.linking.object = true;
+    options.linking.layout = Some(rom());
     let mut sink = Diagnostics::new();
     assert!(!assemble("m.s", &loader, &mut sink, &options).succeeded());
 }

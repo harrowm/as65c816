@@ -32,7 +32,7 @@ fn run(source: &str, layout: Option<Layout>) -> (Assembly, Vec<(&'static str, St
     loader.insert("main.s", source.as_bytes());
     let mut sink = Diagnostics::new();
     let mut options = Options::default();
-    options.layout = layout;
+    options.linking.layout = layout;
     let assembly = assemble("main.s", &loader, &mut sink, &options);
     let errors = sink
         .iter()

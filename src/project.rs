@@ -153,18 +153,18 @@ impl Project {
     pub fn options(&self) -> Options {
         let mut options = Options::default();
         if let Some(cpu) = self.cpu {
-            options.cpu = cpu;
+            options.language.cpu = cpu;
         }
         if let Some(arch) = self.arch {
-            options.arch = arch;
+            options.language.arch = arch;
         }
-        options.defines = self.defines.clone();
-        options.layout = self.layout.clone();
-        options.width_hints = !self.ca65_sizing;
-        options.bank_relative_labels = self.ca65_sizing;
-        options.linear_widths = self.ca65_sizing;
-        options.dotless = self.dotless;
-        options.warn_unused = self.warn_unused;
+        options.inputs.defines = self.defines.clone();
+        options.linking.layout = self.layout.clone();
+        options.checks.width_hints = !self.ca65_sizing;
+        options.linking.bank_relative_labels = self.ca65_sizing;
+        options.checks.linear_widths = self.ca65_sizing;
+        options.language.dotless = self.dotless;
+        options.checks.warn_unused = self.warn_unused;
         options
     }
 }
@@ -192,9 +192,9 @@ mod tests {
         assert_eq!(project.include, [in_p("inc"), in_p("lib")]);
         assert_eq!(project.defines, [("A".into(), 1), ("B".into(), 2)]);
         let options = project.options();
-        assert_eq!(options.cpu, CpuLevel::Cmos65C02);
-        assert!(!options.width_hints && options.bank_relative_labels);
-        let layout = options.layout.unwrap();
+        assert_eq!(options.language.cpu, CpuLevel::Cmos65C02);
+        assert!(!options.checks.width_hints && options.linking.bank_relative_labels);
+        let layout = options.linking.layout.unwrap();
         assert_eq!(layout.areas[0].name, "ROM");
         assert_eq!(layout.segments, [("CODE".into(), "ROM".into())]);
     }
@@ -249,8 +249,11 @@ mod tests {
     #[test]
     fn the_arch_is_a_setting() {
         let project = parse("arch='spc700'\n").unwrap();
-        assert_eq!(project.options().arch, crate::arch::Arch::Spc700);
-        assert_eq!(parse("").unwrap().options().arch, crate::arch::Arch::W65816);
+        assert_eq!(project.options().language.arch, crate::arch::Arch::Spc700);
+        assert_eq!(
+            parse("").unwrap().options().language.arch,
+            crate::arch::Arch::W65816
+        );
         assert!(parse("arch='z80'\n").unwrap_err().contains("superfx"));
     }
 

@@ -206,7 +206,7 @@ pub fn diagnostics_in(
     for d in sink.iter() {
         // Without a layout (a project file gives one) segments cannot be placed: not the user's
         // mistake.
-        if options.layout.is_none() && (d.code == "E0020" || d.code == "E0022") {
+        if options.linking.layout.is_none() && (d.code == "E0020" || d.code == "E0022") {
             continue;
         }
         let (file, range) = match d

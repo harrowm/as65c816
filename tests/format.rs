@@ -123,6 +123,6 @@ fn already_formatted_text_is_unchanged() {
 /// ca65 follows `rep` and `sep` in the order they are written, and these programs rely on it.
 fn linear() -> Options {
     let mut options = Options::default();
-    options.linear_widths = true;
+    options.checks.linear_widths = true;
     options
 }

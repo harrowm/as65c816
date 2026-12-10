@@ -12,7 +12,7 @@ fn bytes(source: &str, dialect: Dialect) -> Vec<u8> {
     loader.insert("t.s", source.as_bytes());
     let mut sink = Diagnostics::new();
     let mut options = Options::default();
-    options.dialect = dialect;
+    options.language.dialect = dialect;
     let assembly = assemble("t.s", &loader, &mut sink, &options);
     let errors: Vec<_> = sink
         .iter()
@@ -78,4 +78,13 @@ fn the_other_dialects_keep_their_own_tables() {
     // ca65: `+` is looser than shifts; asar: shifts are looser than `+`.
     assert_eq!(bytes(".db 1<<1+1", Dialect::Native), [3]);
     assert_eq!(bytes(".db 2**3", Dialect::Native), [8]);
+}
+
+#[test]
+fn fractions_are_worked_out_with_the_dialects_own_operators() {
+    // In WLA-DX `^` is a power and `#` a modulo, and that holds for numbers with a fraction too
+    // (they used to be worked out with asar's operators, where `^` is an exclusive or).
+    assert_eq!(wla(".DB 2.0^3, 7.5#4"), [8, 3]);
+    // Precedence follows the dialect's table: shifts bind looser than `+`.
+    assert_eq!(wla(".DB 1.5+0.5<<1"), [4]);
 }

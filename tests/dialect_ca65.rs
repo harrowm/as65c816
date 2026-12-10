@@ -13,7 +13,7 @@ fn errors(source: &str, dialect: Dialect) -> Vec<String> {
     loader.insert("t.s", source.as_bytes());
     let mut sink = Diagnostics::new();
     let mut options = Options::default();
-    options.dialect = dialect;
+    options.language.dialect = dialect;
     let _ = assemble("t.s", &loader, &mut sink, &options);
     sink.iter()
         .filter(|d| d.severity == Severity::Error)

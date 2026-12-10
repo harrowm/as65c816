@@ -106,18 +106,19 @@ impl Lowerer<'_> {
         match quiet {
             Some(known) => {
                 // (A name the link gave, or another file exported, is already a symbol.)
-                let given = self.consts.contains_key(name);
+                let given = self.names.consts.contains_key(name);
                 self.wla.text_defines.remove(name);
                 // (What came before is read first, to see whether it used the name.)
                 if self.wla.if_depth == 0 {
                     self.wla_flush(plain, current);
                 }
-                if !(given && self.consts.get(name) == Some(&known)) {
+                if !(given && self.names.consts.get(name) == Some(&known)) {
                     self.wla_plain(plain, line, &format!("{name} := {known}"));
                 }
                 // Something used the name before it was defined: it was a symbol then, and is
                 // this value now.
-                if !given && self.used.contains(name) && !self.alias.contains_key(name) {
+                if !given && self.names.used.contains(name) && !self.names.alias.contains_key(name)
+                {
                     self.wla_global(plain, line, name, &known.to_string());
                 }
                 // (Read now, so that an expression made from it before the next flush knows it.)
@@ -167,7 +168,7 @@ impl Lowerer<'_> {
             return None;
         }
         let env = Env {
-            symbols: &self.consts,
+            symbols: &self.names.consts,
             pc: 0,
             lenient: false,
             funcs: None,

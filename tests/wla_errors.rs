@@ -13,7 +13,7 @@ fn build(source: &str) -> Result<Vec<u8>, Vec<String>> {
     loader.insert("two.bin", [0xAA, 0xBB]);
     let mut sink = Diagnostics::new();
     let mut options = Options::default();
-    options.dialect = Dialect::Wla;
+    options.language.dialect = Dialect::Wla;
     let assembly = assemble("t.s", &loader, &mut sink, &options);
     let errors: Vec<String> = sink
         .iter()
@@ -78,7 +78,7 @@ fn data_directives_check_their_arguments() {
 fn a_macro_that_calls_itself_is_stopped() {
     let source = format!("{MAP}.MACRO m\nm\n.ENDM\n.SECTION \"s\" FORCE\nm\n.ENDS\n");
     let r = build(&source);
-    assert!(r.is_err_and(|e| e.iter().any(|m| m.contains("too deeply"))));
+    assert!(r.is_err_and(|e| e.iter().any(|m| m.contains("nested more than 32 deep"))));
 }
 
 #[test]
@@ -261,10 +261,10 @@ fn linked(first: &str, others: &[(&str, &str)]) -> Result<Vec<u8>, Vec<String>> 
     let mut loader = MemoryLoader::new();
     loader.insert("a.s", format!("{MAP}{first}").as_bytes());
     let mut options = Options::default();
-    options.dialect = Dialect::Wla;
+    options.language.dialect = Dialect::Wla;
     for (name, text) in others {
         loader.insert(*name, text.as_bytes());
-        options.objects.push((*name).to_string());
+        options.inputs.objects.push((*name).to_string());
     }
     let mut sink = Diagnostics::new();
     let assembly = assemble("a.s", &loader, &mut sink, &options);
@@ -304,8 +304,8 @@ fn an_object_that_does_not_exist_is_an_error() {
         format!("{MAP}.SECTION \"a\" FORCE\n.db 1\n.ENDS\n").as_bytes(),
     );
     let mut options = Options::default();
-    options.dialect = Dialect::Wla;
-    options.objects.push("missing.s".to_string());
+    options.language.dialect = Dialect::Wla;
+    options.inputs.objects.push("missing.s".to_string());
     let mut sink = Diagnostics::new();
     let _ = assemble("a.s", &loader, &mut sink, &options);
     assert!(sink.iter().any(|d| d.severity == Severity::Error));

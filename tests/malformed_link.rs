@@ -14,8 +14,8 @@ fn object(source: &str) -> Object {
     loader.insert("t.s", source.as_bytes());
     let mut sink = Diagnostics::new();
     let mut options = Options::default();
-    options.dialect = Dialect::Ca65;
-    options.object = true;
+    options.language.dialect = Dialect::Ca65;
+    options.linking.object = true;
     let assembly = assemble("t.s", &loader, &mut sink, &options);
     assert!(
         assembly.succeeded(),
@@ -100,9 +100,9 @@ fn errors(arch: Arch, source: &str) -> Vec<String> {
     loader.insert("t.s", source.as_bytes());
     let mut sink = Diagnostics::new();
     let mut options = Options::default();
-    options.dialect = Dialect::Asar;
-    options.arch = arch;
-    options.rom = Some(vec![0u8; 0x8000]);
+    options.language.dialect = Dialect::Asar;
+    options.language.arch = arch;
+    options.inputs.rom = Some(vec![0u8; 0x8000]);
     assemble("t.s", &loader, &mut sink, &options);
     sink.iter()
         .filter(|d| d.severity == Severity::Error)
@@ -161,8 +161,8 @@ fn an_spc700_immediate_too_big_for_a_byte_is_a_warning_as_in_asar() {
     loader.insert("t.s", b"lorom\norg $8000\narch spc700\nmov a,#$100\n");
     let mut sink = Diagnostics::new();
     let mut options = Options::default();
-    options.dialect = Dialect::Asar;
-    options.rom = Some(vec![0u8; 0x8000]);
+    options.language.dialect = Dialect::Asar;
+    options.inputs.rom = Some(vec![0u8; 0x8000]);
     let assembly = assemble("t.s", &loader, &mut sink, &options);
     assert!(assembly.succeeded());
     assert!(

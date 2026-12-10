@@ -10,9 +10,9 @@ fn errors(dialect: Dialect, source: &str) -> Vec<String> {
     loader.insert("t.s", source.as_bytes());
     let mut sink = Diagnostics::new();
     let mut options = Options::default();
-    options.dialect = dialect;
+    options.language.dialect = dialect;
     if dialect == Dialect::Asar {
-        options.rom = Some(vec![0u8; 0x8000]);
+        options.inputs.rom = Some(vec![0u8; 0x8000]);
     }
     assemble("t.s", &loader, &mut sink, &options);
     sink.iter()
@@ -128,9 +128,9 @@ fn an_unclosed_block_is_reported_where_it_was_opened() {
         loader.insert("t.s", source.as_bytes());
         let mut sink = Diagnostics::new();
         let mut options = Options::default();
-        options.dialect = dialect;
+        options.language.dialect = dialect;
         if dialect == Dialect::Asar {
-            options.rom = Some(vec![0u8; 0x8000]);
+            options.inputs.rom = Some(vec![0u8; 0x8000]);
         }
         let assembly = assemble("t.s", &loader, &mut sink, &options);
         let d = sink

@@ -17,7 +17,7 @@ fn object(name: &str, source: &str) -> Object {
     loader.insert(name, source.as_bytes());
     let mut sink = Diagnostics::new();
     let mut options = Options::default();
-    options.object = true;
+    options.linking.object = true;
     let assembly = assemble(name, &loader, &mut sink, &options);
     let errors: Vec<_> = sink
         .iter()

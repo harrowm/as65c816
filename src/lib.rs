@@ -27,6 +27,7 @@ pub mod dialects;
 pub mod disasm;
 pub mod encode;
 pub mod expr;
+mod fixpoint;
 pub mod format;
 pub mod freespace;
 pub mod ihex;
@@ -38,6 +39,7 @@ pub mod listing;
 pub mod lower;
 #[cfg(feature = "lsp")]
 pub mod lsp;
+pub mod numeric;
 pub mod object;
 pub mod omf;
 pub mod opcodes_ext;

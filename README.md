@@ -330,7 +330,7 @@ as65c816 build game.s --dialect ca65 --config layout.toml -o game.bin        # .
 
 # asar: directives without a dot; `lorom`/`hirom`... choose the map. (--asar is --dialect asar.)
 as65c816 build patch.asm --asar -o game.sfc
-#   to patch an existing ROM, use the library: Options::rom is the ROM, Assembly::rom the result
+#   to patch an existing ROM, use the library: Options::inputs.rom is the ROM, Assembly::rom the result
 
 # WLA-DX: .MEMORYMAP, sections, .SNESHEADER; the linked ROM, as wla-65816 + wlalink make it
 as65c816 build main.s --dialect wla -o game.sfc
@@ -367,7 +367,7 @@ linkfile's `[definitions]` being the `-D`s). Checked against the real tools on t
 (all 28 that the real tools accept build byte for byte; `tests/wla_corpus.rs` lists none as failing). See
 `docs/wla.md` and `examples/wla-snes/main.s`.
 
-`--asar` reads asar's language and patches a ROM the way asar does (`Options::rom` is the ROM to
+`--asar` reads asar's language and patches a ROM the way asar does (`Options::inputs.rom` is the ROM to
 patch; `Assembly::rom` is the result, and `build` writes it). Supported: directives without a dot,
 `!defines` (text, `#=` math, `?=`, `+=`), `if`/`elseif`/`else`, `while`, `for`, `macro` (including
 `...` arguments, `?labels` and `<...[n]>`), `function`s, `namespace`, `.sub` labels, `global`, `+`/`-`
@@ -379,8 +379,21 @@ the other ROM functions, and free space (`freecode`, `freedata`, `autoclean`, `p
 `warn` and `print` (with `dec`, `hex` and `bin`), `warnings push`/`pull`/`disable`/`enable`,
 `table "file"[,ltr|rtl]` (a character the file does not mention keeps its ASCII value) and the
 floating point functions (`sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `log`, `log2`, `log10`, `sqrt`;
-a result is cut off to a whole number like a C cast). (`spcblock ... custom` is checked and refused as asar does, which has not
+a result that comes from a function is cut off to a whole number like a C cast; see below for decimals). (`spcblock ... custom` is checked and refused as asar does, which has not
 built it yet.)
+
+**Which math you get.** As in asar itself, a patch with no version line gets the legacy math: operators
+go left to right with no priority (`1+2*3` is 9), and `math round` is on (each step is cut to a whole
+number). asar warns that both are deprecated. A patch moves to the modern rules in either of two ways:
+
+```
+asar 1.90          ; priorities (* / % before + -), and no rounding of intermediate results
+math pri on        ; or switch just the priorities on (and `math round off` for the rounding)
+```
+
+Put `asar 1.90` at the top of a new patch, or use parentheses and it does not matter. Even with
+priorities on, `&`, `|` and `^` are one level, left to right (`6|1&3` is 3), as in asar. A decimal that is not whole is always cut toward zero (`db 4.5` is 4), as in asar; under `asar 1.90`
+an `if`, `while` or `select` still sees the fraction (`if 0.1` is true).
 
 asar's own test suite is the check (`tests/asar_corpus.rs`, run with `ASAR_TESTS_DIR` pointing at a
 checkout of asar): every test passes (94 of 94). Twenty-two of them are tests that expect an error

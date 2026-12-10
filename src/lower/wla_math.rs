@@ -37,7 +37,7 @@ pub(super) fn table(wave: Wave, args: &[&str]) -> Result<Vec<i64>, String> {
                 Wave::Sin => angle.sin(),
                 Wave::Cos => angle.cos(),
             };
-            (f * amplitude + constant) as i64
+            crate::numeric::truncate(f * amplitude + constant)
         })
         .collect())
 }

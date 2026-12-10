@@ -72,7 +72,7 @@ impl Lowerer<'_> {
             let _ = j;
             for (name, value) in &file.values {
                 self.wla.exports.entry(name.clone()).or_insert(*value);
-                self.consts.entry(name.clone()).or_insert(*value);
+                self.names.consts.entry(name.clone()).or_insert(*value);
             }
             for (name, text) in &file.texts {
                 self.wla.linked.insert(name.clone(), text.clone());
@@ -89,13 +89,13 @@ impl Lowerer<'_> {
         self.wla.linked = linked;
         // The defines of the file before are its own: only the command line's and the exported
         // ones are known here. (Labels stay known: they are the program's.)
-        self.consts.clear();
-        self.alias.clear();
+        self.names.consts.clear();
+        self.names.alias.clear();
         for (name, value) in defines {
-            self.consts.insert(name.clone(), *value);
+            self.names.consts.insert(name.clone(), *value);
         }
         for (name, value) in &self.wla.exports {
-            self.consts.insert(name.clone(), *value);
+            self.names.consts.insert(name.clone(), *value);
         }
         self.apply_link_seed(index, seed);
         self.once.clear();

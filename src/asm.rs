@@ -69,47 +69,23 @@ struct Config {
     placed: std::rc::Rc<Vec<crate::placement::Placed>>,
 }
 
-/// What to assemble for.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// What to assemble for, by concern: the language of the source, what goes in besides the source,
+/// how the result is linked, and which checks are on.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Options {
+    pub language: Language,
+    pub inputs: Inputs,
+    pub linking: Linking,
+    pub checks: Checks,
+}
+
+/// The language the source is written in, and the CPU it is for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Language {
     /// Refuse instructions this CPU does not have.
     pub cpu: CpuLevel,
-    /// Constants defined before the first line is read (`-D NAME=VALUE`).
-    pub defines: Vec<(String, i64)>,
-    /// The other source files of a program made of several (WLA-DX's object files), after the
-    /// entry: read one after the other, each with state of its own, into one layout.
-    pub objects: Vec<String>,
-    /// asar's `!name` text defines given before the first line (`-D name=text`).
-    pub text_defines: Vec<(String, String)>,
-    /// Where named segments (`.segment "CODE"`) go. Without one, `.segment` is an error.
-    pub layout: Option<Layout>,
-    /// Treat the number of digits in a literal as a size: `lda $0012` is absolute and `$000012`
-    /// long, even though both fit in a byte. Default on. Turn it off to size by value alone, as
-    /// ca65 does.
-    pub width_hints: bool,
-    /// A label defined inside a layout segment is an address within the bank the code runs in
-    /// (as in ca65, where the linker drops the bank byte): `jsr label` and `lda label` stay
-    /// 16-bit even if the label is above $FFFF, instead of becoming `jsl` and a long address.
-    /// `f:label`, `lda.l`, `jsl` and `jml` still take all 24 bits. Default off.
-    pub bank_relative_labels: bool,
-    /// Follow `rep`, `sep` and `.a8`... in the order they are written, as ca65's smart mode does,
-    /// instead of working out the widths on every path into every label (and refusing where they
-    /// cannot be known). Default off: the paths are checked.
-    pub linear_widths: bool,
-    /// Warn about every label that nothing uses (W0043) and every variable that is only written
-    /// (W0044), not only the `@local` labels. Default off.
-    pub warn_unused: bool,
-    /// Make a relocatable object ([`Assembly::object`]) instead of an image: each segment is a
-    /// section from address 0, and anything that depends on an address not yet known is left for
-    /// the linker. Cannot be combined with a layout. Default off.
-    pub object: bool,
-    /// With `object`: a name that is used but never defined is an import, as with ca65's `-U`
-    /// (the linker may know it, as it does `__SEGMENT_LOAD__`). Default off.
-    pub auto_import: bool,
-    /// Native syntax may also use the ROM-patching directives (`.freespace`, `.pushpc`, `.lorom` ...),
-    /// which are asar's (see [`crate::dialects::DirectiveGroup::Rom`]). Default off.
-    pub rom_directives: bool,
     /// The language the source is written in (see [`Dialect`]). Default native.
     pub dialect: Dialect,
     /// Replaces the back end's behaviour switches that the dialect would give (see [`Profile`]).
@@ -119,30 +95,82 @@ pub struct Options {
     pub dotless: bool,
     /// The CPU the code is for until a `.arch` (or asar's `arch`) says otherwise. Default 65816.
     pub arch: Arch,
+    /// Native syntax may also use the ROM-patching directives (`.freespace`, `.pushpc`, `.lorom` ...),
+    /// which are asar's (see [`crate::dialects::DirectiveGroup::Rom`]). Default off.
+    pub rom_directives: bool,
+}
+
+/// What goes in besides the source file.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Inputs {
+    /// Constants defined before the first line is read (`-D NAME=VALUE`).
+    pub defines: Vec<(String, i64)>,
+    /// asar's `!name` text defines given before the first line (`-D name=text`).
+    pub text_defines: Vec<(String, String)>,
+    /// The other source files of a program made of several (WLA-DX's object files), after the
+    /// entry: read one after the other, each with state of its own, into one layout.
+    pub objects: Vec<String>,
     /// asar's dialect patches a ROM: this is the file as it was, for `read1()` and the like.
     pub rom: Option<Vec<u8>>,
 }
 
-impl Default for Options {
+/// How the result is laid out and linked.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Linking {
+    /// Where named segments (`.segment "CODE"`) go. Without one, `.segment` is an error.
+    pub layout: Option<Layout>,
+    /// Make a relocatable object ([`Assembly::object`]) instead of an image: each segment is a
+    /// section from address 0, and anything that depends on an address not yet known is left for
+    /// the linker. Cannot be combined with a layout. Default off.
+    pub object: bool,
+    /// With `object`: a name that is used but never defined is an import, as with ca65's `-U`
+    /// (the linker may know it, as it does `__SEGMENT_LOAD__`). Default off.
+    pub auto_import: bool,
+    /// A label defined inside a layout segment is an address within the bank the code runs in
+    /// (as in ca65, where the linker drops the bank byte): `jsr label` and `lda label` stay
+    /// 16-bit even if the label is above $FFFF, instead of becoming `jsl` and a long address.
+    /// `f:label`, `lda.l`, `jsl` and `jml` still take all 24 bits. Default off.
+    pub bank_relative_labels: bool,
+}
+
+/// Which checks and sizing rules are on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Checks {
+    /// Treat the number of digits in a literal as a size: `lda $0012` is absolute and `$000012`
+    /// long, even though both fit in a byte. Default on. Turn it off to size by value alone, as
+    /// ca65 does.
+    pub width_hints: bool,
+    /// Follow `rep`, `sep` and `.a8`... in the order they are written, as ca65's smart mode does,
+    /// instead of working out the widths on every path into every label (and refusing where they
+    /// cannot be known). Default off: the paths are checked.
+    pub linear_widths: bool,
+    /// Warn about every label that nothing uses (W0043) and every variable that is only written
+    /// (W0044), not only the `@local` labels. Default off.
+    pub warn_unused: bool,
+}
+
+impl Default for Language {
     fn default() -> Self {
-        Options {
+        Language {
             cpu: CpuLevel::W65C816,
-            defines: Vec::new(),
-            objects: Vec::new(),
-            text_defines: Vec::new(),
-            layout: None,
-            width_hints: true,
-            bank_relative_labels: false,
-            linear_widths: false,
-            warn_unused: false,
-            object: false,
-            auto_import: false,
-            rom_directives: false,
             dialect: Dialect::Native,
             profile: None,
             dotless: true,
             arch: Arch::default(),
-            rom: None,
+            rom_directives: false,
+        }
+    }
+}
+
+impl Default for Checks {
+    fn default() -> Self {
+        Checks {
+            width_hints: true,
+            linear_widths: false,
+            warn_unused: false,
         }
     }
 }
@@ -212,7 +240,9 @@ const MAX_ROUNDS: usize = 8;
 impl Options {
     /// The back end's behaviour: what `profile` says, or else the dialect's own.
     pub fn profile(&self) -> Profile {
-        self.profile.unwrap_or_else(|| self.dialect.profile())
+        self.language
+            .profile
+            .unwrap_or_else(|| self.language.dialect.profile())
     }
 }
 
@@ -227,41 +257,38 @@ pub fn assemble(
     sink: &mut dyn DiagnosticSink,
     options: &Options,
 ) -> Assembly {
-    let mut probes: HashMap<usize, i64> = HashMap::new();
-    let mut cache = ParseCache::new(options.dialect);
-    cache.arch = options.arch;
-    cache.rom_directives = options.rom_directives;
-    cache.dotless = options.dotless && options.dialect.has_dotless_spelling();
-    cache.rom = options.rom.as_deref().map(Into::into);
-    cache.text_defines = options.text_defines.clone();
-    cache.auto_import = options.auto_import && options.object;
-    for round in 0..MAX_ROUNDS {
-        let mut diagnostics = Diagnostics::new();
-        let (mut result, found) = assemble_once(
-            entry,
-            loader,
-            &mut diagnostics,
-            options,
-            &probes,
-            &mut cache,
-        );
-        let settled = found.as_ref().is_none_or(|found| *found == probes);
-        if settled || round + 1 == MAX_ROUNDS {
-            if !settled {
-                diagnostics.report(Diagnostic::error(
-                    "E0017",
-                    "a condition that depends on the current address (`*`) does not settle",
-                ));
-                result.errors += 1;
-            }
-            for d in diagnostics.into_vec() {
-                sink.report(d);
-            }
-            return result;
-        }
-        probes = found.unwrap_or_default();
+    let mut cache = ParseCache::new(options.language.dialect);
+    cache.arch = options.language.arch;
+    cache.rom_directives = options.language.rom_directives;
+    cache.dotless = options.language.dotless;
+    cache.rom = options.inputs.rom.as_deref().map(Into::into);
+    cache.text_defines = options.inputs.text_defines.clone();
+    cache.auto_import = options.linking.auto_import && options.linking.object;
+    let mut diagnostics = Diagnostics::new();
+    let (mut result, _, settled) = crate::fixpoint::settle(
+        HashMap::<usize, i64>::new(),
+        MAX_ROUNDS,
+        |probes| {
+            // (Only the last round is reported: each starts with an empty list.)
+            diagnostics = Diagnostics::new();
+            let (result, found) =
+                assemble_once(entry, loader, &mut diagnostics, options, probes, &mut cache);
+            // No addresses to find (reading failed): nothing to go round again for.
+            (result, found.unwrap_or_else(|| probes.clone()))
+        },
+        |probes, found| probes == found,
+    );
+    if !settled {
+        diagnostics.report(Diagnostic::error(
+            "E0017",
+            "a condition that depends on the current address (`*`) does not settle",
+        ));
+        result.errors += 1;
     }
-    unreachable!("the last round returns")
+    for d in diagnostics.into_vec() {
+        sink.report(d);
+    }
+    result
 }
 
 /// One reading and laying out. The second result is the address found at each `*` that was
@@ -276,10 +303,10 @@ fn assemble_once(
 ) -> (Assembly, Option<HashMap<usize, i64>>) {
     let lowered = lower(
         entry,
-        &options.objects,
+        &options.inputs.objects,
         loader,
         sink,
-        &options.defines,
+        &options.inputs.defines,
         probes,
         cache,
     );
@@ -308,7 +335,7 @@ fn lay_out(
         return (result, None); // do not pile layout errors on top of syntax errors
     }
 
-    if options.object && options.layout.is_some() {
+    if options.linking.object && options.linking.layout.is_some() {
         sink.report(Diagnostic::error(
             "E0003",
             "an object file is made without a memory layout: give the layout to the linker",
@@ -317,17 +344,18 @@ fn lay_out(
         return (result, None);
     }
     let config = Config {
-        cpu: options.cpu,
-        width_hints: options.width_hints,
-        bank_relative: options.bank_relative_labels,
-        linear_widths: options.linear_widths || options.profile().sizing.linear_widths,
-        warn_unused: options.warn_unused,
-        object: options.object,
+        cpu: options.language.cpu,
+        width_hints: options.checks.width_hints,
+        bank_relative: options.linking.bank_relative_labels,
+        linear_widths: options.checks.linear_widths || options.profile().sizing.linear_widths,
+        warn_unused: options.checks.warn_unused,
+        object: options.linking.object,
         profile: options.profile(),
-        rom: options.rom.as_deref().map(Into::into),
+        rom: options.inputs.rom.as_deref().map(Into::into),
         free: FreeState::default(),
         uninitialised: std::rc::Rc::new(
             options
+                .linking
                 .layout
                 .as_ref()
                 .map(|l| l.uninitialised.clone())
@@ -339,11 +367,11 @@ fn lay_out(
     let stmts = lowered.stmts;
     let mut floors = vec![0u8; stmts.len()];
     let mut symbols: HashMap<String, i64> = HashMap::new();
-    let layout = options.layout.clone().unwrap_or_default();
+    let layout = options.linking.layout.clone().unwrap_or_default();
     let mut sizes: HashMap<String, i64> = HashMap::new();
     let mut settled = false;
     for _ in 0..MAX_PASSES {
-        let bases = options.layout.as_ref().map(|l| l.bases(&sizes));
+        let bases = options.linking.layout.as_ref().map(|l| l.bases(&sizes));
         let pass = Pass::run(&stmts, &symbols, &mut floors, config.clone(), false, bases);
         let mut free = FreeState {
             pos: Vec::new(),
@@ -353,7 +381,7 @@ fn lay_out(
         };
         free.len.resize(pass.free_count, 0);
         if pass.profile.placement.patch_rom && pass.free_count + pass.free_events.len() > 0 {
-            let original = options.rom.as_deref().unwrap_or(&[]);
+            let original = options.inputs.rom.as_deref().unwrap_or(&[]);
             let plan = crate::freespace::plan(original, &pass.free_events, &free.len);
             free.pos = plan.pos;
             free.rom = Some(plan.rom);
@@ -388,7 +416,7 @@ fn lay_out(
         return (result, None);
     }
 
-    let bases = options.layout.as_ref().map(|l| l.bases(&sizes));
+    let bases = options.linking.layout.as_ref().map(|l| l.bases(&sizes));
     let mut last = Pass::run(&stmts, &symbols, &mut floors, config, true, bases);
     for problem in layout.check(&last.sizes) {
         sink.report(Diagnostic::error("E0022", problem));

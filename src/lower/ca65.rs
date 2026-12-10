@@ -5,26 +5,25 @@
 
 use super::*;
 
-/// A token of a line being rewritten.
-#[derive(Clone, Debug)]
-pub(super) struct Tk {
-    kind: SyntaxKind,
-    text: String,
-}
+mod functions;
+mod tokens;
 
-impl Tk {
-    fn new(kind: SyntaxKind, text: impl Into<String>) -> Tk {
-        Tk {
-            kind,
-            text: text.into(),
-        }
-    }
-}
+pub(super) use tokens::Tk;
+use tokens::*;
 
 /// A `.define`: a name for some tokens, with parameters if it was written `name(a, b)`.
 pub(super) struct Define {
     params: Option<Vec<String>>,
     body: Vec<Tk>,
+}
+
+/// The state of ca65's dialect while reading: its `.define`s and unnamed labels.
+#[derive(Default)]
+pub(super) struct Ca65State {
+    /// ca65's `.define`s.
+    pub(super) defines: Defines,
+    /// ca65's unnamed labels (`:`) defined so far.
+    pub(super) anon_count: usize,
 }
 
 pub(super) type Defines = Rc<HashMap<String, Rc<Define>>>;
@@ -167,278 +166,6 @@ pub(super) fn strip_c_comments(text: &str) -> String {
     out
 }
 
-/// Does this line have a `:` that stands alone, or `:+` and the like?
-fn has_anonymous(toks: &[Tk]) -> bool {
-    toks.windows(3).any(|w| {
-        w[0].kind != SyntaxKind::Ident
-            && w[1].kind == SyntaxKind::Colon
-            && matches!(w[2].kind, SyntaxKind::Plus | SyntaxKind::Minus)
-    }) || toks.windows(2).take(1).any(|w| {
-        w[0].kind == SyntaxKind::Colon && matches!(w[1].kind, SyntaxKind::Plus | SyntaxKind::Minus)
-    }) || toks
-        .iter()
-        .find(|t| !is_space(t))
-        .is_some_and(|t| t.kind == SyntaxKind::Colon)
-}
-
-fn tokens(text: &str) -> Vec<Tk> {
-    lex(text)
-        .into_iter()
-        .filter(|t| !matches!(t.kind, SyntaxKind::Comment | SyntaxKind::Newline))
-        .map(|t| Tk::new(t.kind, t.text))
-        .collect()
-}
-
-fn render(tokens: &[Tk]) -> String {
-    tokens.iter().map(|t| t.text.as_str()).collect()
-}
-
-fn is_space(t: &Tk) -> bool {
-    t.kind == SyntaxKind::Whitespace
-}
-
-fn trimmed(tokens: &[Tk]) -> &[Tk] {
-    let start = tokens
-        .iter()
-        .position(|t| !is_space(t))
-        .unwrap_or(tokens.len());
-    let end = tokens
-        .iter()
-        .rposition(|t| !is_space(t))
-        .map_or(start, |i| i + 1);
-    &tokens[start..end]
-}
-
-fn words(tokens: &[Tk]) -> Vec<&Tk> {
-    tokens.iter().filter(|t| !is_space(t)).collect()
-}
-
-fn is_text(t: &Tk, text: &str) -> bool {
-    t.text == text
-}
-
-/// Split at the commas that are not inside brackets or braces. Braces around a whole part are
-/// removed.
-fn split_commas(tokens: &[Tk]) -> Vec<Vec<Tk>> {
-    let mut parts: Vec<Vec<Tk>> = vec![Vec::new()];
-    let mut depth = 0i32;
-    for t in tokens {
-        match t.kind {
-            SyntaxKind::LParen | SyntaxKind::LBracket => depth += 1,
-            SyntaxKind::RParen | SyntaxKind::RBracket => depth -= 1,
-            SyntaxKind::Error if t.text == "{" => depth += 1,
-            SyntaxKind::Error if t.text == "}" => depth -= 1,
-            SyntaxKind::Comma if depth == 0 => {
-                parts.push(Vec::new());
-                continue;
-            }
-            _ => {}
-        }
-        parts.last_mut().expect("one part").push(t.clone());
-    }
-    parts.into_iter().map(|p| unbrace(&p)).collect()
-}
-
-/// `{a, b}` is `a, b`: the braces only keep it together.
-fn unbrace(part: &[Tk]) -> Vec<Tk> {
-    let part = trimmed(part);
-    let (Some(first), Some(last)) = (part.first(), part.last()) else {
-        return Vec::new();
-    };
-    if is_text(first, "{") && is_text(last, "}") && part.len() >= 2 {
-        // Do the first brace and the last belong together?
-        let mut depth = 0;
-        for (i, t) in part.iter().enumerate() {
-            if is_text(t, "{") {
-                depth += 1;
-            } else if is_text(t, "}") {
-                depth -= 1;
-                if depth == 0 && i + 1 != part.len() {
-                    return part.to_vec();
-                }
-            }
-        }
-        return trimmed(&part[1..part.len() - 1]).to_vec();
-    }
-    part.to_vec()
-}
-
-/// The arguments of `name(...)`, if the tokens from `start` are an opening parenthesis; and where
-/// the call ends.
-fn call_args(input: &[Tk], start: usize) -> Option<(Vec<Vec<Tk>>, usize)> {
-    let mut i = start;
-    while input.get(i).is_some_and(is_space) {
-        i += 1;
-    }
-    if input.get(i)?.kind != SyntaxKind::LParen {
-        return None;
-    }
-    let open = i + 1;
-    let mut depth = 1;
-    let mut j = open;
-    while j < input.len() {
-        match input[j].kind {
-            SyntaxKind::LParen => depth += 1,
-            SyntaxKind::RParen => {
-                depth -= 1;
-                if depth == 0 {
-                    break;
-                }
-            }
-            _ => {}
-        }
-        j += 1;
-    }
-    if depth != 0 {
-        return None;
-    }
-    let inner = &input[open..j];
-    let args = if trimmed(inner).is_empty() {
-        vec![Vec::new()]
-    } else {
-        split_commas(inner)
-    };
-    Some((args, j + 1))
-}
-
-/// The tokens of a string's text.
-fn unquote(arg: &[Tk]) -> Option<String> {
-    let w = words(arg);
-    match w.as_slice() {
-        [t] if t.kind == SyntaxKind::Str => {
-            let inner = t.text.get(1..t.text.len() - 1)?;
-            Some(unescape_simple(inner))
-        }
-        _ => None,
-    }
-}
-
-fn unescape_simple(text: &str) -> String {
-    let mut out = String::new();
-    let mut chars = text.chars();
-    while let Some(c) = chars.next() {
-        if c == '\\' {
-            match chars.next() {
-                Some('n') => out.push('\n'),
-                Some('t') => out.push('\t'),
-                Some(other) => out.push(other),
-                None => out.push('\\'),
-            }
-        } else {
-            out.push(c);
-        }
-    }
-    out
-}
-
-fn string_token(text: &str) -> Tk {
-    let escaped = text.replace('\\', "\\\\").replace('"', "\\\"");
-    Tk::new(SyntaxKind::Str, format!("\"{escaped}\""))
-}
-
-fn number_tokens(value: i64) -> Vec<Tk> {
-    if value < 0 {
-        vec![
-            Tk::new(SyntaxKind::LParen, "("),
-            Tk::new(SyntaxKind::Minus, "-"),
-            Tk::new(SyntaxKind::Number, value.unsigned_abs().to_string()),
-            Tk::new(SyntaxKind::RParen, ")"),
-        ]
-    } else {
-        vec![Tk::new(SyntaxKind::Number, value.to_string())]
-    }
-}
-
-fn truth(value: bool) -> Vec<Tk> {
-    number_tokens(i64::from(value))
-}
-
-/// Do these two tokens match for `.xmatch`?
-fn same_token(a: &Tk, b: &Tk) -> bool {
-    a.kind == b.kind
-        && (a.text == b.text
-            || (a.kind == SyntaxKind::Ident
-                && a.text.len() == 1
-                && a.text.eq_ignore_ascii_case(&b.text)))
-}
-
-/// One argument of `.sprintf`.
-enum Printf {
-    Text(String),
-    Number(i64),
-}
-
-fn format_printf(format: &str, args: &[Printf]) -> Result<String, String> {
-    let mut out = String::new();
-    let mut chars = format.chars().peekable();
-    let mut next = args.iter();
-    while let Some(c) = chars.next() {
-        if c != '%' {
-            out.push(c);
-            continue;
-        }
-        let mut zero = false;
-        let mut left = false;
-        let mut width = 0usize;
-        loop {
-            match chars.peek() {
-                Some('0') if width == 0 => {
-                    zero = true;
-                    chars.next();
-                }
-                Some('-') => {
-                    left = true;
-                    chars.next();
-                }
-                Some(d) if d.is_ascii_digit() => {
-                    width = width * 10 + d.to_digit(10).unwrap_or(0) as usize;
-                    chars.next();
-                }
-                _ => break,
-            }
-        }
-        let Some(conv) = chars.next() else {
-            return Err("`.sprintf`: the format ends after `%`".into());
-        };
-        let body = match conv {
-            '%' => {
-                out.push('%');
-                continue;
-            }
-            's' => match next.next() {
-                Some(Printf::Text(s)) => s.clone(),
-                _ => return Err("`.sprintf`: `%s` needs a string".into()),
-            },
-            'd' | 'i' | 'u' | 'x' | 'X' | 'c' => match next.next() {
-                Some(Printf::Number(n)) => match conv {
-                    'x' => format!("{n:x}"),
-                    'X' => format!("{n:X}"),
-                    'c' => u32::try_from(*n)
-                        .ok()
-                        .and_then(char::from_u32)
-                        .map(String::from)
-                        .unwrap_or_default(),
-                    _ => n.to_string(),
-                },
-                _ => return Err(format!("`.sprintf`: `%{conv}` needs a number")),
-            },
-            other => return Err(format!("`.sprintf`: `%{other}` is not supported")),
-        };
-        let pad = width.saturating_sub(body.chars().count());
-        if left {
-            out.push_str(&body);
-            out.push_str(&" ".repeat(pad));
-        } else {
-            out.push_str(&(if zero { "0" } else { " " }).repeat(pad));
-            out.push_str(&body);
-        }
-    }
-    if next.next().is_some() {
-        return Err("`.sprintf` has more arguments than its format uses".into());
-    }
-    Ok(out)
-}
-
 impl Lowerer<'_> {
     /// The value of an expression written as text, if it is known now. Says nothing if not.
     pub(super) fn ca_value(&mut self, text: &str) -> Option<i64> {
@@ -466,7 +193,7 @@ impl Lowerer<'_> {
         let value = found.and_then(|node| {
             let expr = self.expr(&node, loc)?;
             let env = Env {
-                symbols: &self.consts,
+                symbols: &self.names.consts,
                 pc: 0,
                 lenient: false,
                 funcs: None,
@@ -586,17 +313,17 @@ impl Lowerer<'_> {
                         run += 1;
                     }
                     let target = if sign == SyntaxKind::Plus {
-                        self.anon_count + run
+                        self.ca65.anon_count + run
                     } else {
-                        (self.anon_count + 1).saturating_sub(run)
+                        (self.ca65.anon_count + 1).saturating_sub(run)
                     };
                     out.splice(
                         k..k + 1 + run,
                         [Tk::new(SyntaxKind::Ident, format!("__anon{target}"))],
                     );
                 } else if at_start && !matches!(sign, Some(SyntaxKind::Eq)) {
-                    self.anon_count += 1;
-                    let name = format!("__anon{}", self.anon_count);
+                    self.ca65.anon_count += 1;
+                    let name = format!("__anon{}", self.ca65.anon_count);
                     out.splice(
                         k..=k,
                         [
@@ -612,233 +339,14 @@ impl Lowerer<'_> {
         }
     }
 
-    fn ca_function(&mut self, name: &str, args: Vec<Vec<Tk>>) -> Result<Vec<Tk>, String> {
-        let need = |n: usize| -> Result<(), String> {
-            if args.len() == n {
-                Ok(())
-            } else {
-                Err(format!(
-                    "`.{name}` takes {n} argument(s), not {}",
-                    args.len()
-                ))
-            }
-        };
-        match name {
-            "ident" => {
-                need(1)?;
-                let text = unquote(&args[0]).unwrap_or_else(|| render(trimmed(&args[0])));
-                if text.is_empty() {
-                    return Err("`.ident` needs a name".into());
-                }
-                Ok(vec![Tk::new(SyntaxKind::Ident, text)])
-            }
-            "string" => {
-                need(1)?;
-                if let Some(s) = unquote(&args[0]) {
-                    return Ok(vec![string_token(&s)]);
-                }
-                let text: String = words(&args[0]).iter().map(|t| t.text.as_str()).collect();
-                Ok(vec![string_token(&text)])
-            }
-            "concat" => {
-                let mut text = String::new();
-                for a in &args {
-                    text.push_str(
-                        &unquote(a).ok_or_else(|| "`.concat` needs strings".to_string())?,
-                    );
-                }
-                Ok(vec![string_token(&text)])
-            }
-            "sprintf" => {
-                let format = args
-                    .first()
-                    .and_then(|a| unquote(a))
-                    .ok_or_else(|| "`.sprintf` needs a format string first".to_string())?;
-                let mut values = Vec::new();
-                for a in &args[1..] {
-                    values.push(match unquote(a) {
-                        Some(s) => Printf::Text(s),
-                        None => Printf::Number(self.ca_number(a, ".sprintf")?),
-                    });
-                }
-                Ok(vec![string_token(&format_printf(&format, &values)?)])
-            }
-            "strlen" => {
-                need(1)?;
-                let s = unquote(&args[0]).ok_or_else(|| "`.strlen` needs a string".to_string())?;
-                Ok(number_tokens(s.chars().count() as i64))
-            }
-            "strat" => {
-                need(2)?;
-                let s = unquote(&args[0]).ok_or_else(|| "`.strat` needs a string".to_string())?;
-                let at = usize::try_from(self.ca_number(&args[1], ".strat")?)
-                    .map_err(|_| "`.strat` needs an index of 0 or more".to_string())?;
-                let c = s
-                    .chars()
-                    .nth(at)
-                    .ok_or_else(|| format!("`.strat`: the string has no character {at}"))?;
-                Ok(number_tokens(i64::from(u32::from(c))))
-            }
-            "tcount" => {
-                need(1)?;
-                Ok(number_tokens(words(&args[0]).len() as i64))
-            }
-            "blank" => {
-                need(1)?;
-                Ok(truth(words(&args[0]).is_empty()))
-            }
-            "xmatch" | "match" => {
-                need(2)?;
-                let (a, b) = (words(&args[0]), words(&args[1]));
-                let same = a.len() == b.len()
-                    && a.iter().zip(&b).all(|(x, y)| {
-                        if name == "xmatch" {
-                            same_token(x, y)
-                        } else {
-                            x.kind == y.kind
-                        }
-                    });
-                Ok(truth(same))
-            }
-            "defined" | "def" => {
-                need(1)?;
-                let text: String = words(&args[0])
-                    .iter()
-                    .map(|t| t.text.as_str())
-                    .collect::<String>()
-                    .trim_start_matches(':')
-                    .to_string();
-                Ok(truth(self.known.contains(&self.scoped(&text))))
-            }
-            "const" => {
-                need(1)?;
-                Ok(truth(self.ca_value(&render(&args[0])).is_some()))
-            }
-            "left" | "right" => {
-                need(2)?;
-                let n = usize::try_from(self.ca_number(&args[0], &format!(".{name}"))?)
-                    .map_err(|_| format!("`.{name}` needs a count of 0 or more"))?;
-                let count = words(&args[1]).len();
-                let (from, len) = if name == "left" {
-                    (0, n)
-                } else {
-                    (count.saturating_sub(n), n)
-                };
-                Ok(pick(&args[1], from, len))
-            }
-            "mid" => {
-                need(3)?;
-                let from = usize::try_from(self.ca_number(&args[0], ".mid")?)
-                    .map_err(|_| "`.mid` needs a start of 0 or more".to_string())?;
-                let len = usize::try_from(self.ca_number(&args[1], ".mid")?)
-                    .map_err(|_| "`.mid` needs a count of 0 or more".to_string())?;
-                Ok(pick(&args[2], from, len))
-            }
-            "lobyte" | "hibyte" | "bankbyte" => {
-                need(1)?;
-                let op = match name {
-                    "lobyte" => "<",
-                    "hibyte" => ">",
-                    _ => "^",
-                };
-                let mut out = tokens(&format!("{op}("));
-                out.extend(args[0].iter().cloned());
-                out.push(Tk::new(SyntaxKind::RParen, ")"));
-                Ok(out)
-            }
-            "loword" | "hiword" => {
-                need(1)?;
-                let mut out = tokens(if name == "loword" { "((" } else { "(((" });
-                out.extend(args[0].iter().cloned());
-                out.extend(tokens(if name == "loword" {
-                    ") & $ffff)"
-                } else {
-                    ") >> 16) & $ffff)"
-                }));
-                Ok(out)
-            }
-            "max" | "min" => {
-                need(2)?;
-                // Whichever is larger (or smaller): a + (b - a) * (b > a), with each written out.
-                let (a, b) = (render(&args[0]), render(&args[1]));
-                let cmp = if name == "max" { ">" } else { "<" };
-                Ok(tokens(&format!(
-                    "(({a}) + ((({b}) - ({a})) * (({b}) {cmp} ({a}))))"
-                )))
-            }
-            "sizeof" => {
-                need(1)?;
-                let text: String = words(&args[0]).iter().map(|t| t.text.as_str()).collect();
-                let size = format!("{text}::size");
-                if self.known.contains(&self.scoped(&size)) {
-                    Ok(tokens(&size))
-                } else {
-                    Err(format!(
-                        "`.sizeof`: `{text}` is not a struct (only structs have a size here)"
-                    ))
-                }
-            }
-            "bank" => {
-                need(1)?;
-                let mut out = tokens("^(");
-                out.extend(args[0].iter().cloned());
-                out.push(Tk::new(SyntaxKind::RParen, ")"));
-                Ok(out)
-            }
-            // How many bytes an address takes: one for a value below $100, three above $FFFF, and
-            // two otherwise (and for anything not known yet).
-            "addrsize" => {
-                need(1)?;
-                let size = match self.ca_value(&render(&args[0])) {
-                    Some(v) if (0..0x100).contains(&v) => 1,
-                    Some(v) if v > 0xFFFF => 3,
-                    _ => 2,
-                };
-                Ok(number_tokens(size))
-            }
-            "ismnemonic" | "ismnem" => {
-                need(1)?;
-                let text: String = words(&args[0]).iter().map(|t| t.text.as_str()).collect();
-                Ok(truth(self.arch.has_mnemonic(&text)))
-            }
-            "ref" | "referenced" => {
-                need(1)?;
-                let text: String = words(&args[0]).iter().map(|t| t.text.as_str()).collect();
-                Ok(truth(self.was_referenced(&text)))
-            }
-            "definedmacro" => {
-                need(1)?;
-                let text: String = words(&args[0]).iter().map(|t| t.text.as_str()).collect();
-                Ok(truth(self.macros.contains_key(&text.to_ascii_lowercase())))
-            }
-            _ => Err(format!("`.{name}` is not supported")),
-        }
-    }
-
     /// Has an expression before this point used the name? (ca65 answers `.referenced` the same
     /// way: only for what has been seen so far.)
     pub(super) fn was_referenced(&mut self, name: &str) -> bool {
         let scoped = self.scoped(name);
         let resolved = self.in_scope_ref(&scoped);
-        resolved.split('\u{2}').any(|part| self.used.contains(part))
-    }
-
-    /// The value of a pseudo-variable.
-    fn ca_variable(&self, name: &str) -> i64 {
-        match name {
-            // What ca65 2.18 gives for these.
-            "version" => 0x0320,
-            "time" => std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0)),
-            "asize" => self.asize,
-            "isize" => self.isize,
-            _ => match self.cpu {
-                CpuLevel::Nmos6502 => 0x02,
-                CpuLevel::Cmos65C02 => 0x1a,
-                _ => 0x3a,
-            },
-        }
+        resolved
+            .split('\u{2}')
+            .any(|part| self.names.used.contains(part))
     }
 
     /// Define or remove a name made with `.define`/`.undef`. Returns whether the line was one.
@@ -870,7 +378,7 @@ impl Lowerer<'_> {
                 return Err(format!("`{directive}` needs a name"));
             };
             if directive != ".define" {
-                Rc::make_mut(&mut self.ca_defines).remove(&name);
+                Rc::make_mut(&mut self.ca65.defines).remove(&name);
                 return Ok(());
             }
             let mut params = None;
@@ -895,10 +403,10 @@ impl Lowerer<'_> {
             }
             let body = trimmed(&rest[body_from..]).to_vec();
             if params.is_none() && body.len() == 1 && body[0].kind == SyntaxKind::Eq {
-                self.eq_aliases.insert(name.to_ascii_lowercase());
+                self.names.eq_aliases.insert(name.to_ascii_lowercase());
                 return Ok(());
             }
-            Rc::make_mut(&mut self.ca_defines).insert(name, Rc::new(Define { params, body }));
+            Rc::make_mut(&mut self.ca65.defines).insert(name, Rc::new(Define { params, body }));
             Ok(())
         })();
         if let Err(message) = result {
@@ -908,10 +416,10 @@ impl Lowerer<'_> {
 
     /// Does this line use a name made with `.define`?
     pub(super) fn ca_uses_define(&self, text: &str) -> bool {
-        !self.ca_defines.is_empty()
+        !self.ca65.defines.is_empty()
             && tokens(text)
                 .iter()
-                .any(|t| t.kind == SyntaxKind::Ident && self.ca_defines.contains_key(&t.text))
+                .any(|t| t.kind == SyntaxKind::Ident && self.ca65.defines.contains_key(&t.text))
     }
 
     /// Read a line the ca65 way: substitute the defines, do the functions and operators.
@@ -926,7 +434,7 @@ impl Lowerer<'_> {
         let defs: Defines = if matches!(directive, Some(".ifdef" | ".ifndef")) {
             Rc::new(HashMap::new())
         } else {
-            Rc::clone(&self.ca_defines)
+            Rc::clone(&self.ca65.defines)
         };
         let special = |t: &Tk| match t.kind {
             SyntaxKind::Ident => defs.contains_key(&t.text),
@@ -1034,60 +542,4 @@ impl Lowerer<'_> {
             }
         }
     }
-}
-
-/// `count` of the tokens (not counting spaces) from the `from`th.
-fn pick(list: &[Tk], from: usize, count: usize) -> Vec<Tk> {
-    let mut seen = 0;
-    let mut out = Vec::new();
-    for t in trimmed(list) {
-        if is_space(t) {
-            if !out.is_empty() && seen < from + count {
-                out.push(t.clone());
-            }
-            continue;
-        }
-        if seen >= from && seen < from + count {
-            out.push(t.clone());
-        }
-        seen += 1;
-    }
-    while out.last().is_some_and(is_space) {
-        out.pop();
-    }
-    out
-}
-
-/// The arguments of a use of a `.define` with parameters: in parentheses if there are any, else
-/// separated by commas up to the end of the line.
-fn define_args(
-    input: &[Tk],
-    start: usize,
-    count: usize,
-    name: &str,
-) -> Result<(Vec<Vec<Tk>>, usize), String> {
-    let wrong = |found: usize| format!("`{name}` takes {count} argument(s), not {found}");
-    if let Some((args, next)) = call_args(input, start) {
-        let args = if count == 0 && args.len() == 1 && args[0].is_empty() {
-            Vec::new()
-        } else {
-            args
-        };
-        if args.len() != count {
-            return Err(wrong(args.len()));
-        }
-        return Ok((args, next));
-    }
-    if count == 0 {
-        return Ok((Vec::new(), start));
-    }
-    let rest = &input[start..];
-    if trimmed(rest).is_empty() {
-        return Err(wrong(0));
-    }
-    let args = split_commas(rest);
-    if args.len() != count {
-        return Err(wrong(args.len()));
-    }
-    Ok((args, input.len()))
 }

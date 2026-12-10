@@ -155,7 +155,7 @@ fn align_pads_to_the_next_multiple_and_not_beyond() {
 #[test]
 fn a_section_that_aligns_asks_the_linker_for_the_common_multiple() {
     let mut options = Options::default();
-    options.object = true;
+    options.linking.object = true;
     let aligns = |source: &str| run(source, &options).2.unwrap();
     assert_eq!(aligns(".segment \"CODE\"\n.align 4\n nop\n")[0], 4);
     assert_eq!(
@@ -199,8 +199,8 @@ fn the_error_count_is_the_number_of_errors() {
     assert_eq!(error_count(".bogus\n.db 300", &options), 1);
     // An object file is made without a layout.
     let mut both = Options::default();
-    both.object = true;
-    both.layout = Some(Default::default());
+    both.linking.object = true;
+    both.linking.layout = Some(Default::default());
     assert_eq!(error_count(".db 1", &both), 1);
 }
 
@@ -214,7 +214,7 @@ fn each_layout_problem_is_an_error() {
         ..Default::default()
     };
     let mut options = Options::default();
-    options.layout = Some(Layout {
+    options.linking.layout = Some(Layout {
         areas: vec![area("A", 0x8000), area("B", 0xC000)],
         segments: vec![("CODE".into(), "A".into()), ("DATA".into(), "B".into())],
         ..Default::default()

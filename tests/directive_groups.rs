@@ -11,9 +11,9 @@ fn messages(source: &str, dialect: Dialect, rom_directives: bool) -> Vec<String>
     loader.insert("t.s", source.as_bytes());
     let mut sink = Diagnostics::new();
     let mut options = Options::default();
-    options.dialect = dialect;
-    options.rom = Some(vec![0; 0x8000]);
-    options.rom_directives = rom_directives;
+    options.language.dialect = dialect;
+    options.inputs.rom = Some(vec![0; 0x8000]);
+    options.language.rom_directives = rom_directives;
     let _ = assemble("t.s", &loader, &mut sink, &options);
     sink.iter().map(|d| d.message.clone()).collect()
 }
@@ -63,10 +63,13 @@ fn families_that_are_off_are_refused_and_the_rest_are_not() {
 
 #[test]
 fn the_lowerers_directive_table_and_the_families_list_the_same_names() {
-    // A directive added to the table in `lower.rs` and not to `DIRECTIVES` would escape the
+    // A directive added to the table in `lower/directives.rs` and not to `DIRECTIVES` would escape the
     // family check, so the two are compared (reading the source: a plain scan of the table).
-    let source =
-        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/lower.rs")).unwrap();
+    let source = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/src/lower/directives.rs"
+    ))
+    .unwrap();
     let start = source
         .find("// How many arguments each directive takes.")
         .unwrap();
@@ -87,7 +90,7 @@ fn the_lowerers_directive_table_and_the_families_list_the_same_names() {
     for name in &in_table {
         assert!(
             listed.contains(name),
-            "{name} is in lower.rs but in no family"
+            "{name} is in lower/directives.rs but in no family"
         );
     }
     // (`.arch`, `.define` and the linking ones are handled before the table.)

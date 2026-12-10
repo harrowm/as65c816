@@ -3,11 +3,28 @@
 //! `macro` and `%macro(...)` are carried out here; what is left is ordinary statements, which are
 //! parsed and lowered as usual.
 
+use super::frontend::Pseudo;
 use super::*;
+
+mod conditions;
+mod macros;
+mod spc;
+mod structs;
+
+use super::text::{Line, TextSyntax, logical_lines, statements_of};
+
+/// asar counts every nested statement (macro calls, loops, `:`-separated parts), not only macros.
+const ASAR_MAX_NESTING: usize = 64;
 
 /// The state of asar's dialect while reading: its `!defines`, macros, functions, namespaces,
 /// structs, tables and so on. (Native syntax leaves all of it as it starts.)
 pub(super) struct AsarState {
+    /// The extra arguments (`...`) of the macros being run.
+    pub(super) macro_rest: Vec<Vec<String>>,
+    /// `warnings push` without `pull` yet.
+    pub(super) warn_stack: Vec<Vec<String>>,
+    /// The warnings that are switched off now.
+    pub(super) warn_off: Vec<String>,
     /// asar's `spcblock`s that are open: the CPU to go back to, and the label at the end.
     pub(super) spc_blocks: Vec<SpcBlock>,
     /// asar's `arch spc700-inline`, if that is the arch: the label at the end of the block now
@@ -18,16 +35,7 @@ pub(super) struct AsarState {
     pub(super) defines: HashMap<String, String>,
     pub(super) macros: HashMap<String, asar::AsarMacro>,
     pub(super) functions: HashMap<String, (Vec<String>, String)>,
-    /// asar's `fillbyte`/`fillword`/... and `padbyte`/...: the bytes `fill` and `pad` repeat.
-    pub(super) fill_pattern: Vec<u8>,
-    pub(super) pad_pattern: Vec<u8>,
-    /// asar's namespaces (`namespace a`, nested or not), those `pushns` saved, and the last label
-    /// at each depth of `.sub` labels.
-    pub(super) ns_list: Vec<String>,
-    pub(super) ns_nested: bool,
-    pub(super) ns_saved: Vec<(Vec<String>, bool)>,
-    /// asar: the memory map as far as reading has got.
-    pub(super) mapper: crate::rom::Mapper,
+    /// The last label at each depth of `.sub` labels.
     pub(super) sublabels: Vec<String>,
     /// asar's structs: name -> (where the next one extends from, size, size with the extensions).
     pub(super) structs: HashMap<String, (i64, i64, i64)>,
@@ -52,108 +60,6 @@ pub(super) struct AsarMacro {
     file: String,
     body: Vec<String>,
 }
-
-/// The `?labels` of one run of a macro: names of its own, and `?-` / `?+` that look back and
-/// forward only within it.
-struct MacroLabels {
-    id: usize,
-    last: String,
-    minus: usize,
-    plus: usize,
-}
-
-impl MacroLabels {
-    fn new(id: usize) -> Self {
-        MacroLabels {
-            id,
-            last: String::new(),
-            minus: 0,
-            plus: 0,
-        }
-    }
-
-    /// The statement with each `?name` made unique to this run.
-    fn rewrite(&mut self, stmt: &str) -> String {
-        if !stmt.contains('?') || stmt.trim_start().starts_with("global") {
-            return stmt.to_string();
-        }
-        let chars: Vec<char> = stmt.chars().collect();
-        let mut out = String::new();
-        let mut quote = false;
-        let mut i = 0;
-        while i < chars.len() {
-            let c = chars[i];
-            if c == '"' {
-                quote = !quote;
-            }
-            let before_ok = i == 0 || !(chars[i - 1].is_alphanumeric() || chars[i - 1] == '_');
-            if c == '?' && !quote && before_ok && i + 1 < chars.len() {
-                let next = chars[i + 1];
-                let defines = |from: usize| chars.get(from) == Some(&':');
-                if next == '-' || next == '+' {
-                    let run = chars[i + 1..].iter().take_while(|x| **x == next).count();
-                    let defining = defines(i + 1 + run);
-                    let counter = if next == '-' {
-                        &mut self.minus
-                    } else {
-                        &mut self.plus
-                    };
-                    // A label is made by `?-:`; `?-` looks at the last of them, and `?+` the next.
-                    let n = if defining || next == '+' {
-                        if defining {
-                            *counter += 1;
-                        }
-                        *counter + usize::from(!defining)
-                    } else {
-                        (*counter + 1).saturating_sub(run)
-                    };
-                    let kind = if next == '-' { 'm' } else { 'p' };
-                    let name = format!("__m{}_{kind}{n}", self.id);
-                    if defining {
-                        out.push('#');
-                    }
-                    out.push_str(&name);
-                    i += 1 + run;
-                    continue;
-                }
-                if next.is_alphabetic() || next == '_' || next == '.' {
-                    let mut j = i + 1;
-                    let sub = next == '.';
-                    if sub {
-                        j += 1;
-                    }
-                    let start = j;
-                    while j < chars.len() && (chars[j].is_alphanumeric() || chars[j] == '_') {
-                        j += 1;
-                    }
-                    let word: String = chars[start..j].iter().collect();
-                    let full = if sub {
-                        format!("{}_{word}", self.last)
-                    } else {
-                        word.clone()
-                    };
-                    let name = format!("__m{}_{full}", self.id);
-                    let defining = chars.get(j) == Some(&':');
-                    if defining {
-                        out.push('#');
-                        if !sub {
-                            self.last = word;
-                        }
-                    }
-                    out.push_str(&name);
-                    i = j;
-                    continue;
-                }
-            }
-            out.push(c);
-            i += 1;
-        }
-        out
-    }
-}
-
-/// A statement and the line it was on.
-use super::text::{Line, TextSyntax, logical_lines, statements_of};
 
 /// asar's lines: `;` comments, ` : ` between statements, `\\` and `,` continue a statement.
 const SYNTAX: TextSyntax = TextSyntax {
@@ -279,7 +185,12 @@ impl Lowerer<'_> {
 
     /// `namespace a` and `b` make labels named `a_b_`.
     fn asar_prefix(&self) -> String {
-        self.asar.ns_list.iter().map(|n| format!("{n}_")).collect()
+        self.shared
+            .rom
+            .ns_list
+            .iter()
+            .map(|n| format!("{n}_"))
+            .collect()
     }
 
     /// The name a label definition is stored under. `.sub` labels (more dots go deeper) belong
@@ -334,183 +245,6 @@ impl Lowerer<'_> {
         } else {
             format!("{prefix}{base}\u{2}{base}")
         }
-    }
-
-    /// `name[index].member` of a struct: the member's address plus `index` objects.
-    fn expand_struct_index(&self, text: &str) -> Option<String> {
-        if self.asar.structs.is_empty() || !text.contains('[') {
-            return None;
-        }
-        let bytes = text.as_bytes();
-        let is_name = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'.';
-        let mut out = String::new();
-        let mut last = 0;
-        let mut i = 0;
-        let mut changed = false;
-        while i < bytes.len() {
-            if bytes[i] == b'[' {
-                let mut s = i;
-                while s > last && is_name(bytes[s - 1]) {
-                    s -= 1;
-                }
-                let key = &text[s..i];
-                if let Some(&(_, _, object)) = self.asar.structs.get(key) {
-                    // The matching bracket.
-                    let mut depth = 0;
-                    let mut close = None;
-                    for (j, b) in bytes.iter().enumerate().skip(i) {
-                        match b {
-                            b'[' => depth += 1,
-                            b']' => {
-                                depth -= 1;
-                                if depth == 0 {
-                                    close = Some(j);
-                                    break;
-                                }
-                            }
-                            _ => {}
-                        }
-                    }
-                    if let Some(close) = close {
-                        let mut end = close + 1;
-                        while end < bytes.len() && is_name(bytes[end]) {
-                            end += 1;
-                        }
-                        let member = &text[close + 1..end];
-                        let index = &text[i + 1..close];
-                        out.push_str(&text[last..s]);
-                        out.push_str(&format!("{key}{member}+({index})*{object}"));
-                        last = end;
-                        i = end;
-                        changed = true;
-                        continue;
-                    }
-                }
-            }
-            i += 1;
-        }
-        out.push_str(&text[last..]);
-        changed.then_some(out)
-    }
-
-    /// A name for a place in a struct: a constant, known at once.
-    fn struct_label(&mut self, ctx: &mut Ctx, line: usize, name: &str, value: i64, current: &str) {
-        self.flush(ctx, current);
-        let loc = self.line_loc(ctx.id, line);
-        let name = format!("{}{name}", self.asar_prefix());
-        self.consts.insert(name.clone(), value);
-        self.known.insert(name.clone());
-        let item = Item::Assign(
-            name,
-            Expr::Num {
-                value,
-                digits: None,
-            },
-        );
-        self.stmts.push(Stmt { loc, item });
-    }
-
-    /// `struct`, `endstruct`, and what goes between them. True if the statement was one of those.
-    fn asar_struct_line(&mut self, ctx: &mut Ctx, raw: &str, line: usize, current: &str) -> bool {
-        let loc = self.line_loc(ctx.id, line);
-        let (word, rest) = keyword(raw);
-        if word == "struct" && self.asar.cur_struct.is_none() {
-            let words: Vec<&str> = rest.split_whitespace().collect();
-            let Some(name) = words.first().map(|n| n.to_string()) else {
-                self.error("E0003", "a struct needs a name", Some(loc));
-                return true;
-            };
-            let (key, parent, pos) = if words
-                .get(1)
-                .is_some_and(|w| w.eq_ignore_ascii_case("extends"))
-            {
-                let parent = words.get(2).copied().unwrap_or("").to_string();
-                match self.asar.structs.get(&parent) {
-                    Some(&(end, _, _)) => (format!("{parent}.{name}"), Some(parent), end),
-                    None => {
-                        self.error("E0003", format!("there is no struct `{parent}`"), Some(loc));
-                        return true;
-                    }
-                }
-            } else {
-                let base = rest[name.len()..].trim();
-                let base = if base.is_empty() {
-                    self.asar.struct_pos
-                } else {
-                    self.asar_eval(ctx.id, line, base).unwrap_or(0)
-                };
-                (name, None, base)
-            };
-            self.struct_label(ctx, line, &key, pos, current);
-            let opened = self.line_loc(ctx.id, line);
-            self.asar.cur_struct = Some(AsarStruct {
-                opened,
-                key,
-                parent,
-                base: pos,
-                pos,
-            });
-            return true;
-        }
-        if self.asar.cur_struct.is_none() {
-            return false;
-        }
-        if word == "endstruct" {
-            let align = rest
-                .to_ascii_lowercase()
-                .strip_prefix("align")
-                .map(|a| a.trim().to_string());
-            let align = match align {
-                Some(a) => self.asar_eval(ctx.id, line, &a).unwrap_or(1).max(1),
-                None => 1,
-            };
-            if let Some(s) = self.asar.cur_struct.take() {
-                let size = align * ((s.pos - s.base + align - 1) / align);
-                if let Some(parent) = &s.parent
-                    && let Some(entry) = self.asar.structs.get_mut(parent)
-                    && entry.2 < entry.1 + size
-                {
-                    entry.2 = entry.1 + size;
-                }
-                self.asar.structs.insert(s.key, (s.pos, size, size));
-            }
-            return true;
-        }
-        // A member: `.name`, `.name:`, then perhaps `skip N`.
-        let (label, after) = match raw.strip_prefix('.') {
-            Some(body) => {
-                let end = body
-                    .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '.'))
-                    .unwrap_or(body.len());
-                let after = body[end..].trim_start();
-                (
-                    Some(body[..end].to_string()),
-                    after.strip_prefix(':').unwrap_or(after).trim(),
-                )
-            }
-            None => (None, raw.trim()),
-        };
-        if let Some(label) = label {
-            let (key, pos) = {
-                let s = self.asar.cur_struct.as_ref().expect("in a struct");
-                (s.key.clone(), s.pos)
-            };
-            self.struct_label(ctx, line, &format!("{key}.{label}"), pos, current);
-        }
-        let (word, rest) = keyword(after);
-        if word == "skip" {
-            let amount = self.asar_eval(ctx.id, line, rest).unwrap_or(0);
-            if let Some(s) = self.asar.cur_struct.as_mut() {
-                s.pos += amount;
-            }
-        } else if !after.is_empty() {
-            self.error(
-                "E0003",
-                "only labels and `skip` go inside a struct",
-                Some(loc),
-            );
-        }
-        true
     }
 
     /// Read the file `id` (already loaded) in asar's dialect.
@@ -576,6 +310,27 @@ impl Lowerer<'_> {
 
     /// The value of an expression written in text, which must be known now.
     pub(super) fn asar_eval(&mut self, ctx_id: FileId, line: usize, text: &str) -> Option<i64> {
+        let (node, loc) = self.asar_parse(ctx_id, line, text)?;
+        let expr = self.expr(&node, loc)?;
+        self.known_value(&expr, loc)
+    }
+
+    /// Is the expression true (`if`, `elseif`, `while`)? A fraction counts as true when asar's
+    /// `math round` is off; an expression that cannot be worked out is false.
+    pub(in crate::lower) fn asar_truth(&mut self, ctx_id: FileId, line: usize, text: &str) -> bool {
+        let Some((node, loc)) = self.asar_parse(ctx_id, line, text) else {
+            return false;
+        };
+        if let Some(truth) = self.float_truth(&node) {
+            return truth;
+        }
+        self.expr(&node, loc)
+            .and_then(|expr| self.known_value(&expr, loc))
+            .is_some_and(|v| v != 0)
+    }
+
+    /// The expression a statement's text is, as a syntax node.
+    fn asar_parse(&mut self, ctx_id: FileId, line: usize, text: &str) -> Option<(SyntaxNode, Loc)> {
         let loc = self.line_loc(ctx_id, line);
         let indexed = self.expand_struct_index(text);
         let text = indexed.as_deref().unwrap_or(text);
@@ -586,10 +341,8 @@ impl Lowerer<'_> {
             .descendants()
             .find(|n| n.kind() == SyntaxKind::Directive)?
             .children()
-            .next();
-        let node = node?;
-        let expr = self.expr(&node, loc)?;
-        self.known_value(&expr, loc)
+            .next()?;
+        Some((node, loc))
     }
 
     /// Carry out statements, in order.
@@ -711,7 +464,7 @@ impl Lowerer<'_> {
                 let truth = parent_active && {
                     self.flush(ctx, current);
                     let text = self.expand_defines(rest, 0);
-                    self.asar_eval(ctx.id, line, &text).is_some_and(|v| v != 0)
+                    self.asar_condition(ctx.id, line, &text)
                 };
                 ctx.conds.open(parent_active, truth);
             }
@@ -731,7 +484,7 @@ impl Lowerer<'_> {
                     } else {
                         self.flush(ctx, current);
                         let text = self.expand_defines(rest, 0);
-                        self.asar_eval(ctx.id, line, &text).is_some_and(|v| v != 0)
+                        self.asar_condition(ctx.id, line, &text)
                     }
                 };
                 ctx.conds.next_branch(|| truth, word == "else");
@@ -756,7 +509,7 @@ impl Lowerer<'_> {
         for _ in 0..65536 {
             self.flush(ctx, current);
             let text = self.expand_defines(cond, 0);
-            if self.asar_eval(ctx.id, line, &text).is_none_or(|v| v == 0) {
+            if !self.asar_condition(ctx.id, line, &text) {
                 return;
             }
             self.exec(ctx, body, current, depth + 1);
@@ -812,43 +565,6 @@ impl Lowerer<'_> {
         };
     }
 
-    /// `macro name(a, b)`
-    fn asar_define_macro(
-        &mut self,
-        ctx: &mut Ctx,
-        head: &str,
-        body: &[Line],
-        line: usize,
-        current: &str,
-    ) {
-        let loc = self.line_loc(ctx.id, line);
-        let (name, params) = match head.split_once('(') {
-            Some((name, rest)) => (name.trim(), rest.trim_end().trim_end_matches(')')),
-            None => (head.trim(), ""),
-        };
-        if name.is_empty() {
-            self.error("E0003", "a `macro` needs a name", Some(loc));
-            return;
-        }
-        let mut params: Vec<String> = Self::split_args(params)
-            .into_iter()
-            .filter(|p| !p.is_empty())
-            .collect();
-        let variadic = params.last().is_some_and(|p| p == "...");
-        if variadic {
-            params.pop();
-        }
-        self.asar.macros.insert(
-            name.to_ascii_lowercase(),
-            AsarMacro {
-                variadic,
-                file: current.to_string(),
-                params,
-                body: body.iter().map(|(_, s)| s.clone()).collect(),
-            },
-        );
-    }
-
     /// One statement that is not a block.
     fn asar_statement(
         &mut self,
@@ -859,10 +575,10 @@ impl Lowerer<'_> {
         depth: usize,
     ) {
         let loc = self.line_loc(ctx.id, line);
-        if depth > 64 {
+        if depth > ASAR_MAX_NESTING {
             self.error(
                 "E0005",
-                "statements are nested more than 64 deep",
+                format!("statements are nested more than {ASAR_MAX_NESTING} deep"),
                 Some(loc),
             );
             return;
@@ -1201,7 +917,7 @@ impl Lowerer<'_> {
                     }
                 };
                 let name = self.asar_define_label(label.trim(), false, false);
-                self.known.insert(name.clone());
+                self.names.known.insert(name.clone());
                 for item in [
                     Item::Rom(RomItem::PushPc),
                     Item::Rom(RomItem::FreeSpace {
@@ -1311,7 +1027,7 @@ impl Lowerer<'_> {
                 // `#=`: the value of an expression, now.
                 self.flush(ctx, current);
                 let text = self.expand_defines(value, 0);
-                if let Some(f) = self.float_math(&text) {
+                if let Some(f) = self.float_math_text(&text) {
                     self.asar.defines.insert(name.to_string(), f.to_string());
                 } else if let Some(n) = self.asar_eval(ctx.id, line, &text) {
                     self.asar.defines.insert(name.to_string(), n.to_string());
@@ -1319,268 +1035,11 @@ impl Lowerer<'_> {
             }
         }
     }
-
-    /// `function name(a, b) = expression`
-    fn asar_function(&mut self, rest: &str, loc: Loc) {
-        let Some((head, body)) = rest.split_once('=') else {
-            self.error(
-                "E0003",
-                "a `function` looks like `function f(a, b) = a + b`",
-                Some(loc),
-            );
-            return;
-        };
-        let Some((name, params)) = head.split_once('(') else {
-            self.error(
-                "E0003",
-                "a `function` needs parentheses after its name",
-                Some(loc),
-            );
-            return;
-        };
-        let params: Vec<String> = Self::split_args(params.trim_end().trim_end_matches(')'))
-            .into_iter()
-            .filter(|p| !p.is_empty())
-            .collect();
-        self.asar.functions.insert(
-            name.trim().to_ascii_lowercase(),
-            (params, body.trim().to_string()),
-        );
-    }
-
-    /// `%name(args)`
-    fn asar_call(&mut self, ctx: &mut Ctx, call: &str, line: usize, current: &str, depth: usize) {
-        self.flush(ctx, current); // an included file may define it
-        let loc = self.line_loc(ctx.id, line);
-        let (name, args) = match call.split_once('(') {
-            Some((name, rest)) => (name.trim(), rest.trim_end().trim_end_matches(')')),
-            None => (call.trim(), ""),
-        };
-        let Some(def) = self.asar.macros.get(&name.to_ascii_lowercase()).cloned() else {
-            self.error("E0002", format!("unknown macro `{name}`"), Some(loc));
-            return;
-        };
-        let mut args: Vec<String> = Self::split_args(args)
-            .into_iter()
-            .map(|a| {
-                if a.len() >= 2 && a.starts_with('"') && a.ends_with('"') {
-                    a[1..a.len() - 1].replace("\"\"", "\"")
-                } else {
-                    a
-                }
-            })
-            .collect();
-        if args.len() == 1 && args[0].is_empty() {
-            args.clear();
-        }
-        let fixed = def.params.len();
-        if args.len() < fixed || (args.len() > fixed && !def.variadic) {
-            self.error(
-                "E0003",
-                format!(
-                    "macro `{name}` takes {}{} argument(s), not {}",
-                    if def.variadic { "at least " } else { "" },
-                    fixed,
-                    args.len()
-                ),
-                Some(loc),
-            );
-            return;
-        }
-        self.flush(ctx, current);
-        let rest: Vec<String> = args.split_off(fixed);
-        let mut body: Vec<Line> = Vec::new();
-        self.asar.macro_calls += 1;
-        let mut labels = MacroLabels::new(self.asar.macro_calls);
-        let saved_sublabels = self.asar.sublabels.clone();
-        for stmt in &def.body {
-            let stmt = labels.rewrite(stmt);
-            let text = self.macro_text(&stmt, &def.params, &args, &rest);
-            body.extend(statements_of(&text).into_iter().map(|s| (line, s)));
-        }
-        self.macro_rest.push(rest);
-        let file = def.file.clone();
-        if file != current {
-            // Its file names are relative to its own file.
-            self.flush(ctx, current);
-            self.exec(ctx, &body, &file, depth + 1);
-            self.flush(ctx, &file);
-        } else {
-            self.exec(ctx, &body, &file, depth + 1);
-        }
-        self.flush(ctx, &file); // its labels are made before the `.sub` context is put back
-        self.macro_rest.pop();
-        self.asar.sublabels = saved_sublabels;
-    }
-
-    /// `<...[n]>` and `<!define>` in a macro's line, when the line is run (the defines and the
-    /// index may change while the macro does).
-    fn resolve_varargs(
-        &mut self,
-        ctx: &mut Ctx,
-        text: &str,
-        line: usize,
-        current: &str,
-    ) -> Option<String> {
-        if !text.contains('<') || self.macro_rest.is_empty() {
-            return None;
-        }
-        let mut out = String::new();
-        let mut at = 0;
-        let mut changed = false;
-        while let Some(open) = text[at..].find("<...[").map(|i| i + at) {
-            let Some(close) = text[open..].find("]>").map(|i| i + open) else {
-                break;
-            };
-            self.flush(ctx, current);
-            let index = self.expand_defines(&text[open + 5..close], 0);
-            let value = self
-                .asar_eval(ctx.id, line, &index)
-                .and_then(|i| usize::try_from(i).ok())
-                .and_then(|i| self.macro_rest.last().and_then(|r| r.get(i).cloned()));
-            out.push_str(&text[at..open]);
-            match value {
-                Some(v) => {
-                    out.push_str(&v);
-                    changed = true;
-                }
-                None => out.push_str(&text[open..close + 2]),
-            }
-            at = close + 2;
-        }
-        out.push_str(&text[at..]);
-        // The old spelling of a define in a macro: `<!name>`.
-        let mut result = String::new();
-        let mut rest = out.as_str();
-        while let Some(open) = rest.find("<!") {
-            let Some(close) = rest[open..].find('>').map(|i| i + open) else {
-                break;
-            };
-            result.push_str(&rest[..open]);
-            let index = self.expand_defines(&rest[open + 1..close], 0);
-            self.flush(ctx, current);
-            let value = self
-                .asar_eval(ctx.id, line, &index)
-                .and_then(|i| usize::try_from(i).ok())
-                .and_then(|i| self.macro_rest.last().and_then(|r| r.get(i).cloned()));
-            result.push_str(&value.unwrap_or(index));
-            rest = &rest[close + 1..];
-            changed = true;
-        }
-        result.push_str(rest);
-        changed.then_some(result)
-    }
-
-    /// A macro's line with the arguments in: `<name>`, `<...>`, `<...[n]>`, and `sizeof(...)`.
-    fn macro_text(
-        &mut self,
-        stmt: &str,
-        params: &[String],
-        args: &[String],
-        rest: &[String],
-    ) -> String {
-        let text = stmt.replace("sizeof(...)", &rest.len().to_string());
-        let mut out = String::new();
-        let mut at = 0;
-        while let Some(open) = text[at..].find('<').map(|i| i + at) {
-            out.push_str(&text[at..open]);
-            let Some(close) = text[open..].find('>').map(|i| i + open) else {
-                at = open;
-                break;
-            };
-            let inner = text[open + 1..close].trim();
-            let value = if let Some(p) = params.iter().position(|p| p == inner) {
-                Some(args[p].clone())
-            } else if inner == "..." {
-                Some(rest.join(","))
-            } else {
-                None
-            };
-            match value {
-                Some(v) => {
-                    out.push_str(&v);
-                    at = close + 1;
-                }
-                None => {
-                    out.push('<');
-                    at = open + 1;
-                }
-            }
-        }
-        out.push_str(&text[at..]);
-        out
-    }
-
-    /// A user function's value: its text with the arguments in place of the parameters.
-    pub(super) fn asar_function_text(&self, name: &str, args: &[String]) -> Option<String> {
-        let (params, body) = self.asar.functions.get(name)?;
-        if params.len() != args.len() {
-            return None;
-        }
-        let mut out = String::new();
-        let mut word = String::new();
-        let flush = |word: &mut String, out: &mut String| {
-            match params.iter().position(|p| p == word) {
-                Some(i) if args[i].trim_start().starts_with('"') => out.push_str(&args[i]),
-                Some(i) => {
-                    out.push('(');
-                    out.push_str(&args[i]);
-                    out.push(')');
-                }
-                None => out.push_str(word),
-            }
-            word.clear();
-        };
-        for c in body.chars() {
-            if c.is_ascii_alphanumeric() || c == '_' {
-                word.push(c);
-            } else {
-                flush(&mut word, &mut out);
-                out.push(c);
-            }
-        }
-        flush(&mut word, &mut out);
-        Some(out)
-    }
 }
 
 /// The SPC700 blocks of asar: `spcblock` writes a length and an address, then code that runs at
 /// that address; it is `base` to the assembler, with the length found from two labels.
 impl Lowerer<'_> {
-    fn spc_push(&mut self, loc: Loc, item: Item) {
-        self.stmts.push(Stmt { loc, item });
-    }
-
-    /// Open a block that runs at `dest`: its length (found at the end), its address, and the code.
-    /// The label that marks the end.
-    fn spc_open(&mut self, dest: Expr, loc: Loc) -> String {
-        self.asar.spc_count += 1;
-        let start = format!("\u{4}spc{}s", self.asar.spc_count);
-        let end = format!("\u{4}spc{}e", self.asar.spc_count);
-        let length = Expr::Binary(
-            crate::expr::BinOp::Sub,
-            Box::new(Expr::Name(end.clone())),
-            Box::new(Expr::Name(start.clone())),
-        );
-        self.known.insert(start.clone());
-        self.known.insert(end.clone());
-        let word = |e| Item::Data {
-            width: 2,
-            items: vec![DataItem::Value(e)],
-        };
-        self.spc_push(loc, word(length));
-        self.spc_push(loc, word(dest.clone()));
-        self.spc_push(loc, Item::Rom(RomItem::Base(dest)));
-        self.spc_push(loc, Item::Label(start));
-        end
-    }
-
-    /// Close a block: its end is here.
-    fn spc_close(&mut self, end: String, loc: Loc) {
-        self.spc_push(loc, Item::Label(end));
-        self.spc_push(loc, Item::Rom(RomItem::BaseOff));
-    }
-
     /// `warnings push|pull|disable Wname|enable Wname`.
     /// `table "file"[,ltr|rtl]`: replace the character table with the one in a file. A left-to-right
     /// file has lines `c=41`, a right-to-left one `41=c` (the value is hex, with no prefix). A
@@ -1649,9 +1108,9 @@ impl Lowerer<'_> {
             }
         };
         match words.first().map(String::as_str) {
-            Some("push") => self.warn_stack.push(self.warn_off.clone()),
-            Some("pull") => match self.warn_stack.pop() {
-                Some(off) => self.warn_off = off,
+            Some("push") => self.asar.warn_stack.push(self.asar.warn_off.clone()),
+            Some("pull") => match self.asar.warn_stack.pop() {
+                Some(off) => self.asar.warn_off = off,
                 None => self.error(
                     "E0003",
                     "`warnings pull` without a `warnings push`",
@@ -1660,20 +1119,20 @@ impl Lowerer<'_> {
             },
             Some("disable") => {
                 let n = name(words.get(1));
-                if !self.warn_off.contains(&n) {
-                    self.warn_off.push(n);
+                if !self.asar.warn_off.contains(&n) {
+                    self.asar.warn_off.push(n);
                 }
             }
             Some("enable") => {
                 let n = name(words.get(1));
-                self.warn_off.retain(|w| *w != n);
+                self.asar.warn_off.retain(|w| *w != n);
             }
             _ => return,
         }
         self.flush(ctx, current);
         self.stmts.push(Stmt {
             loc,
-            item: Item::Warnings(self.warn_off.clone()),
+            item: Item::Warnings(self.asar.warn_off.clone()),
         });
     }
 
@@ -1726,302 +1185,115 @@ impl Lowerer<'_> {
         }
         Some(pieces)
     }
+}
 
-    /// `spcblock address [nspc]`. (`spcblock address custom macro` is checked as asar checks it, and
-    /// refused as asar refuses it: asar itself has not built custom blocks yet.)
-    fn asar_spcblock(&mut self, rest: &str, loc: Loc) {
-        let words: Vec<&str> = rest.split_whitespace().collect();
-        let (address, kind, macro_name) = match words.as_slice() {
-            [address] => (*address, None, None),
-            [address, kind] => (*address, Some(*kind), None),
-            [address, kind, name] => (*address, Some(*kind), Some(*name)),
-            [] => {
-                self.error("E0003", "too few arguments to `spcblock`", Some(loc));
-                return;
-            }
-            _ => {
-                self.error("E0003", "too many arguments to `spcblock`", Some(loc));
-                return;
-            }
-        };
-        let custom = kind.is_some_and(|k| k.eq_ignore_ascii_case("custom"));
-        let problem = match (kind, macro_name) {
-            (Some(k), None) if k.eq_ignore_ascii_case("nspc") => None,
-            (Some(_), None) if custom => {
-                Some("a custom `spcblock` must name a macro: `spcblock address custom macro`")
-            }
-            (Some(_), None) => Some("unknown `spcblock` type (the types are `nspc` and `custom`)"),
-            (_, Some(_)) if !custom => {
-                Some("only the `custom` type of `spcblock` takes a fourth argument")
-            }
-            (_, Some(name)) => match self.asar.macros.get(&name.to_ascii_lowercase()) {
-                None => Some("the macro named for a custom `spcblock` does not exist"),
-                Some(m) if !m.variadic => Some(
-                    "a custom `spcblock` macro must be variadic (end its arguments with `...`)",
-                ),
-                Some(m) if m.params.len() != 3 => {
-                    Some("a custom `spcblock` macro must have three fixed arguments")
-                }
-                Some(_) => Some(
-                    "custom `spcblock` types are not supported (asar does not support them either)",
-                ),
-            },
-            (None, None) => None,
-        };
-        if let Some(problem) = problem {
-            self.error("E0003", problem, Some(loc));
-            return;
-        }
-        let Some(dest) = self.expr_text(address, loc) else {
-            return;
-        };
-        let end = self.spc_open(dest, loc);
-        // Labels in the block are in a namespace of their own (asar: `:SPCBLOCK:_` before the
-        // namespace there was): they do not clash with the program's, and the program does not see
-        // them. Names that are not found in it are looked for outside, as in any namespace.
-        let outer = (self.asar.ns_list.clone(), self.asar.ns_nested);
-        let inner = format!(":SPCBLOCK:_{}", self.asar_prefix());
-        self.asar.ns_list = vec![inner.strip_suffix('_').unwrap_or(&inner).to_string()];
-        self.asar.ns_nested = false;
-        self.asar.spc_blocks.push((self.arch, end, loc, outer));
-        self.set_arch(Arch::Spc700);
+impl Lowerer<'_> {}
+
+impl Lowerer<'_> {
+    /// A label definition as asar names it (namespaces, `.sub` labels, `global`).
+    pub(super) fn asar_label(&mut self, node: &SyntaxNode) -> Option<Item> {
+        let words: Vec<String> = node
+            .children_with_tokens()
+            .filter_map(|e| e.into_token())
+            .filter(|t| matches!(t.kind(), SyntaxKind::Ident | SyntaxKind::DotIdent))
+            .map(|t| t.text().to_string())
+            .collect();
+        let global = words.len() > 1 && words[0].eq_ignore_ascii_case("global");
+        let plain = node
+            .children_with_tokens()
+            .filter_map(|e| e.into_token())
+            .any(|t| t.kind() == SyntaxKind::Hash);
+        let name = self.asar_define_label(words.last()?, global, plain);
+        self.names.known.insert(name.clone());
+        Some(Item::Label(name))
     }
 
-    /// `endspcblock [execute address]`
-    fn asar_endspcblock(&mut self, rest: &str, loc: Loc) {
-        let Some((back, end, _, outer)) = self.asar.spc_blocks.pop() else {
-            self.error("E0003", "`endspcblock` without an `spcblock`", Some(loc));
-            return;
-        };
-        self.spc_close(end, loc);
-        let words: Vec<&str> = rest.split_whitespace().collect();
-        // The address to execute is read inside the block, where its labels are visible.
-        let execute = match words.as_slice() {
-            [] => Some(None),
-            ["execute", address] => self.expr_text(address, loc).map(Some),
-            _ => {
-                self.error(
-                    "E0003",
-                    "`endspcblock` is `endspcblock` or `endspcblock execute address`",
-                    Some(loc),
-                );
-                Some(None)
-            }
-        };
-        (self.asar.ns_list, self.asar.ns_nested) = outer;
-        self.set_arch(back);
-        if let Some(Some(address)) = execute {
-            // The end of the data: a zero length, then where to start.
-            let word = |e| Item::Data {
-                width: 2,
-                items: vec![DataItem::Value(e)],
-            };
-            let zero = Expr::Num {
-                value: 0,
-                digits: None,
-            };
-            self.spc_push(loc, word(zero));
-            self.spc_push(loc, word(address));
+    /// What asar defines for every program, and the `-D name=text` defines.
+    pub(super) fn asar_begin(&mut self) {
+        self.asar.defines.insert("assembler".into(), "asar".into());
+        self.asar
+            .defines
+            .insert("assembler_ver".into(), "10901".into());
+        for (name, value) in self.cache.text_defines.clone() {
+            self.asar.defines.insert(name, value);
         }
     }
 
-    /// Inside `arch spc700-inline`: `org` starts a block, `startpos` is where the data ends up
-    /// starting.
-    fn asar_spc_inline_word(&mut self, word: &str, rest: &str, loc: Loc) {
-        match word {
-            "org" => {
-                let Some(dest) = self.expr_text(rest, loc) else {
-                    return;
-                };
-                if let Some(inline) = &mut self.asar.spc_inline
-                    && let Some(end) = inline.open.take()
-                {
-                    self.spc_close(end, loc);
-                }
-                let end = self.spc_open(dest, loc);
-                if let Some(inline) = &mut self.asar.spc_inline {
-                    inline.open = Some(end);
-                    inline.loc = loc;
-                }
-            }
-            "startpos" => {
-                if let Some(expr) = self.expr_text(rest, loc)
-                    && let Some(inline) = &mut self.asar.spc_inline
-                {
-                    inline.startpos = expr;
-                }
-            }
-            _ => self.error(
+    /// The end of the program: SPC blocks are closed, and a `struct` must have been.
+    pub(super) fn asar_finish(&mut self) {
+        self.asar_spc_finish();
+        if let Some(opened) = self.asar_open_struct() {
+            self.error(
                 "E0003",
-                format!("`{word}` cannot be used in `arch spc700-inline`"),
-                Some(loc),
-            ),
-        }
-    }
-
-    /// Leaving `arch spc700-inline`: the block ends, and a zero length and the start position
-    /// follow.
-    fn asar_spc_leave_inline(&mut self) {
-        let Some(inline) = self.asar.spc_inline.take() else {
-            return;
-        };
-        let loc = inline.loc;
-        if let Some(end) = inline.open {
-            self.spc_close(end, loc);
-        }
-        let word = |e| Item::Data {
-            width: 2,
-            items: vec![DataItem::Value(e)],
-        };
-        let zero = Expr::Num {
-            value: 0,
-            digits: None,
-        };
-        self.spc_push(loc, word(zero));
-        self.spc_push(loc, word(inline.startpos));
-    }
-
-    /// At the end of the program: an inline block is finished, and an `spcblock` still open is a
-    /// mistake.
-    pub(super) fn asar_spc_finish(&mut self) {
-        self.asar_spc_leave_inline();
-        if let Some(&(_, _, loc, _)) = self.asar.spc_blocks.last() {
-            self.error("E0003", "`spcblock` without an `endspcblock`", Some(loc));
+                "a `struct` is never closed with `endstruct`",
+                Some(opened),
+            );
         }
     }
 }
 
 impl Lowerer<'_> {
-    /// Where a `struct` that has been opened and not closed was opened.
-    pub(super) fn asar_open_struct(&self) -> Option<Loc> {
-        self.asar.cur_struct.as_ref().map(|s| s.opened)
-    }
-
-    /// The memory map as far as reading has got.
-    pub(super) fn asar_mapper(&self) -> crate::rom::Mapper {
-        self.asar.mapper
-    }
-
-    /// `(size, size with extensions)` of the struct `key`.
-    pub(super) fn asar_struct_sizes(&self, key: &str) -> Option<(i64, i64)> {
+    /// Is `name` one of the `!defines`?
+    pub(super) fn asar_text_defined(&self, name: &str) -> bool {
         self.asar
-            .structs
-            .get(key)
-            .map(|&(_, size, object)| (size, object))
+            .defines
+            .contains_key(name.trim().trim_start_matches('!'))
     }
 
-    /// The directives that only asar has: namespaces, the `fill` and `pad` patterns, and the
-    /// memory map. (`node` and `args` are the directive's syntax; `name` is its canonical spelling.)
-    pub(super) fn asar_directive(
+    /// asar's pseudo-opcodes: `brk`, `cop` and `wdm` with no operand have the signature byte 0, and
+    /// `inx #3` is three `inx` (`asl #2` and the rest of them likewise).
+    pub(super) fn asar_pseudo_opcode(
         &mut self,
-        name: &str,
-        node: &SyntaxNode,
-        args: &[SyntaxNode],
+        mnemonic: Mnemonic,
+        mode: Option<Mode>,
+        suffix: Option<Force>,
+        operand: Operand,
         loc: Loc,
-    ) -> Option<Item> {
-        match name {
-            ".pushns" => {
-                let saved = (std::mem::take(&mut self.asar.ns_list), self.asar.ns_nested);
-                self.asar.ns_saved.push(saved);
-                self.asar.ns_nested = false;
-                None
+    ) -> Pseudo {
+        let operand = match operand {
+            Operand::None if matches!(mnemonic, Mnemonic::BRK | Mnemonic::COP | Mnemonic::WDM) => {
+                Operand::Immediate(Expr::Num {
+                    value: 0,
+                    digits: None,
+                })
             }
-            ".pullns" => {
-                match self.asar.ns_saved.pop() {
-                    Some((list, nested)) => {
-                        (self.asar.ns_list, self.asar.ns_nested) = (list, nested)
-                    }
-                    None => self.error("E0003", "`pullns` without a `pushns`", Some(loc)),
-                }
-                None
-            }
-            ".namespace" => {
-                let words: Vec<String> = node
-                    .children_with_tokens()
-                    .filter_map(|e| e.into_token())
-                    .filter(|t| !t.kind().is_trivia() && t.kind() != SyntaxKind::Newline)
-                    .skip(1)
-                    .map(|t| t.text().trim_matches('"').to_string())
-                    .collect();
-                match words.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
-                    [] => {
-                        self.error(
-                            "E0003",
-                            "a `namespace` is `namespace name`, `namespace off` or `namespace nested on|off`",
-                            Some(loc),
-                        );
-                    }
-                    ["off"] => {
-                        if self.asar.ns_nested {
-                            self.asar.ns_list.pop();
-                        } else {
-                            self.asar.ns_list.clear();
-                        }
-                    }
-                    ["nested", flag] => self.asar.ns_nested = flag.eq_ignore_ascii_case("on"),
-                    [name] => {
-                        if !self.asar.ns_nested {
-                            self.asar.ns_list.clear();
-                        }
-                        self.asar.ns_list.push((*name).to_string());
-                    }
-                    _ => self.error("E0003", "a `namespace` is `namespace name`, `namespace off` or `namespace nested on|off`", Some(loc)),
-                }
-                None
-            }
-            ".fillbyte" | ".fillword" | ".filllong" | ".filldword" | ".padbyte" | ".padword"
-            | ".padlong" | ".paddword" => {
-                let value = self.expr(&args[0], loc)?;
-                let value = self.known_value(&value, loc)?;
-                let width = match name.trim_start_matches(".fill").trim_start_matches(".pad") {
-                    "byte" => 1,
-                    "word" => 2,
-                    "long" => 3,
-                    _ => 4,
-                };
-                let bytes: Vec<u8> = (0..width).map(|i| (value >> (8 * i)) as u8).collect();
-                if name.starts_with(".fill") {
-                    self.asar.fill_pattern = bytes;
-                } else {
-                    self.asar.pad_pattern = bytes;
-                }
-                None
-            }
-            ".fill" => {
-                let count = self.expr(&args[0], loc)?;
-                let count = self.known_value(&count, loc)?;
-                let pattern = self.asar.fill_pattern.clone();
-                let bytes = (0..count.max(0) as usize)
-                    .map(|i| pattern[i % pattern.len()])
-                    .collect();
-                Some(Item::Bytes(bytes))
-            }
-            ".pad" => {
-                let target = self.expr(&args[0], loc)?;
-                Some(Item::Rom(RomItem::Pad(
-                    target,
-                    self.asar.pad_pattern.clone(),
-                )))
-            }
-            ".sa1rom" if !args.is_empty() => {
-                let mut banks = [0u8, 1, 2, 3];
-                for (slot, arg) in banks.iter_mut().zip(args) {
-                    let e = self.expr(arg, loc)?;
-                    *slot = u8::try_from(self.known_value(&e, loc)?).unwrap_or(0);
-                }
-                self.asar.mapper = crate::rom::Mapper::Sa1Rom(banks);
-                Some(Item::Rom(RomItem::Mapper(self.asar.mapper)))
-            }
-            ".lorom" | ".hirom" | ".exlorom" | ".exhirom" | ".sa1rom" | ".sfxrom" | ".norom" => {
-                crate::rom::Mapper::from_directive(&name[1..])
-                    .inspect(|m| self.asar.mapper = *m)
-                    .map(|m| Item::Rom(RomItem::Mapper(m)))
-            }
-            ".fullsa1rom" => {
-                self.asar.mapper = crate::rom::Mapper::BigSa1Rom;
-                Some(Item::Rom(RomItem::Mapper(self.asar.mapper)))
-            }
-            _ => None,
+            other => other,
+        };
+        let Operand::Immediate(count) = &operand else {
+            return Pseudo::Plain(operand);
+        };
+        if !matches!(
+            mnemonic,
+            Mnemonic::INX
+                | Mnemonic::INY
+                | Mnemonic::DEX
+                | Mnemonic::DEY
+                | Mnemonic::ASL
+                | Mnemonic::LSR
+                | Mnemonic::ROL
+                | Mnemonic::ROR
+                | Mnemonic::NOP
+                | Mnemonic::INC
+                | Mnemonic::DEC
+        ) {
+            return Pseudo::Plain(operand);
         }
+        let count = count.clone();
+        let Some(n) = self.known_value(&count, loc) else {
+            return Pseudo::Done(None);
+        };
+        let one = Item::Instr(Instr {
+            mnemonic,
+            mode,
+            suffix,
+            operand: Operand::None,
+        });
+        for _ in 1..n {
+            self.stmts.push(Stmt {
+                loc,
+                item: one.clone(),
+            });
+        }
+        Pseudo::Done((n > 0).then_some(one))
     }
 }

@@ -36,8 +36,8 @@ impl Lowerer<'_> {
 
     /// The value of a constant that is known now (one that may be set again is the last value).
     pub(super) fn wla_constant(&self, name: &str) -> Option<i64> {
-        let internal = self.alias.get(name).map_or(name, String::as_str);
-        self.consts.get(internal).copied()
+        let internal = self.names.alias.get(name).map_or(name, String::as_str);
+        self.names.consts.get(internal).copied()
     }
 
     /// What an argument is: a `#number`, a string, a name (a constant is a number, a text define a
@@ -162,8 +162,8 @@ impl Lowerer<'_> {
         let Some(mac) = self.wla.macros.get(name).cloned() else {
             return;
         };
-        if self.wla.macro_depth >= 32 {
-            self.wla_error(id, line, format!("macro `{name}` calls itself too deeply"));
+        if let Some(message) = super::expansion::nesting_error(self.wla.macro_depth, name) {
+            self.wla_error(id, line, message);
             return;
         }
         self.wla_arg_constants(plain, line);

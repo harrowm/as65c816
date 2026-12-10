@@ -11,8 +11,8 @@ fn asar(source: &str) -> Result<Vec<u8>, Vec<String>> {
     loader.insert("t.asm", source.as_bytes());
     let mut sink = Diagnostics::new();
     let mut options = Options::default();
-    options.dialect = as65c816::Dialect::Asar;
-    options.rom = Some(vec![0; 0x8000]);
+    options.language.dialect = as65c816::Dialect::Asar;
+    options.inputs.rom = Some(vec![0; 0x8000]);
     let assembly = assemble("t.asm", &loader, &mut sink, &options);
     let errors: Vec<String> = sink
         .iter()
@@ -29,6 +29,14 @@ fn asar(source: &str) -> Result<Vec<u8>, Vec<String>> {
 fn bytes(source: &str, n: usize) -> Vec<u8> {
     let mut rom =
         asar(&format!("lorom\norg $008000\n{source}\n")).unwrap_or_else(|e| panic!("{e:?}"));
+    rom.truncate(n);
+    rom
+}
+
+/// As `bytes`, for a patch that says `asar 1.90`: priorities on, and nothing cut between operations.
+fn modern(source: &str, n: usize) -> Vec<u8> {
+    let mut rom = asar(&format!("asar 1.90\nlorom\norg $008000\n{source}\n"))
+        .unwrap_or_else(|e| panic!("{e:?}"));
     rom.truncate(n);
     rom
 }
@@ -177,12 +185,12 @@ fn structs_and_their_sizes() {
 
 #[test]
 fn math_in_defines_is_done_in_floating_point() {
-    assert_eq!(bytes("!a #= (1.5+2.5)*2\ndb !a", 1), [8]);
-    assert_eq!(bytes("!a #= round(1.719, 2)*100\ndb !a", 1), [172]);
-    assert_eq!(bytes("!a #= floor(1.5)+ceil(1.2)\ndb !a", 1), [3]);
-    assert_eq!(bytes("!a #= round(2.5)\ndb !a", 1), [3]);
-    assert_eq!(bytes("db floor(1.5), ceil(1.2), round(1.5)", 3), [1, 2, 2]);
-    assert_eq!(bytes("db round(1.2345, 2)*100", 1), [123]);
+    assert_eq!(modern("!a #= (1.5+2.5)*2\ndb !a", 1), [8]);
+    assert_eq!(modern("!a #= round(1.719, 2)*100\ndb !a", 1), [172]);
+    assert_eq!(modern("!a #= floor(1.5)+ceil(1.2)\ndb !a", 1), [3]);
+    assert_eq!(modern("!a #= round(2.5)\ndb !a", 1), [3]);
+    assert_eq!(modern("db floor(1.5), ceil(1.2), round(1.5)", 3), [1, 2, 2]);
+    assert_eq!(modern("db round(1.2345, 2)*100", 1), [123]);
 }
 
 #[test]
@@ -205,8 +213,8 @@ fn with_files(source: &str, files: &[(&str, &[u8])]) -> Result<Vec<u8>, Vec<Stri
     }
     let mut sink = Diagnostics::new();
     let mut options = Options::default();
-    options.dialect = as65c816::Dialect::Asar;
-    options.rom = Some(vec![0; 0x8000]);
+    options.language.dialect = as65c816::Dialect::Asar;
+    options.inputs.rom = Some(vec![0; 0x8000]);
     let assembly = assemble("t.asm", &loader, &mut sink, &options);
     let errors: Vec<String> = sink
         .iter()
@@ -291,7 +299,7 @@ fn table_file_mistakes_are_errors() {
 fn trig_and_log_functions_work_in_decimals() {
     // A table of sines from asar's own functions: a quarter turn in 4 steps, scaled to 100.
     let rom = with_files(
-        "lorom\norg $8000\n\
+        "asar 1.90\nlorom\norg $8000\n\
          for i = 0..5\n  db sin(!i*1.5707963/4)*100\nendfor\n\
          db cos(0)*7, atan(1)*4*10, log2(1024), log10(1000)+1, log(1), sqrt(81)\n",
         &[],
@@ -417,15 +425,15 @@ fn warnpc_and_autoclear_are_spellings_of_assert_and_autoclean() {
 #[test]
 fn floating_point_math_has_modulo_shifts_and_bit_operators() {
     // A decimal point puts the sum in floating point; the result is cut to a whole number.
-    assert_eq!(bytes("db 10.0%4", 1), [2]);
-    assert_eq!(bytes("db 7.0%2.0", 1), [1]);
-    assert_eq!(bytes("db 1.0<<3", 1), [8]);
-    assert_eq!(bytes("db 16.0>>2", 1), [4]);
-    assert_eq!(bytes("db 12.0&10", 1), [8]);
-    assert_eq!(bytes("db 12.0|3", 1), [15]);
-    assert_eq!(bytes("db 12.0^10", 1), [6]);
-    assert_eq!(bytes("db 9.0/2.0*2", 1), [9]);
-    assert_eq!(bytes("db 2.0**3", 1), [8]);
+    assert_eq!(modern("db 10.0%4", 1), [2]);
+    assert_eq!(modern("db 7.0%2.0", 1), [1]);
+    assert_eq!(modern("db 1.0<<3", 1), [8]);
+    assert_eq!(modern("db 16.0>>2", 1), [4]);
+    assert_eq!(modern("db 12.0&10", 1), [8]);
+    assert_eq!(modern("db 12.0|3", 1), [15]);
+    assert_eq!(modern("db 12.0^10", 1), [6]);
+    assert_eq!(modern("db 9.0/2.0*2", 1), [9]);
+    assert_eq!(modern("db 2.0**3", 1), [8]);
 }
 
 #[test]
@@ -437,12 +445,109 @@ fn floating_point_division_by_zero_and_negative_shifts_are_errors() {
 }
 
 #[test]
-fn division_is_done_in_floating_point_unless_math_round_is_on() {
-    // By default nothing is cut between operations: 7/2 is 3.5, and times 2 is 7. With
-    // `math round on` each operation gives a whole number, so 7/2 is 3 and the sum is 6.
-    assert_eq!(bytes("db 7/2*2", 1), [7]);
+fn division_is_cut_by_default_and_done_in_floating_point_after_asar_1_90() {
+    // From the real asar. By default (`math round` on) each operation gives a whole number: 7/2 is
+    // 3 and the sum is 6. With `asar 1.90`, or `math round off`, nothing is cut: 7/2*2 is 7.
+    assert_eq!(bytes("db 7/2*2", 1), [6]);
     assert_eq!(bytes("math round on\ndb 7/2*2", 1), [6]);
     assert_eq!(bytes("math round off\ndb 7/2*2", 1), [7]);
-    // Without a division there is nothing to work out in floating point.
-    assert_eq!(bytes("db 7*3-1", 1), [20]);
+    assert_eq!(modern("db 7/2*2", 1), [7]);
+    // The same for decimals: by default they are cut where they are written.
+    assert_eq!(
+        bytes("db (1.5+2.5)*2, 2.5*2.5, 1.5*2, 3/2", 4),
+        [6, 4, 2, 1]
+    );
+    assert_eq!(
+        modern("db (1.5+2.5)*2, 2.5*2.5, 1.5*2, 3/2", 4),
+        [8, 6, 3, 1]
+    );
+}
+
+#[test]
+fn the_bit_operators_share_one_level_and_go_left_to_right() {
+    // From the real asar: `6|1&3` is 3 ((6|1)&3), not 7; `&`, `|` and `^` are one level.
+    assert_eq!(bytes("db 6|1&3, 6&3|1, 7^2&3", 3), [3, 3, 1]);
+}
+
+#[test]
+fn the_bit_operators_share_one_level_in_an_operand_too() {
+    assert_eq!(bytes("lda #6|1&3\n lda #7^2&3", 4), [0xa9, 3, 0xa9, 1]);
+}
+
+#[test]
+fn with_math_pri_on_the_bit_operators_are_still_one_level() {
+    // From the real asar: `math pri on` gives `* / %` priority over `+ -`, and over shifts, but
+    // `& | ^` stay together, lowest.
+    assert_eq!(
+        bytes("math pri on\ndb 6|1&3, 6&3|1, 7^2&3, 1|2<<1, 2*3+1<<1", 5),
+        [3, 3, 1, 5, 14]
+    );
+}
+
+#[test]
+fn with_math_pri_on_fractions_follow_the_priorities_and_math_round() {
+    // The numbers are from the real asar (`math round` on: each step is cut to a whole number).
+    assert_eq!(
+        bytes(
+            "math pri on\nmath round on\ndb 7/2*2, 10/4*4, 1.5+1.5*2, sqrt(16)+1*2, 2**3**2/64",
+            5
+        ),
+        [6, 8, 3, 6, 1]
+    );
+}
+
+#[test]
+fn a_fraction_is_cut_off_in_data_as_asar_does() {
+    // From the real asar: `db 4.5` is 4, in each mode.
+    assert_eq!(
+        bytes(
+            "db 4.5, 2.5*2.5, 1.5+1.5*2\nmath round off\ndb 4.5, 2.5*2.5, 1.5+1.5",
+            6
+        ),
+        [4, 4, 4, 4, 6, 3]
+    );
+}
+
+#[test]
+fn a_fraction_is_true_in_a_test_only_once_math_round_is_off() {
+    // From the real asar. Values are always cut (`db 4.5` is 4); `if` and `select` look at the
+    // fraction under `asar 1.90`, where 0.1 is true; with `math round` on it has become 0.
+    let legacy = bytes(
+        "db select(0.1,1,2)\nif 0.1\n db 7\nelse\n db 8\nendif\nif 0.1 == 0\n db 11\nelse\n db 12\nendif",
+        3,
+    );
+    assert_eq!(legacy, [2, 8, 11]);
+    let modern = asar("asar 1.90\nlorom\norg $008000\ndb select(0.1,1,2)\nif 0.1\n db 7\nelse\n db 8\nendif\nif 0.1 == 0\n db 11\nelse\n db 12\nendif\ndb 0.1+0.1, 1.9, -1.9, 4.5, 2.5*2.5")
+        .unwrap();
+    assert_eq!(&modern[..8], &[1, 7, 12, 0, 1, 0xff, 4, 6]);
+}
+
+/// 1 or 0: what an `if` with this condition does (`db 1` when true, `db 0` when not).
+fn condition(text: &str) -> Result<u8, Vec<String>> {
+    asar(&format!(
+        "asar 1.90\nlorom\norg $008000\nif {text}\n db 1\nelse\n db 0\nendif\n"
+    ))
+    .map(|rom| rom[0])
+}
+
+#[test]
+fn conditions_follow_asars_order_not_cs() {
+    // All from the real asar: `&&` and `||` are one rank and stop at the deciding term.
+    assert_eq!(condition("1 == 1 || 0 == 1 && 0 == 1"), Ok(1));
+    assert_eq!(condition("0 == 1 && 0 == 1 || 1 == 1"), Ok(0));
+    assert_eq!(condition("1 || 0 && 0"), Ok(1));
+    assert_eq!(condition("0 && 0 || 1"), Ok(0));
+    assert_eq!(condition("1 < 2 && 2 < 3"), Ok(1));
+    assert_eq!(condition("1 <= 0 || 5 > 4"), Ok(1));
+    assert_eq!(condition("1+1 == 2"), Ok(1));
+    assert_eq!(condition("3 >= 3"), Ok(1));
+    assert_eq!(condition("1 != 2"), Ok(1));
+    assert_eq!(condition("1 = 1"), Ok(1));
+}
+
+#[test]
+fn a_condition_that_mixes_operators_or_chains_a_comparison_is_an_error() {
+    // The real asar refuses both (`Invalid condition`, `Broken if command`).
+    assert!(condition("1 == 1 && 1 == 0 || 1 == 1").is_err());
+    assert!(condition("2 > 1 == 1").is_err());
 }

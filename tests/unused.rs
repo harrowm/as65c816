@@ -9,7 +9,7 @@ fn warnings(source: &str, all: bool) -> Vec<(&'static str, String)> {
     loader.insert("main.s", source.as_bytes());
     let mut sink = Diagnostics::new();
     let mut options = Options::default();
-    options.warn_unused = all;
+    options.checks.warn_unused = all;
     assemble("main.s", &loader, &mut sink, &options);
     sink.iter()
         .filter(|d| d.severity == Severity::Warning && matches!(d.code, "W0043" | "W0044"))
