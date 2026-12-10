@@ -242,7 +242,8 @@ is given (native only). To add a dialect, see `docs/adding-a-dialect.md`.
 textual macros, `.DEFINE/.FUNCTION`, `.ASCIITABLE`, the state functions (`accu()`, `slot()`, `base()`...)
 and several object files in one build (`build --dialect wla main.s other.s -D NAME=value`, the
 linkfile's `[definitions]` being the `-D`s). Checked against the real tools on the WLA-DX test programs
-(29 of 31 build byte for byte; the rest are listed with reasons in `tests/wla_corpus.rs`). See
+(27 build byte for byte, one is listed with its reason in `tests/wla_corpus.rs`, and the rest are programs the
+real tools refuse). See
 `docs/wla.md` and `examples/wla-snes/main.s`.
 
 `--asar` reads asar's language and patches a ROM the way asar does (`Options::rom` is the ROM to

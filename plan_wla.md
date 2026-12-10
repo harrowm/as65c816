@@ -575,6 +575,6 @@ Goal: every WLA-DX corpus program builds to the real ROM. Left: `operand_hint_te
     differs from our compile-time one) (`base_test_4` was the `.BASE`-restore at `.ENDS`).
 
 * **X6 done.** `EXPECTED_FAILURES` holds only `function_test` (reason in the file); README and
-  `docs/wla.md` say what is and is not supported. Corpus: 29 of 31 programs (the other two are
-  refused by the real tools or listed). 784 tests pass; clippy and fmt clean; mutation runs are left
+  `docs/wla.md` say what is and is not supported. Corpus: 27 programs match, `function_test` is listed, the rest
+  are refused by the real tools. 784 tests pass; clippy and fmt clean; mutation runs are left
   to GitHub Actions.
