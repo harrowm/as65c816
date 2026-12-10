@@ -30,7 +30,7 @@ The current dialects (`src/dialects.rs`):
    widths, size operands by how they are written, ...). A single switch can be changed for one run
    with `Options::profile`. A new behaviour of the back end is a new field of `Profile`, never a
    test of the dialect in `asm.rs`.
-4. **Answer the feature questions** in `src/dialects.rs` (`has_ca65_macro_rules`,
+4. **Answer the feature questions** in `src/dialects.rs` (`has_native_macro_rules`,
    `has_pseudo_opcodes`, ...) and fill in `parser_rules()` for how a line is read into a syntax
    tree (anonymous labels, bare directives, operator levels). Add a question rather than comparing
    with a variant: other dialects may want the same feature.

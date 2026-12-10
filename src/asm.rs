@@ -318,8 +318,7 @@ fn lay_out(
         cpu: options.cpu,
         width_hints: options.width_hints,
         bank_relative: options.bank_relative_labels,
-        // WLA-DX follows `rep`/`sep`/`.ACCU`/`.INDEX` in the order written, as ca65's smart mode does.
-        linear_widths: options.linear_widths || options.dialect == Dialect::Wla,
+        linear_widths: options.linear_widths || options.profile().linear_widths,
         warn_unused: options.warn_unused,
         object: options.object,
         profile: options.profile(),

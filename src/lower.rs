@@ -1031,7 +1031,7 @@ impl Lowerer<'_> {
                 self.known.insert(name.clone());
                 Some(Item::Label(name))
             }
-            SyntaxKind::Label if self.cache.dialect.has_asar_name_scoping() => {
+            SyntaxKind::Label if self.cache.dialect.has_namespaced_names() => {
                 let words: Vec<String> = node
                     .children_with_tokens()
                     .filter_map(|e| e.into_token())
@@ -1064,7 +1064,7 @@ impl Lowerer<'_> {
                     .filter_map(|e| e.into_token())
                     .filter(|t| t.kind() != SyntaxKind::Whitespace);
                 let first = words.next()?;
-                let name = if self.cache.dialect.has_asar_name_scoping() {
+                let name = if self.cache.dialect.has_namespaced_names() {
                     self.asar_define_label(first.text(), false, false)
                 } else {
                     let scoped = self.scoped(first.text());
@@ -1260,7 +1260,7 @@ impl Lowerer<'_> {
                         .conds
                         .last()
                         .is_some_and(|c| c.parent_active && !c.taken));
-            if self.cache.dialect.has_ca65_macro_rules() && collect.is_none() && eligible {
+            if self.cache.dialect.has_native_macro_rules() && collect.is_none() && eligible {
                 let name = directive_name.as_deref();
                 match name {
                     Some(d @ (".define" | ".undef" | ".undefine")) => {
@@ -1307,7 +1307,7 @@ impl Lowerer<'_> {
             let at = |range: TextRange| if rw { orig_range } else { range };
             // (ca65: a macro body is text until it is called, and may use `{}` and the like.)
             let in_body = collect.as_ref().is_some_and(|c| c.block.is_none())
-                && self.cache.dialect.has_ca65_macro_rules()
+                && self.cache.dialect.has_native_macro_rules()
                 && (ca65::is_text_level(&line.text().to_string())
                     || self.ca_uses_define(&line.text().to_string()));
             if self.active() && !in_body {
@@ -2091,7 +2091,7 @@ impl Lowerer<'_> {
         let mut args = args;
         let given = args.len();
         // ca65 lets a call leave out the last arguments.
-        if self.cache.dialect.has_ca65_macro_rules() && args.len() < def.params.len() {
+        if self.cache.dialect.has_native_macro_rules() && args.len() < def.params.len() {
             args.resize(def.params.len(), String::new());
         }
         if args.len() != def.params.len() {
@@ -2107,7 +2107,7 @@ impl Lowerer<'_> {
             return;
         }
         // A `@local` name in an argument means the caller's, not one inside the macro.
-        if self.cache.dialect.has_ca65_macro_rules() && args.iter().any(|a| a.contains('@')) {
+        if self.cache.dialect.has_native_macro_rules() && args.iter().any(|a| a.contains('@')) {
             let k = self.outer_scopes.len();
             self.outer_scopes.push(self.scope.clone());
             for arg in &mut args {
@@ -2140,7 +2140,7 @@ impl Lowerer<'_> {
                 }
             }
         }
-        if self.cache.dialect.has_ca65_macro_rules()
+        if self.cache.dialect.has_native_macro_rules()
             && text.to_ascii_lowercase().contains(".paramcount")
         {
             text = replace_paramcount(&text, given);
@@ -3436,7 +3436,7 @@ impl Lowerer<'_> {
                 | "canreadfile2" | "canreadfile3" | "canreadfile4" | "canreadfile" | "filesize"
                 | "getfilestatus",
                 1..=3,
-            ) if self.cache.dialect.has_asar_functions() => {
+            ) if self.cache.dialect.has_rom_functions() => {
                 let file = text_of(self, &args[0])?;
                 let mut numbers = Vec::new();
                 for a in &args[1..] {
@@ -3555,7 +3555,7 @@ impl Lowerer<'_> {
     /// native syntax the operators have their usual priority, and a name that is a constant known
     /// by now (a `.repeat` counter, an `=` equate) has its value.
     pub(super) fn float_math(&self, text: &str) -> Option<f64> {
-        if self.cache.dialect.has_ca65_float_math() {
+        if self.cache.dialect.has_native_float_math() {
             if !(has_decimal_point(text) || crate::expr::calls_native_math(text)) {
                 return None;
             }
@@ -3593,7 +3593,7 @@ impl Lowerer<'_> {
                 // function, or a division of whole numbers, gives is cut off like a C cast,
                 // which is what a table of them wants.)
                 let near = f.round();
-                let value = if self.cache.dialect.has_ca65_float_math() {
+                let value = if self.cache.dialect.has_native_float_math() {
                     // A result that is a whole number give or take rounding (`sin(pi/2) * 256`) is
                     // that number; any other is cut off toward zero (`round()` is there for more).
                     if (f - near).abs() < 1e-9 {
@@ -3631,7 +3631,7 @@ impl Lowerer<'_> {
                     });
                 }
                 // Where fractions are cut off (not rounded away from zero), `1.9` is 1.
-                let cut = self.cache.dialect.has_ca65_float_math()
+                let cut = self.cache.dialect.has_native_float_math()
                     && token.text().contains('.')
                     && token.text().parse::<f64>().is_ok();
                 match parse_number(token.text()) {
@@ -3673,7 +3673,7 @@ impl Lowerer<'_> {
                     self.asar.anon_prefix
                 )))
             }
-            NameRef if self.cache.dialect.has_asar_name_scoping() => {
+            NameRef if self.cache.dialect.has_namespaced_names() => {
                 let text: String = node
                     .children_with_tokens()
                     .filter_map(|e| e.into_token())

@@ -51,7 +51,7 @@ impl Dialect {
 
     /// Read as ca65 reads, with the ca65 rules for macros, scopes and expressions (the native
     /// syntax and strict ca65, not asar).
-    pub fn is_ca65_family(self) -> bool {
+    pub fn shares_native_semantics(self) -> bool {
         self != Dialect::Asar
     }
 
@@ -61,14 +61,14 @@ impl Dialect {
     }
 
     /// Names follow asar's rules: `.sub` labels, `?macro` labels, namespaces, `a.b.c` members.
-    pub fn has_asar_name_scoping(self) -> bool {
+    pub fn has_namespaced_names(self) -> bool {
         self == Dialect::Asar
     }
 
     /// ca65's macros: a call may leave out its last arguments, `@local` in an argument is the
     /// caller's, `.paramcount`, and `.define`d names and ca65's functions expand inside bodies.
-    pub fn has_ca65_macro_rules(self) -> bool {
-        self.is_ca65_family()
+    pub fn has_native_macro_rules(self) -> bool {
+        self.shares_native_semantics()
     }
 
     /// The text put in front of a directive when one is written out in source (`.db`): ca65 has a
@@ -96,14 +96,14 @@ impl Dialect {
     }
 
     /// asar's functions that read files and the ROM (`filesize()`, `read1()`, `readfile1()` ...).
-    pub fn has_asar_functions(self) -> bool {
+    pub fn has_rom_functions(self) -> bool {
         self == Dialect::Asar
     }
 
     /// Native rules for floating point in an expression (`sin`, `pi`; results cut toward zero
     /// unless a whole number give or take rounding), in place of asar's.
-    pub fn has_ca65_float_math(self) -> bool {
-        self.is_ca65_family() || self == Dialect::Wla
+    pub fn has_native_float_math(self) -> bool {
+        self.shares_native_semantics()
     }
 
     /// The differences in how a line is read into a syntax tree.
@@ -375,6 +375,9 @@ pub struct Profile {
     /// A data value with a name in it (an address the linker would cut to the width) is cut to
     /// the width of the data without an error; a bare number that does not fit is still one.
     pub named_data_wraps: bool,
+    /// `rep`, `sep` and the width directives are followed in the order written, as ca65's smart mode
+    /// does, instead of by the flow of the program.
+    pub linear_widths: bool,
     /// Where an address counts from before any `org`.
     pub default_origin: u32,
 }
@@ -396,6 +399,7 @@ impl Dialect {
                 late_conditionals: false,
                 negative_addresses_wrap: false,
                 named_data_wraps: false,
+                linear_widths: false,
                 default_origin: 0,
             },
             Dialect::Wla => Profile {
@@ -411,6 +415,7 @@ impl Dialect {
                 late_conditionals: true,
                 negative_addresses_wrap: true,
                 named_data_wraps: true,
+                linear_widths: true,
                 default_origin: 0,
             },
             Dialect::Asar => Profile {
@@ -426,6 +431,7 @@ impl Dialect {
                 late_conditionals: false,
                 negative_addresses_wrap: false,
                 named_data_wraps: false,
+                linear_widths: false,
                 default_origin: 0x8000,
             },
         }

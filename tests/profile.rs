@@ -81,3 +81,24 @@ fn the_default_origin_switch_moves_where_code_starts() {
     assert!(errors.is_empty(), "{errors:?}");
     assert_eq!(out, [0x4C, 0x00, 0x80]);
 }
+
+#[test]
+fn linear_widths_follow_rep_and_sep_in_the_order_written() {
+    // `bra` skips the `rep`: by the flow of the program A is 8 bits at `lda`; read in the order
+    // written it is 16.
+    let source = ".p816\n.org $8000\n  sep #$20\n  bra over\n  rep #$20\nover:\n  lda #1\n";
+    let flow = Options::default();
+    let (bytes, errors) = run(source, &flow);
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(&bytes[bytes.len() - 2..], &[0xA9, 0x01]);
+
+    let mut linear = Options::default();
+    let mut profile = linear.dialect.profile();
+    profile.linear_widths = true;
+    linear.profile = Some(profile);
+    let (bytes, errors) = run(source, &linear);
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(&bytes[bytes.len() - 3..], &[0xA9, 0x01, 0x00]);
+    assert!(Dialect::Wla.profile().linear_widths);
+    assert!(!Dialect::Native.profile().linear_widths);
+}
