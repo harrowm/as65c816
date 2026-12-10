@@ -282,3 +282,21 @@ fn the_dialect_answers_with_tables_not_questions() {
         );
     }
 }
+
+#[test]
+fn wrong_argument_counts_and_runaway_nesting_are_worded_in_one_place() {
+    let mut all = files("src/lower", "");
+    all.extend(files("src/lower/asar", ""));
+    all.extend(files("src/lower/ca65", ""));
+    all.push("src/lower.rs".to_string());
+    for file in all {
+        if file == "src/lower/expansion.rs" {
+            continue;
+        }
+        let text = squeezed(&file);
+        assert!(
+            !text.contains("argument(s),not") && !text.contains("doesitcallitself"),
+            "{file} words an argument-count or nesting error itself: use `expansion::arity_message` / `nesting_error`"
+        );
+    }
+}

@@ -11,6 +11,18 @@ pub(super) fn too_deep(what: &str, limit: usize) -> String {
     format!("`{what}` is nested more than {limit} deep (does it call itself?)")
 }
 
+/// The message for a call with the wrong number of arguments. `subject` is what was called, as it
+/// is to be shown (`` `.sizeof` ``, ``macro `m` ``); `wanted` is what it takes, such as `3`,
+/// `at least 2` or `1 to 2`.
+pub(super) fn arity_message(subject: &str, wanted: &str, given: usize) -> String {
+    format!("{subject} takes {wanted} argument(s), not {given}")
+}
+
+/// Is a macro (or text expansion) being started `depth` levels down too deep? The message if so.
+pub(super) fn nesting_error(depth: usize, what: &str) -> Option<String> {
+    (depth >= MAX_NESTING).then(|| too_deep(what, MAX_NESTING))
+}
+
 /// What counts as a bracket or a quote when splitting.
 #[derive(Clone, Copy)]
 pub(super) struct SplitRules {
@@ -102,6 +114,20 @@ pub(super) fn has_top_level(text: &str, sep: impl Fn(char) -> bool, rules: Split
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_arity_and_nesting_messages_name_what_was_called() {
+        assert_eq!(
+            arity_message("macro `m`", "at least 2", 1),
+            "macro `m` takes at least 2 argument(s), not 1"
+        );
+        assert!(nesting_error(MAX_NESTING - 1, "m").is_none());
+        assert!(
+            nesting_error(MAX_NESTING, "m")
+                .unwrap()
+                .contains("nested more than")
+        );
+    }
 
     #[test]
     fn whole_words_are_replaced_and_parts_of_words_are_not() {

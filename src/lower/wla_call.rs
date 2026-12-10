@@ -162,12 +162,8 @@ impl Lowerer<'_> {
         let Some(mac) = self.wla.macros.get(name).cloned() else {
             return;
         };
-        if self.wla.macro_depth >= super::expansion::MAX_NESTING {
-            self.wla_error(
-                id,
-                line,
-                super::expansion::too_deep(name, super::expansion::MAX_NESTING),
-            );
+        if let Some(message) = super::expansion::nesting_error(self.wla.macro_depth, name) {
+            self.wla_error(id, line, message);
             return;
         }
         self.wla_arg_constants(plain, line);

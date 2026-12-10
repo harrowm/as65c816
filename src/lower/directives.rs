@@ -125,7 +125,7 @@ impl Lowerer<'_> {
             };
             self.error(
                 "E0003",
-                format!("`{name}` takes {wanted} argument(s), not {}", args.len()),
+                expansion::arity_message(&format!("`{name}`"), &wanted, args.len()),
                 Some(loc),
             );
             return None;

@@ -203,11 +203,10 @@ impl Lowerer<'_> {
         if args.len() < fixed || (args.len() > fixed && !def.variadic) {
             self.error(
                 "E0003",
-                format!(
-                    "macro `{name}` takes {}{} argument(s), not {}",
-                    if def.variadic { "at least " } else { "" },
-                    fixed,
-                    args.len()
+                super::super::expansion::arity_message(
+                    &format!("macro `{name}`"),
+                    &format!("{}{fixed}", if def.variadic { "at least " } else { "" }),
+                    args.len(),
                 ),
                 Some(loc),
             );

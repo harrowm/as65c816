@@ -320,7 +320,8 @@ pub(super) fn define_args(
     count: usize,
     name: &str,
 ) -> Result<(Vec<Vec<Tk>>, usize), String> {
-    let wrong = |found: usize| format!("`{name}` takes {count} argument(s), not {found}");
+    let wrong =
+        |found: usize| expansion::arity_message(&format!("`{name}`"), &count.to_string(), found);
     if let Some((args, next)) = call_args(input, start) {
         let args = if count == 0 && args.len() == 1 && args[0].is_empty() {
             Vec::new()

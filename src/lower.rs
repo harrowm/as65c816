@@ -1623,10 +1623,10 @@ impl Lowerer<'_> {
         if args.len() != def.params.len() {
             self.error(
                 "E0003",
-                format!(
-                    "macro `{name}` takes {} argument(s), not {}",
-                    def.params.len(),
-                    args.len()
+                expansion::arity_message(
+                    &format!("macro `{name}`"),
+                    &def.params.len().to_string(),
+                    args.len(),
                 ),
                 Some(loc),
             );
@@ -1674,12 +1674,8 @@ impl Lowerer<'_> {
 
     /// Parse `text` as a file of its own, and lower it in a fresh `@local` scope.
     fn expand(&mut self, label: &str, text: String, at: Loc) {
-        if self.expansion_depth >= expansion::MAX_NESTING {
-            self.error(
-                "E0005",
-                expansion::too_deep(label, expansion::MAX_NESTING),
-                Some(at),
-            );
+        if let Some(message) = expansion::nesting_error(self.expansion_depth, label) {
+            self.error("E0005", message, Some(at));
             return;
         }
         let (line, _) = self.files[at.file.0 as usize].line_col(at.range.start().into());

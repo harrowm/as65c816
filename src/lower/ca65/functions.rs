@@ -13,9 +13,10 @@ impl Lowerer<'_> {
             if args.len() == n {
                 Ok(())
             } else {
-                Err(format!(
-                    "`.{name}` takes {n} argument(s), not {}",
-                    args.len()
+                Err(expansion::arity_message(
+                    &format!("`.{name}`"),
+                    &n.to_string(),
+                    args.len(),
                 ))
             }
         };
