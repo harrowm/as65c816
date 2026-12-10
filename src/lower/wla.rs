@@ -83,6 +83,9 @@ pub(super) struct WlaState {
     pub(super) linked: HashMap<String, String>,
     /// Exported names whose value names something defined later in the file.
     pub(super) pending_exports: Vec<String>,
+    /// What this object file exports (numbers, and fractions as text): what the link phase
+    /// collects to give the other files.
+    pub(super) own: super::wla_object::FileLink,
     /// The names made symbols of the whole program in this object file.
     pub(super) globals: HashSet<String>,
 }

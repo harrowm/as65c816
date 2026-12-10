@@ -493,6 +493,11 @@ pub(crate) struct Lowered {
 }
 
 /// Read `entry` and everything it includes. `defines` are `-D NAME=VALUE` constants.
+///
+/// With several files (WLA-DX's object files) there is a link phase first: every file is read, its
+/// diagnostics thrown away, to find what each exports; that is repeated, giving each file what
+/// the others exported, until it stops changing. The reading that counts then starts from it, so
+/// a file sees what the files after it export, whatever the order they are given in.
 pub(crate) fn lower(
     entry: &str,
     objects: &[String],
@@ -502,6 +507,35 @@ pub(crate) fn lower(
     probes: &HashMap<usize, i64>,
     cache: &mut ParseCache,
 ) -> Lowered {
+    let mut seed = wla_object::LinkSeed::default();
+    if !objects.is_empty() {
+        for _ in 0..=objects.len() + 1 {
+            let mut quiet = crate::diag::Diagnostics::new();
+            let (_, found) = lower_files(
+                entry, objects, loader, &mut quiet, defines, probes, cache, &seed,
+            );
+            if found == seed {
+                break;
+            }
+            seed = found;
+        }
+    }
+    lower_files(entry, objects, loader, sink, defines, probes, cache, &seed).0
+}
+
+/// One reading of the files, given what the link phase knows. The second result is what each
+/// file exported.
+#[allow(clippy::too_many_arguments)]
+fn lower_files(
+    entry: &str,
+    objects: &[String],
+    loader: &dyn SourceLoader,
+    sink: &mut dyn DiagnosticSink,
+    defines: &[(String, i64)],
+    probes: &HashMap<usize, i64>,
+    cache: &mut ParseCache,
+    seed: &wla_object::LinkSeed,
+) -> (Lowered, wla_object::LinkSeed) {
     cache.raw = cache.arch != Arch::W65816;
     let mut lowerer = Lowerer {
         arch: cache.arch,
@@ -602,31 +636,19 @@ pub(crate) fn lower(
         );
         lowerer.stmts.push(Stmt { loc, item });
     }
-    // The link is planned from the text of every file before any is read.
     let names: Vec<&str> = std::iter::once(entry)
         .chain(objects.iter().map(String::as_str))
         .collect();
-    let texts: Vec<String> = names
-        .iter()
-        .map(|name| {
-            loader
-                .load(name, None)
-                .ok()
-                .and_then(|l| String::from_utf8(l.bytes).ok())
-                .unwrap_or_default()
-        })
-        .collect();
-    let plan = wla_object::plan_link(&texts.iter().map(String::as_str).collect::<Vec<_>>());
-    lowerer.wla.linked.extend(plan.fractions);
-    let linked = lowerer.wla.linked.clone();
-    lowerer.wla.text_defines.extend(linked);
-    let order: Vec<&str> = plan.order.iter().map(|&i| names[i]).collect();
-    for (i, name) in order.into_iter().enumerate() {
+    let mut found = wla_object::LinkSeed::default();
+    lowerer.apply_link_seed(0, seed);
+    for (i, name) in names.into_iter().enumerate() {
         if i > 0 {
-            lowerer.next_object(defines);
+            found.files.push(lowerer.finish_object());
+            lowerer.next_object(defines, i, seed);
         }
         lowerer.file(name, None, None);
     }
+    found.files.push(lowerer.finish_object());
     lowerer.asar_spc_finish();
     if lowerer.cache.auto_import {
         let names: Vec<(String, AddrSize)> = lowerer
@@ -652,11 +674,14 @@ pub(crate) fn lower(
     if !lowerer.warn_stack.is_empty() {
         lowerer.error("E0003", "`warnings push` without a `warnings pull`", None);
     }
-    Lowered {
-        files: lowerer.files,
-        stmts: lowerer.stmts,
-        errors: lowerer.errors,
-    }
+    (
+        Lowered {
+            files: lowerer.files,
+            stmts: lowerer.stmts,
+            errors: lowerer.errors,
+        },
+        found,
+    )
 }
 
 /// A macro, with its body cut up once, so that calling it is just putting the pieces together.
