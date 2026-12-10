@@ -65,3 +65,17 @@ fn the_common_lowerer_does_not_use_asar_state() {
         "src/lower.rs names asar: add a `Frontend` hook (lower/frontend.rs) and put the code in `lower/asar.rs`"
     );
 }
+
+#[test]
+fn fractions_are_cut_in_one_place() {
+    let mut all = files("src", "");
+    all.extend(files("src/lower", ""));
+    all.extend(files("src/asm", ""));
+    for file in all.into_iter().filter(|f| f != "src/numeric.rs") {
+        let text = source(&file);
+        assert!(
+            !text.contains("trunc() as i64"),
+            "{file} cuts a fraction itself: use `numeric::truncate` (or one of its rules)"
+        );
+    }
+}

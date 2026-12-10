@@ -99,7 +99,7 @@ pub fn lookup(symbols: &HashMap<String, i64>, name: &str) -> Option<i64> {
 
 /// Functions of numbers alone.
 fn pure_function(name: &str, a: &[i64]) -> Option<Result<i64, EvalError>> {
-    let float = |f: fn(f64) -> f64| Some(Ok(f(a[0] as f64) as i64));
+    let float = |f: fn(f64) -> f64| Some(Ok(crate::numeric::truncate(f(a[0] as f64))));
     match (name, a.len()) {
         ("min", 2) => Some(Ok(a[0].min(a[1]))),
         ("max", 2) => Some(Ok(a[0].max(a[1]))),
@@ -126,7 +126,9 @@ fn pure_function(name: &str, a: &[i64]) -> Option<Result<i64, EvalError>> {
         ("round", 1) => float(f64::round),
         ("round", 2) => {
             let scale = 10f64.powi(a[1] as i32);
-            Some(Ok(((a[0] as f64 * scale).round() / scale) as i64))
+            Some(Ok(crate::numeric::truncate(
+                (a[0] as f64 * scale).round() / scale,
+            )))
         }
         _ => None,
     }
@@ -280,15 +282,7 @@ pub fn parse_number(text: &str) -> Option<(i64, Option<u8>)> {
         // A fractional number (asar does its math in floating point): as an integer, one that is
         // not whole is at least 1 away from zero, so that it still counts as "not zero".
         let f: f64 = clean.parse().ok()?;
-        return Some((
-            f.trunc() as i64
-                + if f.fract() == 0.0 {
-                    0
-                } else {
-                    f.signum() as i64
-                },
-            None,
-        ));
+        return Some((crate::numeric::away_from_zero(f), None));
     }
     Some((clean.parse().ok()?, None))
 }

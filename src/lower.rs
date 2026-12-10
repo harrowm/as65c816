@@ -3487,21 +3487,16 @@ impl Lowerer<'_> {
                 // away from zero, so that it still counts as "not zero". (What a trig or log
                 // function, or a division of whole numbers, gives is cut off like a C cast,
                 // which is what a table of them wants.)
-                let near = f.round();
                 let value = if self.cache.dialect.has_native_float_math() {
                     // A result that is a whole number give or take rounding (`sin(pi/2) * 256`) is
                     // that number; any other is cut off toward zero (`round()` is there for more).
-                    if (f - near).abs() < 1e-9 {
-                        near as i64
-                    } else {
-                        f.trunc() as i64
-                    }
-                } else if (f - near).abs() < 1e-9 && !crate::expr::calls_float_function(&text) {
-                    near as i64
-                } else if crate::expr::calls_float_function(&text) || !has_decimal_point(&text) {
-                    f.trunc() as i64
+                    crate::numeric::cut_toward_zero(f)
                 } else {
-                    f.trunc() as i64 + f.signum() as i64
+                    crate::numeric::cut_asar(
+                        f,
+                        crate::expr::calls_float_function(&text),
+                        has_decimal_point(&text),
+                    )
                 };
                 return Some(Expr::Num {
                     value,
@@ -3531,7 +3526,7 @@ impl Lowerer<'_> {
                     && token.text().parse::<f64>().is_ok();
                 match parse_number(token.text()) {
                     Some(_) if cut => Some(Expr::Num {
-                        value: token.text().parse::<f64>().unwrap_or(0.0).trunc() as i64,
+                        value: crate::numeric::truncate(token.text().parse::<f64>().unwrap_or(0.0)),
                         digits: None,
                     }),
                     Some((value, digits)) => Some(Expr::Num { value, digits }),
