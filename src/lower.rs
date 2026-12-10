@@ -561,12 +561,10 @@ pub(crate) fn lower(
             mapper: crate::rom::Mapper::default(),
             sublabels: Vec::new(),
             structs: HashMap::new(),
-            char_table: HashMap::new(),
             xkas: false,
             macro_calls: 0,
             repeat_next: None,
             struct_pos: 0x8000,
-            table_stack: Vec::new(),
             cur_struct: None,
             spc_blocks: Vec::new(),
             spc_inline: None,
@@ -1685,7 +1683,7 @@ impl Lowerer<'_> {
     fn known_value(&mut self, expr: &Expr, loc: Loc) -> Option<i64> {
         let pc = self.read_time_pc(expr, loc);
         let rom = self.cache.rom.clone().unwrap_or_else(|| Vec::new().into());
-        let mapper = self.asar.mapper;
+        let mapper = self.asar_mapper();
         let funcs = move |name: &str, args: &[i64]| crate::rom::function(mapper, &rom, name, args);
         let env = Env {
             symbols: &self.consts,
@@ -2810,82 +2808,10 @@ impl Lowerer<'_> {
                 }
                 None
             }
-            ".pushns" => {
-                let saved = (std::mem::take(&mut self.asar.ns_list), self.asar.ns_nested);
-                self.asar.ns_saved.push(saved);
-                self.asar.ns_nested = false;
-                None
-            }
-            ".pullns" => {
-                match self.asar.ns_saved.pop() {
-                    Some((list, nested)) => {
-                        (self.asar.ns_list, self.asar.ns_nested) = (list, nested)
-                    }
-                    None => self.error("E0003", "`pullns` without a `pushns`", Some(loc)),
-                }
-                None
-            }
-            ".namespace" => {
-                let words: Vec<String> = node
-                    .children_with_tokens()
-                    .filter_map(|e| e.into_token())
-                    .filter(|t| !t.kind().is_trivia() && t.kind() != SyntaxKind::Newline)
-                    .skip(1)
-                    .map(|t| t.text().trim_matches('"').to_string())
-                    .collect();
-                match words.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
-                    [] | ["off"] => {
-                        if self.asar.ns_nested {
-                            self.asar.ns_list.pop();
-                        } else {
-                            self.asar.ns_list.clear();
-                        }
-                    }
-                    ["nested", flag] => self.asar.ns_nested = flag.eq_ignore_ascii_case("on"),
-                    [name] => {
-                        if !self.asar.ns_nested {
-                            self.asar.ns_list.clear();
-                        }
-                        self.asar.ns_list.push((*name).to_string());
-                    }
-                    _ => self.error("E0003", "a `namespace` is `namespace name`, `namespace off` or `namespace nested on|off`", Some(loc)),
-                }
-                None
-            }
-            ".fillbyte" | ".fillword" | ".filllong" | ".filldword" | ".padbyte" | ".padword"
-            | ".padlong" | ".paddword" => {
-                let value = self.expr(&args[0], loc)?;
-                let value = self.known_value(&value, loc)?;
-                let width = match name.trim_start_matches(".fill").trim_start_matches(".pad") {
-                    "byte" => 1,
-                    "word" => 2,
-                    "long" => 3,
-                    _ => 4,
-                };
-                let bytes: Vec<u8> = (0..width).map(|i| (value >> (8 * i)) as u8).collect();
-                if name.starts_with(".fill") {
-                    self.asar.fill_pattern = bytes;
-                } else {
-                    self.asar.pad_pattern = bytes;
-                }
-                None
-            }
-            ".fill" => {
-                let count = self.expr(&args[0], loc)?;
-                let count = self.known_value(&count, loc)?;
-                let pattern = self.asar.fill_pattern.clone();
-                let bytes = (0..count.max(0) as usize)
-                    .map(|i| pattern[i % pattern.len()])
-                    .collect();
-                Some(Item::Bytes(bytes))
-            }
-            ".pad" => {
-                let target = self.expr(&args[0], loc)?;
-                Some(Item::Rom(RomItem::Pad(
-                    target,
-                    self.asar.pad_pattern.clone(),
-                )))
-            }
+            ".pushns" | ".pullns" | ".namespace" | ".fillbyte" | ".fillword" | ".filllong"
+            | ".filldword" | ".padbyte" | ".padword" | ".padlong" | ".paddword" | ".fill"
+            | ".pad" | ".sa1rom" | ".lorom" | ".hirom" | ".exlorom" | ".exhirom" | ".sfxrom"
+            | ".norom" | ".fullsa1rom" => self.asar_directive(&name, node, &args, loc),
             ".assert" => {
                 let cond = self.expr(&args[0], loc)?;
                 // ca65: `.assert cond, action[, "message"]`; asar: `assert cond[, "message"]`.
@@ -3063,7 +2989,7 @@ impl Lowerer<'_> {
                 let (from, to) = (self.known_value(&from, loc)?, self.known_value(&to, loc)?);
                 match u32::try_from(from).ok().and_then(char::from_u32) {
                     Some(c) if (0..256).contains(&to) => {
-                        self.asar.char_table.insert(c, to);
+                        self.shared.char_table.insert(c, to);
                     }
                     _ => self.error(
                         "E0003",
@@ -3074,12 +3000,12 @@ impl Lowerer<'_> {
                 None
             }
             ".pushcharmap" => {
-                self.asar.table_stack.push(self.asar.char_table.clone());
+                self.shared.table_stack.push(self.shared.char_table.clone());
                 None
             }
             ".popcharmap" => {
-                match self.asar.table_stack.pop() {
-                    Some(table) => self.asar.char_table = table,
+                match self.shared.table_stack.pop() {
+                    Some(table) => self.shared.char_table = table,
                     None => {
                         self.error("E0003", "`.popcharmap` without a `.pushcharmap`", Some(loc))
                     }
@@ -3214,24 +3140,6 @@ impl Lowerer<'_> {
                 Some(Item::Space { count, fill })
             }
             ".fastrom" => None,
-            ".sa1rom" if !args.is_empty() => {
-                let mut banks = [0u8, 1, 2, 3];
-                for (slot, arg) in banks.iter_mut().zip(&args) {
-                    let e = self.expr(arg, loc)?;
-                    *slot = u8::try_from(self.known_value(&e, loc)?).unwrap_or(0);
-                }
-                self.asar.mapper = crate::rom::Mapper::Sa1Rom(banks);
-                Some(Item::Rom(RomItem::Mapper(self.asar.mapper)))
-            }
-            ".lorom" | ".hirom" | ".exlorom" | ".exhirom" | ".sa1rom" | ".sfxrom" | ".norom" => {
-                crate::rom::Mapper::from_directive(&name[1..])
-                    .inspect(|m| self.asar.mapper = *m)
-                    .map(|m| Item::Rom(RomItem::Mapper(m)))
-            }
-            ".fullsa1rom" => {
-                self.asar.mapper = crate::rom::Mapper::BigSa1Rom;
-                Some(Item::Rom(RomItem::Mapper(self.asar.mapper)))
-            }
             ".db" | ".byte" | ".dw" | ".word" | ".dl" | ".long" | ".dd" | ".faraddr" => {
                 let width = match name.as_str() {
                     ".db" | ".byte" => 1,
@@ -3243,12 +3151,12 @@ impl Lowerer<'_> {
                 for arg in &args {
                     if arg.kind() == SyntaxKind::StringLit
                         && ((self.cache.dialect.strings_have_widths_and_tables() && width != 1)
-                            || !self.asar.char_table.is_empty())
+                            || !self.shared.char_table.is_empty())
                     {
                         // Each character is a value (through the table), as wide as the data.
                         for c in self.string(arg)?.chars() {
                             let value = self
-                                .asar
+                                .shared
                                 .char_table
                                 .get(&c)
                                 .copied()
@@ -3484,7 +3392,7 @@ impl Lowerer<'_> {
             ("sizeof" | "objectsize", 1) => {
                 let key = text_of(self, &args[0])?;
                 let key = key.trim();
-                let Some(&(_, size, object)) = self.asar.structs.get(key) else {
+                let Some((size, object)) = self.asar_struct_sizes(key) else {
                     self.error("E0003", format!("there is no struct `{key}`"), Some(loc));
                     return None;
                 };
@@ -3609,7 +3517,7 @@ impl Lowerer<'_> {
                     let c = body.chars().next()?;
                     return Some(Expr::Num {
                         value: self
-                            .asar
+                            .shared
                             .char_table
                             .get(&c)
                             .copied()
