@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.7.0 - 2026-12-10
 
 * **Merlin 32 dialect** (`--dialect merlin`): columns, `:local` labels, `]variables`, expressions
   without precedence, Merlin's size prefixes and register widths, the data and string
