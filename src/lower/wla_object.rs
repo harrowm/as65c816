@@ -36,6 +36,20 @@ pub(super) struct LinkSeed {
     pub(super) files: Vec<FileLink>,
 }
 
+impl LinkSeed {
+    /// Nothing is exported by any file: there is nothing to share, so nothing to read again for.
+    pub(super) fn exports_nothing(&self) -> bool {
+        self.files
+            .iter()
+            .all(|f| f.values.is_empty() && f.texts.is_empty())
+    }
+
+    /// Reading again with `found` would give the same result as with `self`.
+    pub(super) fn settled_by(&self, found: &LinkSeed) -> bool {
+        self == found || (self.files.is_empty() && found.exports_nothing())
+    }
+}
+
 impl Lowerer<'_> {
     /// The object file is read: an export that named things defined further down the file is a
     /// number now. The result is everything the file exports.
@@ -125,5 +139,23 @@ impl Lowerer<'_> {
                 self.wla_global(plain, line, name, &text);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_link_with_nothing_exported_settles_at_once() {
+        let none = LinkSeed {
+            files: vec![FileLink::default(), FileLink::default()],
+        };
+        assert!(LinkSeed::default().settled_by(&none));
+        let mut some = none.clone();
+        some.files[1].values.insert("A".into(), 1);
+        assert!(!LinkSeed::default().settled_by(&some));
+        assert!(!none.settled_by(&some));
+        assert!(some.settled_by(&some.clone()));
     }
 }

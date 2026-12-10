@@ -66,6 +66,9 @@ pub(crate) struct ParseCache {
     pub auto_import: bool,
     /// The ROM-patching directives are on for native syntax too (`Options::rom_directives`).
     pub rom_directives: bool,
+    /// What the files of a WLA-DX program export, as the last round found it: the next round
+    /// starts from it, and usually reads the files once to confirm it.
+    link: wla_object::LinkSeed,
 }
 
 impl ParseCache {
@@ -508,20 +511,23 @@ pub(crate) fn lower(
     probes: &HashMap<usize, i64>,
     cache: &mut ParseCache,
 ) -> Lowered {
-    let mut seed = wla_object::LinkSeed::default();
+    let mut seed = std::mem::take(&mut cache.link);
     if !objects.is_empty() {
         for _ in 0..=objects.len() + 1 {
             let mut quiet = crate::diag::Diagnostics::new();
             let (_, found) = lower_files(
                 entry, objects, loader, &mut quiet, defines, probes, cache, &seed,
             );
-            if found == seed {
+            let settled = seed.settled_by(&found);
+            seed = found;
+            if settled {
                 break;
             }
-            seed = found;
         }
     }
-    lower_files(entry, objects, loader, sink, defines, probes, cache, &seed).0
+    let lowered = lower_files(entry, objects, loader, sink, defines, probes, cache, &seed).0;
+    cache.link = seed;
+    lowered
 }
 
 /// One reading of the files, given what the link phase knows. The second result is what each
