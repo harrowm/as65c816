@@ -184,7 +184,7 @@ impl Dialect {
         match self {
             Dialect::Native => &[DirectiveGroup::Base, DirectiveGroup::Ours],
             Dialect::Ca65 => &[DirectiveGroup::Base],
-            Dialect::Wla => &[DirectiveGroup::Base],
+            Dialect::Wla | Dialect::Merlin => &[DirectiveGroup::Base],
             Dialect::Asar => &[
                 DirectiveGroup::Base,
                 DirectiveGroup::Ours,

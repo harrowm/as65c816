@@ -33,6 +33,7 @@ mod expansion;
 mod expressions;
 mod frontend;
 mod instructions;
+mod merlin;
 mod rom;
 mod shared;
 mod state;

@@ -119,6 +119,7 @@ pub(super) fn for_dialect(dialect: Dialect) -> &'static dyn Frontend {
         Dialect::Ca65 => &NativeFrontend { dotless: false },
         Dialect::Wla => &WlaFrontend,
         Dialect::Asar => &AsarFrontend,
+        Dialect::Merlin => &MerlinFrontend,
     }
 }
 
@@ -220,6 +221,27 @@ impl Frontend for AsarFrontend {
 
     fn struct_sizes(&self, lowerer: &Lowerer, key: &str) -> Option<(i64, i64)> {
         lowerer.asar_struct_sizes(key)
+    }
+}
+
+/// Merlin 32's syntax: each line is turned into native text (same line numbers), then read as usual.
+struct MerlinFrontend;
+
+impl Frontend for MerlinFrontend {
+    fn rules(&self) -> LowerRules {
+        LowerRules {
+            dotless_spelling: false,
+            ..NATIVE_RULES
+        }
+    }
+
+    fn read(&self, lowerer: &mut Lowerer, id: FileId, text: String, name: &str) {
+        let native = super::merlin::to_native(&text);
+        lowerer
+            .files
+            .push(SourceFile::new(name.to_string(), native.clone()));
+        let parsed = lowerer.cache.parse(&native);
+        lowerer.run(id, parsed.syntax(), parsed.errors, name);
     }
 }
 

@@ -1,4 +1,4 @@
-//! The asar and WLA-DX front ends on damaged input, end to end (lower, assemble, and for WLA-DX
+//! The asar, WLA-DX and Merlin front ends on damaged input, end to end (lower, assemble, and for WLA-DX
 //! the multi-file link as well): samples with a character changed, cut short or with junk put in.
 //! They may refuse; they may not panic or hang, and they must give the same answer twice.
 
@@ -90,6 +90,34 @@ _l: bra _l
 .ENDS
 ";
 
+const MERLIN: &str = concat!(
+    " ORG $8000\n",
+    "Five EQU 5\n",
+    "]V = 2\n",
+    "Twice MAC\n",
+    " LDA #]1\n",
+    " STA $10\n",
+    " <<<\n",
+    "Start\n",
+    " CLC\n",
+    " XCE\n",
+    " REP #$30\n",
+    " >>> Twice.Five\n",
+    " DB 1,2,Five\n",
+    " DW Start\n",
+    " ASC 'hi'\n",
+    " DUM $100\n",
+    "Dp DS 2\n",
+    " DEND\n",
+    " LUP 2\n",
+    " NOP\n",
+    " --^\n",
+    " DO 1\n",
+    " LDA ]V,X\n",
+    " FIN\n",
+    ":L BRA :L\n",
+);
+
 fn messages(dialect: Dialect, text: &str) -> Vec<String> {
     let mut loader = MemoryLoader::new();
     loader.insert("t.s", text.as_bytes());
@@ -163,6 +191,11 @@ fn damaged_wla_does_not_panic() {
 }
 
 #[test]
+fn damaged_merlin_does_not_panic() {
+    fuzz(Dialect::Merlin, MERLIN, 0x2545_f491_4f6c_dd1d);
+}
+
+#[test]
 fn regression_a_non_ascii_character_before_an_indexed_operand_does_not_panic() {
     // (Found by the fuzzer: a slice cut inside a multi-byte character.)
     let _ = run(Dialect::Wla, ".ORG 0\n lda (é),x\n lda é),x\n");
@@ -176,4 +209,10 @@ fn regression_a_negative_bank_count_is_an_error_not_a_huge_allocation() {
             .iter()
             .any(|m| m.contains("not a number of banks"))
     );
+}
+
+#[test]
+fn regression_a_non_ascii_string_delimiter_in_merlin_does_not_panic() {
+    // (Found by the fuzzer: the delimiter was taken to be one byte long.)
+    let _ = run(Dialect::Merlin, " ORG $8000\n ASC éab\n");
 }

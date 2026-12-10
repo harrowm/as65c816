@@ -91,6 +91,28 @@ impl Dialect {
                     default_origin: 0,
                 },
             },
+            Dialect::Merlin => Profile {
+                sizing: Sizing {
+                    track_widths: false,
+                    linear_widths: false,
+                    size_by_spelling: false,
+                    suffix_sets_immediate: true,
+                    oversize_is_error: false,
+                    named_data_wraps: true,
+                },
+                operands: Operands {
+                    per_literal_is_operand: false,
+                    literal_branch_is_displacement: false,
+                    negative_addresses_wrap: true,
+                },
+                placement: Placement {
+                    patch_rom: false,
+                    labels_split_bank: false,
+                    loose_code_is_free: false,
+                    late_conditionals: false,
+                    default_origin: 0,
+                },
+            },
             Dialect::Wla => Profile {
                 sizing: Sizing {
                     track_widths: true,

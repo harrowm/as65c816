@@ -159,7 +159,7 @@ impl Dialect {
     /// The operators of this dialect's expressions.
     pub fn expr_rules(self) -> ExprRules {
         match self {
-            Dialect::Native | Dialect::Ca65 => ExprRules {
+            Dialect::Native | Dialect::Ca65 | Dialect::Merlin => ExprRules {
                 binary: CA65_BINARY,
                 prefix: CA65_PREFIX,
             },
