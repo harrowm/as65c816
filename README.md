@@ -1,33 +1,120 @@
 # as65c816
 
-An assembler for the WDC 65C816 (and the 65C02 and NMOS 6502 it descends from), written in Rust.
+A fast, strict assembler for the 65C816, the CPU of the Super Nintendo and the Apple IIgs (and the
+65C02 and 6502 it descends from). One tool builds your ROM or load file, formats and disassembles
+your code, runs unit tests on it, and talks to your editor.
 
-* **It will not silently emit the wrong bytes.** An operand that does not fit, a branch that is out
-  of range, an instruction the chosen CPU does not have, an address that is not ROM: all errors.
-* **Immediate sizes follow the M and X flags, proved on every path.** The program is cut into
-  basic blocks and the widths of each block's entry are the join of all its predecessors (fall-through,
-  branches, jumps, calls and what a routine returns with). Where paths disagree or the width cannot be
-  known, an instruction that depends on it is an error (E0040), not a guess. See *Register widths*.
-* **Errors look like rustc's**, with the source line underlined.
-* **Tested against the real thing:** Klaus Dormann's 6502 functional test (6000 lines of macros and
-  conditionals) assembles to the same 64 KB image as `ca65`'s and passes on the emulator; every opcode in
-  every M/X width, random programs and label programs are compared byte-for-byte with `ca65`; the disassembler's output re-assembles to the
-  same bytes; the encoded programs are run on the [`m65c816`](https://crates.io/crates/m65c816)
-  emulator. gilyon's 256 KiB SNES CPU test ROM (68,000 lines) is byte-identical to `ca65` + `ld65`'s, with the
-  project's own `lorom.cfg` as the memory layout.
-* **Reads ca65's and asar's languages as well as its own**, so existing code can move over: libSFX's
-  Template builds to a ROM byte-identical to `ca65` + `ld65`, and asar's own test suite passes.
-* A disassembler, a formatter and a language server come with it.
+## Why use it
+
+**If you write SNES code**
+
+* **It stops the bugs that burn a weekend.** Whether `lda #1` is an 8- or 16-bit load depends on the
+  M and X flags, and getting it wrong assembles happily and crashes later. This assembler follows the
+  flags through every path of your program and makes it an error (E0040) when it cannot tell, instead
+  of guessing. A value that does not fit, a branch out of range, an instruction the CPU lacks: all
+  errors, never silently wrong bytes.
+* **Your existing code moves over.** It reads ca65, asar and WLA-DX source (`--dialect ca65|asar|wla`).
+  libSFX's template builds to a ROM byte-identical to `ca65` + `ld65`; asar's own test suite passes;
+  28 programs from WLA-DX's suite build byte for byte like `wla-65816` + `wlalink`.
+* **A complete SNES build in one command.** `--format snes --map lorom` writes the header and
+  checksum and pads the ROM; `--symbols` writes a bsnes symbol file; `.macpack snes` names the PPU,
+  CPU and DMA registers and gives you DMA, VRAM and screen helpers.
+* **The rest of the console's CPUs.** SPC700 (the audio chip) and Super FX code assemble too, in
+  the same file as your 65816 code.
+* **Unit-test your routines.** `.test` / `.expect` blocks run on a built-in CPU model
+  (`as65c816 test`), so a routine can be checked without a ROM, an emulator or a screenshot.
+
+**If you write Apple IIgs code**
+
+* **GS/OS load files straight out.** `--omf` writes an OMF load file (`.s16`) with relocations,
+  segments, compression and a stack segment: no separate linker or memory layout needed.
+* **The toolbox, ready to call.** `.macpack iigs` names the soft switches and Super Hi-Res memory and
+  gives `tool _TLStartUp`, `gsos GS_Open, params`, `push_word` and `push_long`.
+* **Worked examples.** `examples/` has Super Hi-Res programs (a rotating 3D cube, a rotozoomer, all 256
+  colours on screen) and a script that puts them on a ProDOS disk image for an emulator.
+
+**Either way**
+
+* **Errors you can read.** Messages look like rustc's, with the line underlined.
+* **Trusted because it is checked against the real tools.** Every opcode in every M/X width, random
+  programs, Klaus Dormann's 6502 functional test and gilyon's 256 KiB SNES CPU test ROM are compared
+  byte for byte with `ca65`/`ld65`, and the encoded programs are run on the
+  [`m65c816`](https://crates.io/crates/m65c816) emulator.
+* **Editor and tooling included:** a language server (`as65c816 lsp`), a formatter, a disassembler
+  whose output re-assembles to the same bytes, cycle counts, and unused-name warnings.
+* **A library as well as a program.** Use it from Rust to assemble in memory, patch a ROM, or build
+  your own tool (see *As a library*).
+
+## Quick start
 
 ```sh
 cargo install as65c816
 
 as65c816 build game.s                       # -> game.bin
 as65c816 build game.s --format snes --map lorom --title "MY GAME" --symbols game.sym
+as65c816 build prog.s --omf                 # Apple IIgs: prog.s16
 as65c816 disasm game.bin --origin '$8000' --annotate
 as65c816 fmt --write src/*.s
+as65c816 test game.s                        # run the .test blocks
 as65c816 lsp                                # the language server, on stdin/stdout
 ```
+
+A first program (`hello.s`):
+
+```asm
+.p816
+.org $8000
+reset:
+    clc
+    xce                 ; native mode
+    rep #$30            ; 16-bit A, X and Y
+    lda #$1234          ; assembled as a 16-bit load: the assembler knows A is 16 bits here
+    sta $7E0000
+loop:
+    bra loop
+```
+
+It assembles to `18 FB C2 30 A9 34 12 8F 00 00 7E 80 FE`: note `A9 34 12`, the 16-bit immediate.
+
+Coming from another assembler? `as65c816 build prog.asm --dialect asar` (or `ca65`, `wla`) reads
+your source as it is; see *Running ca65, asar and WLA-DX source*.
+
+## Installation
+
+* **From crates.io** (needs Rust 1.96 or later): `cargo install as65c816`.
+* **From source:** `git clone https://github.com/harrowm/as65c816 && cd as65c816 && cargo install --path .`
+* **As a Rust dependency:** `cargo add as65c816` (with `default-features = false` to drop the
+  command line).
+* **Editor support:** point your editor's language-server setting at `as65c816 lsp`.
+
+Check it worked with `as65c816 --version`.
+
+## How it is built
+
+Several input languages, one back end. Each language (the native syntax, ca65, asar, WLA-DX) has a
+front end that reads its text and turns it into the same list of statements; everything after that is
+shared.
+
+```
+source text --[front end per dialect]--> common statements --[one back end]--> bytes
+ native / ca65 / asar / WLA-DX            (lower.rs, Item)    layout, sizing,     bin / snes / ihex /
+                                                              linking, output     OMF / object files
+```
+
+* **Front ends** (`src/lower/`) read a dialect's quirks (macros, defines, sections, name rules) and
+  hand on plain statements. They never decide how bytes are laid out.
+* **The back end** (`asm.rs`, `widths.rs`, `output.rs`, ...) never asks which dialect it is. A dialect
+  gives it a `Profile` of switches (how operands are sized, whether it patches a ROM, how labels
+  split banks), grouped into `Sizing`, `Operands` and `Placement`.
+* **Checked by tests.** `tests/architecture.rs` fails the build if the back end starts testing the
+  dialect, and each dialect is held against its real tool (the corpora above).
+
+That is why a fix to instruction sizing or range checking helps every dialect at once, and why adding
+a language is a new front end rather than a new assembler: see
+[`docs/adding-a-dialect.md`](docs/adding-a-dialect.md). WLA-DX specifics are in
+[`docs/wla.md`](docs/wla.md).
+
+## Reference
 
 ## The source language
 
