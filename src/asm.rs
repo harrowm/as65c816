@@ -27,6 +27,7 @@ mod label_banks;
 mod late_if;
 mod patch;
 mod sections;
+mod target;
 use crate::object::{AddrSize, Ex, Export, Import, Object, Reloc, RelocKind, Section};
 use crate::opcodes_ext::Force;
 use crate::output::Image;
@@ -1127,24 +1128,14 @@ impl<'a> Pass<'a> {
         let mut advance = bytes.len() as i64;
         self.block_bytes += bytes.len();
         self.counters[0] += bytes.len() as i64;
-        if self.object {
-            self.secs[self.cur].bytes.extend_from_slice(bytes);
-        } else if self.sec.active() {
-            self.emit_banked(bytes, loc);
-            return;
-        } else if self.profile.placement.patch_rom {
-            advance += self.emit_patched(bytes, loc);
-        } else if self.last
-            && !self
-                .segment
-                .as_ref()
-                .is_some_and(|name| self.uninitialised.contains(name))
-        {
-            // An address past u32 cannot be placed: `place` refuses it as out of range.
-            let address = u32::try_from(self.pc - self.shift).unwrap_or(u32::MAX);
-            if let Err(e) = self.image.place(address, bytes) {
-                self.error("E0018", e.to_string(), loc);
+        match self.target() {
+            target::Target::Object => self.emit_object(bytes),
+            target::Target::Banked => {
+                self.emit_banked(bytes, loc);
+                return;
             }
+            target::Target::Patched => advance += self.emit_patched(bytes, loc),
+            target::Target::Flat => self.emit_flat(bytes, loc),
         }
         if self.last && !bytes.is_empty() {
             let address = u32::try_from(self.pc).unwrap_or(u32::MAX);
