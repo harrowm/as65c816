@@ -174,6 +174,8 @@ const SYNTAX: TextSyntax = TextSyntax {
 
 /// The struct being defined.
 pub(super) struct AsarStruct {
+    /// Where it was opened (for the error when it never closes).
+    opened: Loc,
     key: String,
     parent: Option<String>,
     base: i64,
@@ -447,7 +449,9 @@ impl Lowerer<'_> {
                 (name, None, base)
             };
             self.struct_label(ctx, line, &key, pos, current);
+            let opened = self.line_loc(ctx.id, line);
             self.asar.cur_struct = Some(AsarStruct {
+                opened,
                 key,
                 parent,
                 base: pos,
@@ -1901,9 +1905,9 @@ impl Lowerer<'_> {
 }
 
 impl Lowerer<'_> {
-    /// A `struct` has been opened and not closed.
-    pub(super) fn asar_struct_is_open(&self) -> bool {
-        self.asar.cur_struct.is_some()
+    /// Where a `struct` that has been opened and not closed was opened.
+    pub(super) fn asar_open_struct(&self) -> Option<Loc> {
+        self.asar.cur_struct.as_ref().map(|s| s.opened)
     }
 
     /// The memory map as far as reading has got.

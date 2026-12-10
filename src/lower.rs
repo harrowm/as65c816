@@ -551,6 +551,7 @@ fn lower_files(
         conds: Vec::new(),
         scope: String::new(),
         scope_path: Vec::new(),
+        scope_opened: Vec::new(),
         anon_scopes: 0,
         probes,
         cache,
@@ -671,15 +672,19 @@ fn lower_files(
             });
         }
     }
-    if !lowerer.scope_path.is_empty() {
+    if let Some(&opened) = lowerer.scope_opened.last() {
         lowerer.error(
             "E0003",
             "a `.proc` or `.scope` is never closed with `.endproc` or `.endscope`",
-            None,
+            Some(opened),
         );
     }
-    if lowerer.asar_struct_is_open() {
-        lowerer.error("E0003", "a `struct` is never closed with `endstruct`", None);
+    if let Some(opened) = lowerer.asar_open_struct() {
+        lowerer.error(
+            "E0003",
+            "a `struct` is never closed with `endstruct`",
+            Some(opened),
+        );
     }
     if !lowerer.warn_stack.is_empty() {
         lowerer.error("E0003", "`warnings push` without a `warnings pull`", None);
@@ -825,6 +830,8 @@ struct Lowerer<'a> {
     /// ca65's `.scope` and `.proc`: the names of the ones that are open, outermost first, and how
     /// many unnamed ones there have been.
     scope_path: Vec<String>,
+    /// Where each of the open ones was opened.
+    scope_opened: Vec<Loc>,
     anon_scopes: usize,
     /// Addresses found by the last round of assembling, for `.if` and friends that ask for `*`.
     probes: &'a HashMap<usize, i64>,
@@ -2825,6 +2832,7 @@ impl Lowerer<'_> {
                     format!("__scope{}", self.anon_scopes)
                 });
                 self.scope_path.push(part);
+                self.scope_opened.push(loc);
                 if name == ".proc" {
                     if let Some(label) = &label {
                         self.scope = label.clone(); // `@local` names belong to it
@@ -2834,6 +2842,7 @@ impl Lowerer<'_> {
                 None
             }
             ".endscope" | ".endproc" => {
+                self.scope_opened.pop();
                 if self.scope_path.pop().is_none() {
                     self.error(
                         "E0003",

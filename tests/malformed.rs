@@ -111,3 +111,36 @@ fn malformed_ca65_is_refused_with_a_message() {
         refused(Dialect::Ca65, body, says);
     }
 }
+
+#[test]
+fn an_unclosed_block_is_reported_where_it_was_opened() {
+    let cases = [
+        (Dialect::Ca65, "  nop\n.proc p\n  nop\n", "never closed"),
+        (Dialect::Ca65, "  nop\n.scope\n  nop\n", "never closed"),
+        (
+            Dialect::Asar,
+            "lorom\norg $8000\nnop\nstruct s $100\n",
+            "never closed",
+        ),
+    ];
+    for (dialect, source, says) in cases {
+        let mut loader = MemoryLoader::new();
+        loader.insert("t.s", source.as_bytes());
+        let mut sink = Diagnostics::new();
+        let mut options = Options::default();
+        options.dialect = dialect;
+        if dialect == Dialect::Asar {
+            options.rom = Some(vec![0u8; 0x8000]);
+        }
+        let assembly = assemble("t.s", &loader, &mut sink, &options);
+        let d = sink
+            .iter()
+            .find(|d| d.message.contains(says))
+            .unwrap_or_else(|| panic!("{source:?}: no `{says}`"));
+        let span = d.span.expect("the error has a place");
+        let resolved = as65c816::lower::resolve_span(&assembly.files, span);
+        let line = source[..resolved.start as usize].matches('\n').count() + 1;
+        let want = if dialect == Dialect::Asar { 4 } else { 2 };
+        assert_eq!(line, want, "{source:?}");
+    }
+}
