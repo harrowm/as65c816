@@ -329,8 +329,14 @@ impl Lowerer<'_> {
                 "banksize" => self.wla.group_size = n.unwrap_or(0) as u32,
                 "banks" => {
                     let size = self.wla.group_size;
-                    let count = n.unwrap_or(0) as usize;
-                    self.wla.bank_list.extend(std::iter::repeat_n(size, count));
+                    let count = n.unwrap_or(0);
+                    if !(0..=0xffff).contains(&count) {
+                        self.wla_error(id, line, format!("BANKS {count} is not a number of banks"));
+                    } else {
+                        let room = 0x1_0000 - self.wla.bank_list.len().min(0x1_0000);
+                        let count = (count as usize).min(room);
+                        self.wla.bank_list.extend(std::iter::repeat_n(size, count));
+                    }
                 }
                 ".endro" => {
                     self.wla.in_bank_map = false;
@@ -1146,7 +1152,7 @@ fn wla_instruction(stmt: &str) -> String {
     // `(expr),X` is an expression in parentheses indexed by X (there is no such indirect mode).
     let operand_trimmed = operand.trim_end();
     if operand_trimmed.len() > 3
-        && operand_trimmed[operand_trimmed.len() - 3..].eq_ignore_ascii_case("),x")
+        && operand_trimmed.as_bytes()[operand_trimmed.len() - 3..].eq_ignore_ascii_case(b"),x")
         && operand_trimmed.starts_with('(')
         && closes_first_paren(&operand_trimmed[..operand_trimmed.len() - 2])
     {
