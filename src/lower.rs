@@ -26,6 +26,7 @@ use m65c816_isa::opcodes::{Mnemonic, Mode};
 mod asar;
 pub(crate) mod ca65;
 mod frontend;
+mod shared;
 mod text;
 mod wla;
 mod wla_ascii;
@@ -547,18 +548,13 @@ pub(crate) fn lower(
         anon_count: 0,
         mute: 0,
         wla: wla::WlaState::default(),
+        shared: shared::SharedState::default(),
         asar: asar::AsarState {
-            anonymous: HashMap::new(),
-            anon_prefix: String::new(),
             defines: HashMap::new(),
             macros: HashMap::new(),
             functions: HashMap::new(),
             fill_pattern: vec![0],
             pad_pattern: vec![0],
-            math_pri: false,
-            math_round: false,
-            default_math_pri: false,
-            default_math_round_off: false,
             ns_list: Vec::new(),
             ns_nested: false,
             ns_saved: Vec::new(),
@@ -783,6 +779,8 @@ struct Cond {
 const MAX_EXPANSION_DEPTH: usize = 32;
 
 struct Lowerer<'a> {
+    /// What more than one front end keeps (see [`shared::SharedState`]).
+    shared: shared::SharedState,
     /// What only asar's dialect uses (see [`asar::AsarState`]).
     asar: asar::AsarState,
     /// What only WLA-DX's dialect uses (see [`wla::WlaState`]).
@@ -1025,9 +1023,9 @@ impl Lowerer<'_> {
                     .map(|t| t.text().to_string())
                     .filter(|t| t != ":")
                     .collect();
-                let count = self.asar.anonymous.entry(text.clone()).or_insert(0);
+                let count = self.shared.anonymous.entry(text.clone()).or_insert(0);
                 *count += 1;
-                let name = format!("\u{1}{}{text}{count}", self.asar.anon_prefix);
+                let name = format!("\u{1}{}{text}{count}", self.shared.anon_prefix);
                 self.known.insert(name.clone());
                 Some(Item::Label(name))
             }
@@ -3545,8 +3543,8 @@ impl Lowerer<'_> {
     /// line made them the default.
     pub(super) fn math_mode(&self) -> crate::expr::MathMode {
         crate::expr::MathMode {
-            pri: self.asar.math_pri || self.asar.default_math_pri,
-            truncate: self.asar.math_round && !self.asar.default_math_round_off,
+            pri: self.shared.math_pri || self.shared.default_math_pri,
+            truncate: self.shared.math_round && !self.shared.default_math_round_off,
         }
     }
 
@@ -3662,7 +3660,7 @@ impl Lowerer<'_> {
                     .filter_map(|e| e.into_token())
                     .map(|t| t.text().to_string())
                     .collect();
-                let defined = self.asar.anonymous.get(&text).copied().unwrap_or(0);
+                let defined = self.shared.anonymous.get(&text).copied().unwrap_or(0);
                 let n = if text.starts_with('+') {
                     defined + 1
                 } else {
@@ -3670,7 +3668,7 @@ impl Lowerer<'_> {
                 };
                 Some(Expr::Name(format!(
                     "\u{1}{}{text}{n}",
-                    self.asar.anon_prefix
+                    self.shared.anon_prefix
                 )))
             }
             NameRef if self.cache.dialect.has_namespaced_names() => {

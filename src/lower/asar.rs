@@ -8,11 +8,6 @@ use super::*;
 /// The state of asar's dialect while reading: its `!defines`, macros, functions, namespaces,
 /// structs, tables and so on. (Native syntax leaves all of it as it starts.)
 pub(super) struct AsarState {
-    /// asar's anonymous labels: how many of each (`+`, `--`, ...) have been defined so far.
-    pub(super) anonymous: HashMap<String, usize>,
-    /// A prefix for the names of anonymous labels: a WLA-DX macro that keeps its own sets them
-    /// apart from the caller's.
-    pub(super) anon_prefix: String,
     /// asar's `spcblock`s that are open: the CPU to go back to, and the label at the end.
     pub(super) spc_blocks: Vec<SpcBlock>,
     /// asar's `arch spc700-inline`, if that is the arch: the label at the end of the block now
@@ -26,11 +21,6 @@ pub(super) struct AsarState {
     /// asar's `fillbyte`/`fillword`/... and `padbyte`/...: the bytes `fill` and `pad` repeat.
     pub(super) fill_pattern: Vec<u8>,
     pub(super) pad_pattern: Vec<u8>,
-    /// asar's `math pri` and `math round` (and what `asar 1.90` makes the default).
-    pub(super) math_pri: bool,
-    pub(super) math_round: bool,
-    pub(super) default_math_pri: bool,
-    pub(super) default_math_round_off: bool,
     /// asar's namespaces (`namespace a`, nested or not), those `pushns` saved, and the last label
     /// at each depth of `.sub` labels.
     pub(super) ns_list: Vec<String>,
@@ -1097,8 +1087,8 @@ impl Lowerer<'_> {
                     }
                 };
                 match words.first().map(String::as_str) {
-                    Some("pri") if words.len() == 2 => self.asar.math_pri = on,
-                    Some("round") if words.len() == 2 => self.asar.math_round = on,
+                    Some("pri") if words.len() == 2 => self.shared.math_pri = on,
+                    Some("round") if words.len() == 2 => self.shared.math_round = on,
                     _ => self.error(
                         "E0003",
                         "`math` takes `pri` or `round`, then `on` or `off`",
@@ -1154,8 +1144,8 @@ impl Lowerer<'_> {
                     };
                     if major == Some(1) && new {
                         self.flush(ctx, current);
-                        self.asar.default_math_pri = true;
-                        self.asar.default_math_round_off = true;
+                        self.shared.default_math_pri = true;
+                        self.shared.default_math_round_off = true;
                     }
                 } else if word == "warnings" {
                     self.asar_warnings(&words, ctx, current, loc);
