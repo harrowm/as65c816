@@ -3,6 +3,7 @@
 //! `macro` and `%macro(...)` are carried out here; what is left is ordinary statements, which are
 //! parsed and lowered as usual.
 
+use super::frontend::Pseudo;
 use super::*;
 
 /// asar counts every nested statement (macro calls, loops, `:`-separated parts), not only macros.
@@ -2069,5 +2070,71 @@ impl Lowerer<'_> {
                 Some(opened),
             );
         }
+    }
+}
+
+impl Lowerer<'_> {
+    /// Is `name` one of the `!defines`?
+    pub(super) fn asar_text_defined(&self, name: &str) -> bool {
+        self.asar
+            .defines
+            .contains_key(name.trim().trim_start_matches('!'))
+    }
+
+    /// asar's pseudo-opcodes: `brk`, `cop` and `wdm` with no operand have the signature byte 0, and
+    /// `inx #3` is three `inx` (`asl #2` and the rest of them likewise).
+    pub(super) fn asar_pseudo_opcode(
+        &mut self,
+        mnemonic: Mnemonic,
+        mode: Option<Mode>,
+        suffix: Option<Force>,
+        operand: Operand,
+        loc: Loc,
+    ) -> Pseudo {
+        let operand = match operand {
+            Operand::None if matches!(mnemonic, Mnemonic::BRK | Mnemonic::COP | Mnemonic::WDM) => {
+                Operand::Immediate(Expr::Num {
+                    value: 0,
+                    digits: None,
+                })
+            }
+            other => other,
+        };
+        let Operand::Immediate(count) = &operand else {
+            return Pseudo::Plain(operand);
+        };
+        if !matches!(
+            mnemonic,
+            Mnemonic::INX
+                | Mnemonic::INY
+                | Mnemonic::DEX
+                | Mnemonic::DEY
+                | Mnemonic::ASL
+                | Mnemonic::LSR
+                | Mnemonic::ROL
+                | Mnemonic::ROR
+                | Mnemonic::NOP
+                | Mnemonic::INC
+                | Mnemonic::DEC
+        ) {
+            return Pseudo::Plain(operand);
+        }
+        let count = count.clone();
+        let Some(n) = self.known_value(&count, loc) else {
+            return Pseudo::Done(None);
+        };
+        let one = Item::Instr(Instr {
+            mnemonic,
+            mode,
+            suffix,
+            operand: Operand::None,
+        });
+        for _ in 1..n {
+            self.stmts.push(Stmt {
+                loc,
+                item: one.clone(),
+            });
+        }
+        Pseudo::Done((n > 0).then_some(one))
     }
 }

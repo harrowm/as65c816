@@ -52,21 +52,6 @@ impl Dialect {
         self != Dialect::Asar
     }
 
-    /// asar's pseudo-opcodes: `inx #3` is three `inx`, `asl #2`, and the long branches.
-    pub fn has_pseudo_opcodes(self) -> bool {
-        self == Dialect::Asar
-    }
-
-    /// `ifdef` / `if defined(...)` also see the text defines.
-    pub fn ifdef_sees_text_defines(self) -> bool {
-        self == Dialect::Asar
-    }
-
-    /// asar's functions that read files and the ROM (`filesize()`, `read1()`, `readfile1()` ...).
-    pub fn has_rom_functions(self) -> bool {
-        self == Dialect::Asar
-    }
-
     /// The differences in how a line is read into a syntax tree.
     pub fn parser_rules(self) -> ParserRules {
         let asar = self == Dialect::Asar;

@@ -2287,55 +2287,20 @@ impl Lowerer<'_> {
             {
                 Operand::Immediate(expr)
             }
-            // asar gives them the signature byte 0 when none is written.
-            Operand::None
-                if self.cache.dialect.has_pseudo_opcodes()
-                    && matches!(
-                        resolved.mnemonic,
-                        Mnemonic::BRK | Mnemonic::COP | Mnemonic::WDM
-                    ) =>
-            {
-                Operand::Immediate(Expr::Num {
-                    value: 0,
-                    digits: None,
-                })
-            }
             other => other,
         };
-        // asar's pseudo-opcodes: `inx #3` is three `inx`.
-        if self.cache.dialect.has_pseudo_opcodes()
-            && let Operand::Immediate(count) = &operand
-            && matches!(
-                resolved.mnemonic,
-                Mnemonic::INX
-                    | Mnemonic::INY
-                    | Mnemonic::DEX
-                    | Mnemonic::DEY
-                    | Mnemonic::ASL
-                    | Mnemonic::LSR
-                    | Mnemonic::ROL
-                    | Mnemonic::ROR
-                    | Mnemonic::NOP
-                    | Mnemonic::INC
-                    | Mnemonic::DEC
-            )
-        {
-            let count = count.clone();
-            let n = self.known_value(&count, loc)?;
-            let one = Item::Instr(Instr {
-                mnemonic: resolved.mnemonic,
-                mode: resolved.mode,
-                suffix,
-                operand: Operand::None,
-            });
-            for _ in 1..n {
-                self.stmts.push(Stmt {
-                    loc,
-                    item: one.clone(),
-                });
-            }
-            return (n > 0).then_some(one);
-        }
+        // A dialect may give the instruction a meaning of its own (asar's `inx #3`).
+        let operand = match frontend::for_dialect(self.cache.dialect).pseudo_opcode(
+            self,
+            resolved.mnemonic,
+            resolved.mode,
+            suffix,
+            operand,
+            loc,
+        ) {
+            frontend::Pseudo::Plain(operand) => operand,
+            frontend::Pseudo::Done(item) => return item,
+        };
         Some(Item::Instr(Instr {
             mnemonic: resolved.mnemonic,
             mode: resolved.mode,
@@ -3298,11 +3263,7 @@ impl Lowerer<'_> {
             ("defined", 1) => {
                 let wanted = text_of(self, &args[0])?;
                 let truth = self.known.contains(&self.scoped(&wanted))
-                    || (self.cache.dialect.ifdef_sees_text_defines()
-                        && self
-                            .asar
-                            .defines
-                            .contains_key(wanted.trim().trim_start_matches('!')));
+                    || frontend::for_dialect(self.cache.dialect).is_text_defined(self, &wanted);
                 number(i64::from(truth))
             }
             ("stringsequal" | "stringsequalnocase", 2) => {
@@ -3319,7 +3280,7 @@ impl Lowerer<'_> {
                 | "canreadfile2" | "canreadfile3" | "canreadfile4" | "canreadfile" | "filesize"
                 | "getfilestatus",
                 1..=3,
-            ) if self.cache.dialect.has_rom_functions() => {
+            ) if frontend::for_dialect(self.cache.dialect).reads_files() => {
                 let file = text_of(self, &args[0])?;
                 let mut numbers = Vec::new();
                 for a in &args[1..] {

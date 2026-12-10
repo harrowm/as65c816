@@ -33,6 +33,12 @@ const NATIVE_RULES: LowerRules = LowerRules {
     directive_prefix: ".",
 };
 
+/// What a dialect makes of an instruction it has its own meaning for.
+pub(super) enum Pseudo {
+    Plain(Operand),
+    Done(Option<Item>),
+}
+
 /// Reads a file of one dialect.
 pub(super) trait Frontend {
     /// The answers to the lowerer's questions about this language.
@@ -71,6 +77,30 @@ pub(super) trait Frontend {
     /// A function the program defined, as the text to put in its place.
     fn function_text(&self, _lowerer: &Lowerer, _name: &str, _args: &[String]) -> Option<String> {
         None
+    }
+
+    /// Is `name` a text define of this language (asar's `!name`)?
+    fn is_text_defined(&self, _lowerer: &Lowerer, _name: &str) -> bool {
+        false
+    }
+
+    /// The functions that read files and the ROM (`filesize()`, `readfile1()` ...) exist.
+    fn reads_files(&self) -> bool {
+        false
+    }
+
+    /// An instruction this dialect gives a meaning of its own: `Done` is the whole result,
+    /// `Plain` hands the operand back to be encoded as usual.
+    fn pseudo_opcode(
+        &self,
+        _lowerer: &mut Lowerer,
+        _mnemonic: Mnemonic,
+        _mode: Option<Mode>,
+        _suffix: Option<Force>,
+        operand: Operand,
+        _loc: Loc,
+    ) -> Pseudo {
+        Pseudo::Plain(operand)
     }
 
     /// `(size, size with extensions)` of the struct `key`.
@@ -131,6 +161,26 @@ impl Frontend for AsarFrontend {
 
     fn begin(&self, lowerer: &mut Lowerer) {
         lowerer.asar_begin();
+    }
+
+    fn is_text_defined(&self, lowerer: &Lowerer, name: &str) -> bool {
+        lowerer.asar_text_defined(name)
+    }
+
+    fn reads_files(&self) -> bool {
+        true
+    }
+
+    fn pseudo_opcode(
+        &self,
+        lowerer: &mut Lowerer,
+        mnemonic: Mnemonic,
+        mode: Option<Mode>,
+        suffix: Option<Force>,
+        operand: Operand,
+        loc: Loc,
+    ) -> Pseudo {
+        lowerer.asar_pseudo_opcode(mnemonic, mode, suffix, operand, loc)
     }
 
     fn finish(&self, lowerer: &mut Lowerer) {
