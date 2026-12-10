@@ -80,6 +80,12 @@ impl Labels {
         self.local_names.contains(word).then(|| self.local(word))
     }
 
+    /// A new object file: its scopes are not any of the earlier ones'.
+    pub(super) fn new_object(&mut self, id: usize) {
+        self.local_scope = id;
+        self.unnamed_scope = id;
+    }
+
     /// A new section: its `_labels` are its own.
     pub(super) fn new_local_scope(&mut self, id: usize) {
         self.local_scope = id;

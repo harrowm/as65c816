@@ -597,7 +597,7 @@ impl<'a> Parser<'a> {
     fn plain(&mut self) {
         let checkpoint = self.builder.checkpoint();
         let mut node = OperandPlain;
-        if matches!(self.peek(), Some(Lt | Bang | Gt)) {
+        if self.rules.size_prefixes && matches!(self.peek(), Some(Lt | Bang | Gt)) {
             self.start_at(checkpoint, OperandPlain);
             self.start(SizePrefix);
             self.bump();

@@ -92,10 +92,34 @@ impl Lowerer<'_> {
             return;
         }
         let value = if value.is_empty() { "0" } else { value };
-        match self.wla_quiet_value(id, line, value) {
+        // A number with a fraction is no integer constant: it is put in where it is used.
+        let fraction = value.contains('.')
+            && value
+                .chars()
+                .all(|c| c.is_ascii_digit() || c == '.' || c == '-')
+            && value.chars().any(|c| c.is_ascii_digit());
+        let quiet = if fraction {
+            None
+        } else {
+            self.wla_quiet_value(id, line, value)
+        };
+        match quiet {
             Some(known) => {
+                // (A name the link gave, or another file exported, is already a symbol.)
+                let given = self.consts.contains_key(name);
                 self.wla.text_defines.remove(name);
-                self.wla_plain(plain, line, &format!("{name} := {known}"));
+                // (What came before is read first, to see whether it used the name.)
+                if self.wla.if_depth == 0 {
+                    self.wla_flush(plain, current);
+                }
+                if !(given && self.consts.get(name) == Some(&known)) {
+                    self.wla_plain(plain, line, &format!("{name} := {known}"));
+                }
+                // Something used the name before it was defined: it was a symbol then, and is
+                // this value now.
+                if !given && self.used.contains(name) && !self.alias.contains_key(name) {
+                    self.wla_global(plain, line, name, &known.to_string());
+                }
                 // (Read now, so that an expression made from it before the next flush knows it.)
                 if self.wla.if_depth == 0 {
                     self.wla_flush(plain, current);

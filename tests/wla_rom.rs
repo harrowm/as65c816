@@ -663,3 +663,50 @@ fn align_is_the_last_alignment_asked_for_and_a_section_has_its_own() {
     // The code after the section is at 0x12 plus the section's 9 bytes.
     assert_eq!(r[0x1b], 8);
 }
+
+#[test]
+fn a_negative_address_wraps_to_the_width_of_the_operand() {
+    let r =
+        rom(".BANK 0 SLOT 0\n.ORG 0\n.SECTION \"s\" FORCE\nlda -2\nlda.w -2\nlda.l -2\n.ENDS\n");
+    assert_eq!(
+        &r[..9],
+        &[0xA5, 0xFE, 0xAD, 0xFE, 0xFF, 0xAF, 0xFE, 0xFF, 0xFF]
+    );
+}
+
+#[test]
+fn ds_takes_an_expression_with_spaces_and_lobyte_hibyte_are_functions() {
+    let r = rom(
+        ".BANK 0 SLOT 0\n.ORG 0\n.SECTION \"s\" FORCE\n.dsb 4, 1 + 2\n.db lobyte(0x1122), hibyte(0x1122)\n.db <$1020, >$1020\n.ENDS\n",
+    );
+    assert_eq!(&r[..10], &[3, 3, 3, 3, 0x22, 0x11, 0x20, 0x10, 0, 0]);
+}
+
+#[test]
+fn a_statement_with_open_parentheses_continues_on_the_next_line() {
+    let r = rom(
+        ".BANK 0 SLOT 0\n.ORG 0\n.SECTION \"s\" FORCE\n.function f(a,b) a+b\n.db 9 - f(1,\n   2)\n.db 1 +\n  1\n.ENDS\n",
+    );
+    assert_eq!(&r[..3], &[6, 2, 0]);
+}
+
+#[test]
+fn objects_given_together_share_exports_and_each_starts_with_eight_bit_registers() {
+    let mut loader = MemoryLoader::new();
+    loader.insert(
+        "a.s",
+        format!("{MAP}.BANK 0 SLOT 0\n.ORG 0\n.SECTION \"a\" FORCE\n.db LATER\n.ENDS\n").as_bytes(),
+    );
+    loader.insert("b.s", ".DEFINE LATER 7\n.EXPORT LATER\n".as_bytes());
+    let mut sink = Diagnostics::new();
+    let mut options = Options::default();
+    options.dialect = Dialect::Wla;
+    options.objects = vec!["b.s".to_string()];
+    let assembly = assemble("a.s", &loader, &mut sink, &options);
+    assert!(
+        sink.iter().all(|d| d.severity != Severity::Error),
+        "{:?}",
+        sink.iter().map(|d| d.message.clone()).collect::<Vec<_>>()
+    );
+    assert_eq!(assembly.rom.expect("a ROM")[0], 7);
+}

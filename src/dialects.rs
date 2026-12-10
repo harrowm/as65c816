@@ -103,7 +103,7 @@ impl Dialect {
     /// Native rules for floating point in an expression (`sin`, `pi`; results cut toward zero
     /// unless a whole number give or take rounding), in place of asar's.
     pub fn has_ca65_float_math(self) -> bool {
-        self.is_ca65_family()
+        self.is_ca65_family() || self == Dialect::Wla
     }
 
     /// The differences in how a line is read into a syntax tree.
@@ -116,6 +116,7 @@ impl Dialect {
             hash_labels: asar,
             colonless_labels: !asar,
             any_name_calls: asar,
+            size_prefixes: self != Dialect::Wla,
             expr: self.expr_rules(),
         }
     }
@@ -138,6 +139,9 @@ pub struct ParserRules {
     pub colonless_labels: bool,
     /// Any name followed by `(` in an expression is a call (asar's user functions).
     pub any_name_calls: bool,
+    /// A `<`, `>` or `!` in front of an operand forces its size (direct page, long, absolute); in
+    /// WLA-DX they are the low byte, high byte and `not` of an expression.
+    pub size_prefixes: bool,
     /// The operators of expressions: which there are, how tightly they bind and what they mean.
     pub expr: ExprRules,
 }
@@ -365,6 +369,9 @@ pub struct Profile {
     /// An `.if` that depends on an address (not known while reading) is decided by the assembler
     /// on each pass, instead of being an error.
     pub late_conditionals: bool,
+    /// A negative address as an operand is its two's complement in the width of the operand
+    /// (`lda -2` is `A5 FE`, `lda.w -2` is `AD FE FF`), not an error.
+    pub negative_addresses_wrap: bool,
     /// A data value with a name in it (an address the linker would cut to the width) is cut to
     /// the width of the data without an error; a bare number that does not fit is still one.
     pub named_data_wraps: bool,
@@ -387,6 +394,7 @@ impl Dialect {
                 labels_split_bank: false,
                 loose_code_is_free: false,
                 late_conditionals: false,
+                negative_addresses_wrap: false,
                 named_data_wraps: false,
                 default_origin: 0,
             },
@@ -401,6 +409,7 @@ impl Dialect {
                 labels_split_bank: true,
                 loose_code_is_free: true,
                 late_conditionals: true,
+                negative_addresses_wrap: true,
                 named_data_wraps: true,
                 default_origin: 0,
             },
@@ -415,6 +424,7 @@ impl Dialect {
                 labels_split_bank: false,
                 loose_code_is_free: false,
                 late_conditionals: false,
+                negative_addresses_wrap: false,
                 named_data_wraps: false,
                 default_origin: 0x8000,
             },

@@ -14,19 +14,12 @@ use std::process::Command;
 const EXPECTED_FAILURES: &[(&str, &str)] = &[
     (
         "base_test_4",
-        "several object files (out of scope: one program per build)",
-    ),
-    (
-        "calculation_test",
-        "several object files (out of scope: one program per build)",
+        "two object files: the ROM differs from byte 51 (base() across objects, not diagnosed)",
     ),
     (
         "function_test",
-        "several object files (out of scope: one program per build)",
-    ),
-    (
-        "sizeof_test",
-        "several object files (out of scope: one program per build)",
+        "builds; differs in about 25 bytes: floating point the linker works out (macro arguments \
+         such as 2.51*a, labels plus 1)",
     ),
 ];
 
@@ -105,15 +98,13 @@ fn real_rom(dir: &Path, work: &Path) -> Option<Vec<u8>> {
 /// The ROM this assembler makes, or why not.
 fn our_rom(work: &Path) -> Result<Vec<u8>, String> {
     let link = link_file(&work.join("linkfile"));
-    if link.objects.len() != 1 {
-        return Err("more than one object file".into());
-    }
-    let main = link.objects[0].replace(".o", ".s");
+    let sources: Vec<String> = link.objects.iter().map(|o| o.replace(".o", ".s")).collect();
     let out = work.join("ours.rom");
     let mut command = assert_cmd::Command::cargo_bin("as65c816").unwrap();
     command
         .current_dir(work)
-        .args(["build", &main, "--no-project", "--dialect", "wla"]);
+        .args(["build", "--no-project", "--dialect", "wla"])
+        .args(&sources);
     for (name, value) in &link.definitions {
         command.args(["-D", &format!("{name}={value}")]);
     }

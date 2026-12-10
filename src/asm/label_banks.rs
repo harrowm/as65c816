@@ -14,8 +14,15 @@ fn key(kind: &str, name: &str) -> String {
 }
 
 /// Define the extra symbols for a label at `pc` (a full address) in a slot of `slot` (start, size).
-pub(super) fn define(symbols: &mut HashMap<String, i64>, name: &str, pc: i64, slot: (i64, i64)) {
+pub(super) fn define(
+    symbols: &mut HashMap<String, i64>,
+    name: &str,
+    pc: i64,
+    slot: (i64, i64),
+    base: i64,
+) {
     symbols.insert(key("bank", name), pc >> 16);
+    symbols.insert(key("base", name), base);
     symbols.insert(key("slot", name), slot.0);
     symbols.insert(key("size", name), slot.1.max(1));
 }
@@ -31,7 +38,7 @@ pub(super) fn inherit(symbols: &mut HashMap<String, i64>, name: &str, expr: &Exp
     else {
         return;
     };
-    for kind in ["bank", "slot", "size"] {
+    for kind in ["bank", "base", "slot", "size"] {
         let value = symbols[&key(kind, from)];
         symbols.insert(key(kind, name), value);
     }
@@ -93,6 +100,18 @@ pub(super) fn rewrite(
                 None => Expr::Unary(UnOp::Bank, inner),
             }
         }
+        // `base(label)`: the `.BASE` that was in force where the label is.
+        Expr::Func(name, args) if name == "wla_base" && args.len() == 1 => {
+            let mut names = Vec::new();
+            args[0].names(&mut names);
+            match names
+                .into_iter()
+                .find(|n| symbols.contains_key(&key("base", n)))
+            {
+                Some(n) => Expr::Name(key("base", n)),
+                None => expr.clone(),
+            }
+        }
         Expr::Unary(op, e) => Expr::Unary(*op, again(e)),
         Expr::Binary(op, a, b) => Expr::Binary(*op, again(a), again(b)),
         Expr::Func(name, args) => Expr::Func(
@@ -131,9 +150,9 @@ mod tests {
     fn world() -> HashMap<String, i64> {
         let mut s = HashMap::new();
         s.insert("t".to_string(), 0x8010);
-        define(&mut s, "t", 0x22_8010, (0x8000, 0x8000));
+        define(&mut s, "t", 0x22_8010, (0x8000, 0x8000), 0);
         s.insert("ram".to_string(), 0);
-        define(&mut s, "ram", 0x9E_0000, (0, 0x8000));
+        define(&mut s, "ram", 0x9E_0000, (0, 0x8000), 0);
         s
     }
 

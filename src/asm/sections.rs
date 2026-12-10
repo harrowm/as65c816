@@ -264,6 +264,9 @@ impl Pass<'_> {
     pub(super) fn section_item(&mut self, item: &SectionItem, loc: Loc) {
         match item {
             SectionItem::Map(map) => {
+                // (Another object file of the program begins again: bank 0, offset 0.)
+                self.close_section();
+                (self.sec.bank, self.sec.org, self.sec.base) = (0, 0, 0);
                 self.sec.slot = map.default_slot;
                 self.sec.map = Some(map.clone());
                 if self.profile.loose_code_is_free {

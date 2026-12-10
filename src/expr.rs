@@ -105,6 +105,7 @@ fn pure_function(name: &str, a: &[i64]) -> Option<Result<i64, EvalError>> {
         ("max", 2) => Some(Ok(a[0].max(a[1]))),
         ("clamp", 3) => Some(Ok(a[0].clamp(a[1].min(a[2]), a[1].max(a[2])))),
         ("abs", 1) => Some(Ok(a[0].abs())),
+        ("sign", 1) => Some(Ok(a[0].signum())),
         ("not", 1) => Some(Ok(i64::from(a[0] == 0))),
         ("select", 3) => Some(Ok(if a[0] != 0 { a[1] } else { a[2] })),
         ("safediv", 3) => Some(Ok(if a[1] == 0 { a[2] } else { a[0] / a[1] })),
@@ -307,7 +308,8 @@ pub fn calls_float_function(text: &str) -> bool {
 /// The functions of the native syntax's floating point math (asar's, and a few more).
 const NATIVE_MATH: &[&str] = &[
     "sin", "cos", "tan", "asin", "acos", "atan", "arcsin", "arccos", "arctan", "log", "log2",
-    "log10", "sqrt", "pow", "round", "floor", "ceil",
+    "log10", "sqrt", "pow", "round", "floor", "ceil", "abs", "atan2", "sinh", "cosh", "tanh",
+    "min", "max", "sign", "clamp",
 ];
 
 pub fn calls_native_math(text: &str) -> bool {
@@ -322,11 +324,10 @@ pub fn is_native_call(name: &str) -> bool {
             name,
             "cycles"
                 | "cycles_max"
-                | "min"
-                | "max"
                 | "wla_slot"
                 | "wla_base"
                 | "wla_org"
+                | "wla_orga"
                 | "wla_accu"
                 | "wla_index"
                 | "wla_align"
@@ -501,9 +502,13 @@ pub fn eval_float_with(
                         .ok()?;
                     Some(if self.mode.truncate { v.trunc() } else { v })
                 }
-                c if c.is_ascii_alphabetic() => {
+                c if c.is_ascii_alphabetic() || c == b'_' => {
                     let start = self.i;
-                    while self.s.get(self.i).is_some_and(u8::is_ascii_alphanumeric) {
+                    while self
+                        .s
+                        .get(self.i)
+                        .is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'_')
+                    {
                         self.i += 1;
                     }
                     let name = std::str::from_utf8(&self.s[start..self.i]).ok()?;
@@ -536,6 +541,21 @@ pub fn eval_float_with(
                         ("floor", [x]) => Some(x.floor()),
                         ("ceil", [x]) => Some(x.ceil()),
                         ("sqrt", [x]) => Some(x.sqrt()),
+                        ("abs", [x]) => Some(x.abs()),
+                        ("sign", [x]) => Some(if *x > 0.0 {
+                            1.0
+                        } else if *x < 0.0 {
+                            -1.0
+                        } else {
+                            0.0
+                        }),
+                        ("clamp", [x, lo, hi]) => Some(x.max(lo.min(*hi)).min(lo.max(*hi))),
+                        ("min", [x, y]) => Some(x.min(*y)),
+                        ("max", [x, y]) => Some(x.max(*y)),
+                        ("atan2", [y, x]) => Some(y.atan2(*x)),
+                        ("sinh", [x]) => Some(x.sinh()),
+                        ("cosh", [x]) => Some(x.cosh()),
+                        ("tanh", [x]) => Some(x.tanh()),
                         ("pow", [x, y]) => Some(x.powf(*y)),
                         ("sin", [x]) => Some(x.sin()),
                         ("cos", [x]) => Some(x.cos()),

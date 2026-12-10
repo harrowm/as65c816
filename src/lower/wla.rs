@@ -69,14 +69,22 @@ pub(super) struct WlaState {
     pub(super) types: super::wla_types::Types,
     /// Inside a `.RAMSECTION`: data directives reserve space.
     pub(super) in_ram: bool,
-    /// The macro being read: its native name, its parameter names and the body so far.
     /// How many defines have been bound to a value the assembler gives (`.DEFINE w accu()`).
     pub(super) fresh_defines: usize,
     /// How many `.IF` blocks are open: the text is not read part by part inside one.
     pub(super) if_depth: usize,
     /// `.REPEAT` blocks being read, the innermost last.
     pub(super) repeats: Vec<Repeat>,
+    /// The macro being read: its name and what is known of it so far.
     pub(super) open_macro: Option<(String, super::wla_macro_text::Macro)>,
+    /// The defines that `.EXPORT` made visible to the other object files, by name.
+    pub(super) exports: HashMap<String, i64>,
+    /// Fractions the linker works out, which every object file sees.
+    pub(super) linked: HashMap<String, String>,
+    /// Exported names whose value names something defined later in the file.
+    pub(super) pending_exports: Vec<String>,
+    /// The names made symbols of the whole program in this object file.
+    pub(super) globals: HashSet<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -125,7 +133,7 @@ pub(super) struct Plain {
 impl Lowerer<'_> {
     pub(super) fn wla_file(&mut self, id: FileId, current: &str) {
         let text = self.files[id.0 as usize].text.clone();
-        let lines = logical_lines(&text, &SYNTAX);
+        let lines = super::wla_macro_text::join_function_lines(logical_lines(&text, &SYNTAX));
         let mut plain = Plain {
             name: self.files[id.0 as usize].name.clone(),
             id,
@@ -371,6 +379,23 @@ impl Lowerer<'_> {
                 return;
             }
         }
+        // `{expr}` (and `{%.1d{expr}}`) is worked out wherever it is.
+        let braced;
+        let raw = if raw.contains('{') {
+            let mut value = |e: &str| self.wla_quiet_value(id, line, e);
+            match super::wla_macro_text::replace_braces(raw, &mut value) {
+                Ok(text) => {
+                    braced = text;
+                    braced.as_str()
+                }
+                Err(message) => {
+                    self.wla_error(id, line, message);
+                    return;
+                }
+            }
+        } else {
+            raw
+        };
         // `.UNDEFINE NAME` names the define, so it is read before the defines are substituted.
         let lower = raw.to_ascii_lowercase();
         let word = lower.split_whitespace().next().unwrap_or("");
@@ -383,6 +408,11 @@ impl Lowerer<'_> {
             let name = raw.split_whitespace().nth(1).unwrap_or("");
             // (A numeric define is a native constant, which stays.)
             self.wla.text_defines.remove(name);
+            return;
+        }
+        // `.EXPORT NAME`: the name, not what it stands for.
+        if lower.starts_with(".export ") {
+            self.wla_export(plain, line, raw[".export ".len()..].trim());
             return;
         }
         // `.DEFINE NAME value`: the name is not itself replaced by what it stands for.
@@ -823,10 +853,7 @@ impl Lowerer<'_> {
                 self.wla_plain(plain, line, &format!("{native} {list}"));
             }
             "dsb" | "ds" => {
-                let parts: Vec<&str> = args
-                    .split(|c: char| c == ',' || c.is_whitespace())
-                    .filter(|p| !p.is_empty())
-                    .collect();
+                let parts = count_and_value(args);
                 match parts.as_slice() {
                     [n] => self.wla_plain(plain, line, &format!(".res {n}")),
                     [n, v] => self.wla_plain(plain, line, &format!(".res {n}, {v}")),
@@ -873,10 +900,7 @@ impl Lowerer<'_> {
                 }
             }
             "dsw" | "dsl" | "dsd" => {
-                let parts: Vec<&str> = args
-                    .split(|c: char| c == ',' || c.is_whitespace())
-                    .filter(|p| !p.is_empty())
-                    .collect();
+                let parts = count_and_value(args);
                 let native = match word {
                     "dsw" => ".word",
                     "dsl" => ".faraddr",
@@ -914,12 +938,12 @@ impl Lowerer<'_> {
             }
             "incbin" => self.wla_incbin(plain, line, args, current),
             "if" | "ifdef" | "ifndef" | "else" | "endif" => {
-                self.wla_plain(plain, line, stmt);
+                // `exists(NAME)` is true when the name is defined.
+                let text = stmt.replace("exists(", ".defined(");
+                self.wla_plain(plain, line, &text);
             }
             // Messages for the person at the terminal; they do not change the ROM.
             "print" | "printt" | "printv" => {}
-            // What is exported is visible to the linker; with one program there is none.
-            "export" => {}
             "accu" | "index" | "8bit" | "16bit" | "24bit" | "wdc" | "nowdc" => {
                 self.wla_width(plain, line, word, args, current);
             }
@@ -1083,24 +1107,48 @@ fn wla_instruction(stmt: &str) -> String {
     if word.contains('.') {
         return stmt.to_string();
     }
+    // A size on the operand (`$50.w`, `f(1).w + g(2).w`): the first goes on the mnemonic and all are
+    // taken out.
+    let mut suffix = None;
+    let mut rest = String::new();
     let bytes = operand.as_bytes();
-    for i in 0..bytes.len().saturating_sub(1) {
-        if bytes[i] == b'.'
+    let mut i = 0;
+    while i < bytes.len() {
+        let is_suffix = bytes[i] == b'.'
+            && i > 0
+            && i + 1 < bytes.len()
             && matches!(bytes[i + 1].to_ascii_lowercase(), b'b' | b'w' | b'l')
             && bytes
                 .get(i + 2)
                 .is_none_or(|c| !c.is_ascii_alphanumeric() && *c != b'_')
-            && i > 0
-            && (bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b')')
-        {
-            let suffix = operand[i + 1..i + 2].to_ascii_lowercase();
-            let mut rest = format!("{}{}", &operand[..i], &operand[i + 2..]);
-            // `(expr).w,X` is an expression in parentheses, not an indirect operand.
-            if bytes[i - 1] == b')' && closes_first_paren(&operand[..i]) {
-                rest = format!("0+{rest}");
+            && (bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b')');
+        if is_suffix {
+            let found = operand[i + 1..i + 2].to_ascii_lowercase();
+            if suffix.is_none() {
+                suffix = Some(found);
+                // `(expr).w,X` is an expression in parentheses, not an indirect operand.
+                if bytes[i - 1] == b')' && closes_first_paren(&operand[..i]) {
+                    rest = format!("0+{rest}");
+                }
             }
-            return format!("{word}.{suffix} {rest}");
+            i += 2;
+        } else {
+            let ch = operand[i..].chars().next().expect("in range");
+            rest.push(ch);
+            i += ch.len_utf8();
         }
+    }
+    if let Some(suffix) = suffix {
+        return format!("{word}.{suffix} {rest}");
+    }
+    // `(expr),X` is an expression in parentheses indexed by X (there is no such indirect mode).
+    let operand_trimmed = operand.trim_end();
+    if operand_trimmed.len() > 3
+        && operand_trimmed[operand_trimmed.len() - 3..].eq_ignore_ascii_case("),x")
+        && operand_trimmed.starts_with('(')
+        && closes_first_paren(&operand_trimmed[..operand_trimmed.len() - 2])
+    {
+        return format!("{word} 0+{operand_trimmed}");
     }
     stmt.to_string()
 }
@@ -1169,4 +1217,17 @@ fn string_text(text: &str) -> Option<String> {
     t.strip_prefix('"')
         .and_then(|t| t.strip_suffix('"'))
         .map(str::to_string)
+}
+
+/// The count and the value of `.DSB n, v` (or `.DSB n v`): split at a comma outside parentheses,
+/// else at the space between two words.
+fn count_and_value(args: &str) -> Vec<String> {
+    let parts = split_arguments(args);
+    if parts.len() == 1 {
+        let words: Vec<&str> = parts[0].split_whitespace().collect();
+        if words.len() == 2 {
+            return words.into_iter().map(str::to_string).collect();
+        }
+    }
+    parts
 }

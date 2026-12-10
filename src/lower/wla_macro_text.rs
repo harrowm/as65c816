@@ -300,6 +300,69 @@ fn render_named(a: &Arg) -> String {
     }
 }
 
+/// A statement whose parentheses are not closed goes on to the next lines; so does a `.FUNCTION`
+/// that ends with an operator. Joined, it is one line.
+pub(super) fn join_function_lines(lines: Vec<(usize, String)>) -> Vec<(usize, String)> {
+    // Open parentheses (outside a string) mean the statement goes on.
+    let depth = |text: &str| {
+        let mut quote = false;
+        let mut depth = 0i32;
+        for c in text.chars() {
+            match c {
+                '"' => quote = !quote,
+                '(' if !quote => depth += 1,
+                ')' if !quote => depth -= 1,
+                _ => {}
+            }
+        }
+        depth
+    };
+    // A line that ends with an operator, with an operand before it (`.db a +`, not `.dw -`, where
+    // the `-` is a label).
+    let ends_with_operator = |text: &str| {
+        let text = text.trim_end();
+        let Some(last) = text.split_whitespace().last() else {
+            return false;
+        };
+        let operator = |c: char| matches!(c, '+' | '-' | '*' | '/' | '|' | '&');
+        if !text.ends_with(operator) {
+            return false;
+        }
+        // A directive's operand goes on: some word between the directive and this operator is an
+        // operand (`bra +` and `-  .dw -` are not that).
+        let words: Vec<&str> = text.split_whitespace().collect();
+        words.first().is_some_and(|w| w.starts_with('.'))
+            && (!last.chars().all(operator)
+                || words[1..words.len() - 1]
+                    .iter()
+                    .any(|w| !w.chars().all(operator)))
+    };
+    let goes_on = |text: &str, function: bool| {
+        depth(text) > 0
+            || ends_with_operator(text)
+            || (function && text.trim_end().ends_with([',', '(']))
+    };
+    let mut out: Vec<(usize, String)> = Vec::new();
+    let mut joining: Option<bool> = None;
+    for (line, text) in lines {
+        if let Some(function) = joining
+            && let Some((_, last)) = out.last_mut()
+        {
+            last.push(' ');
+            last.push_str(text.trim());
+            joining = goes_on(last, function).then_some(function);
+            continue;
+        }
+        let function = text
+            .trim_start()
+            .to_ascii_lowercase()
+            .starts_with(".function");
+        joining = goes_on(&text, function).then_some(function);
+        out.push((line, text));
+    }
+    out
+}
+
 /// How much of its labels a macro keeps to itself.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Isolation {
@@ -366,7 +429,8 @@ pub(super) fn parse_header(text: &str) -> Result<(String, Macro), String> {
     Ok((name, mac))
 }
 
-/// `a{1+2}b` with each `{...}` worked out by `value` and written as a number.
+/// `a{1+2}b` with each `{...}` worked out by `value` and written as a number; `{%.2d{1+2}}` writes
+/// it with a printf-like format (`d`, `x`, `X`, a width, a `0` flag, a precision).
 pub(super) fn replace_braces(
     text: &str,
     value: &mut dyn FnMut(&str) -> Option<i64>,
@@ -389,18 +453,79 @@ pub(super) fn replace_braces(
             continue;
         }
         let inner = &rest[at + 1..];
-        let close = inner
-            .find('}')
-            .ok_or_else(|| "a `{` has no `}`".to_string())?;
-        let expr = &inner[..close];
-        match value(expr) {
-            Some(v) => out.push_str(&v.to_string()),
-            None => return Err(format!("`{{{expr}}}` is not a number known here")),
+        let close = matching_brace(inner).ok_or_else(|| "a `{` has no `}`".to_string())?;
+        let body = &inner[..close];
+        let (format, expr) = match body.strip_prefix('%') {
+            Some(spec) => {
+                let open = spec
+                    .find('{')
+                    .ok_or_else(|| "a format in `{}` needs a value in `{}`".to_string())?;
+                let expr = spec[open + 1..]
+                    .strip_suffix('}')
+                    .ok_or_else(|| "a format in `{}` needs a value in `{}`".to_string())?;
+                (Some(&spec[..open]), expr)
+            }
+            None => (None, body),
+        };
+        let number =
+            value(expr).ok_or_else(|| format!("`{{{body}}}` is not a number known here"))?;
+        match format {
+            Some(spec) => out.push_str(&format_number(spec, number)?),
+            None => out.push_str(&number.to_string()),
         }
         rest = &inner[close + 1..];
     }
     out.push_str(rest);
     Ok(out)
+}
+
+/// The index of the `}` that closes a brace opened just before `text`.
+fn matching_brace(text: &str) -> Option<usize> {
+    let mut depth = 0;
+    for (i, c) in text.char_indices() {
+        match c {
+            '{' => depth += 1,
+            '}' if depth == 0 => return Some(i),
+            '}' => depth -= 1,
+            _ => {}
+        }
+    }
+    None
+}
+
+/// `%[0][width][.precision](d|x|X)` applied to a number.
+fn format_number(spec: &str, number: i64) -> Result<String, String> {
+    let kind = spec
+        .chars()
+        .last()
+        .filter(|c| matches!(c, 'd' | 'x' | 'X'))
+        .ok_or_else(|| format!("`%{spec}` is not a number format"))?;
+    let flags = &spec[..spec.len() - 1];
+    let (width_part, precision) = match flags.split_once('.') {
+        Some((w, p)) => (w, p.parse::<usize>().ok()),
+        None => (flags, None),
+    };
+    let zero = width_part.starts_with('0');
+    let width = width_part.parse::<usize>().unwrap_or(0);
+    let mut digits = match kind {
+        'd' => number.unsigned_abs().to_string(),
+        'x' => format!("{:x}", number.unsigned_abs()),
+        _ => format!("{:X}", number.unsigned_abs()),
+    };
+    if let Some(p) = precision {
+        while digits.len() < p {
+            digits.insert(0, '0');
+        }
+    }
+    let sign = if number < 0 { "-" } else { "" };
+    let mut text = format!("{sign}{digits}");
+    while text.len() < width {
+        text.insert(
+            if zero { sign.len() } else { 0 },
+            if zero { '0' } else { ' ' },
+        );
+    }
+    Ok(text)
 }
 
 /// The text of a statement with the immediate markers taken out.
@@ -505,6 +630,46 @@ mod tests {
     }
 
     #[test]
+    fn a_statement_with_open_parentheses_goes_on_to_the_next_lines() {
+        let lines = vec![
+            (10, ".db a - f(1,".to_string()),
+            (11, "  2) +".to_string()),
+            (12, "  3".to_string()),
+            (13, ".dw -".to_string()),
+            (15, "-  .dw -".to_string()),
+            (14, "bra +".to_string()),
+            (1, ".db f(1,".to_string()),
+            (2, "  2)".to_string()),
+            (3, ".db \"(\"".to_string()),
+            (4, ".db 1 +".to_string()),
+        ];
+        let joined = join_function_lines(lines);
+        assert_eq!(joined[0].1, ".db a - f(1, 2) + 3");
+        assert_eq!(joined[1].1, ".dw -");
+        assert_eq!(joined[2].1, "-  .dw -");
+        assert_eq!(joined[3].1, "bra +");
+        assert_eq!(joined[4].1, ".db f(1, 2)");
+        assert_eq!(joined[5].1, ".db \"(\"");
+        assert_eq!(joined.len(), 7);
+    }
+
+    #[test]
+    fn a_function_that_goes_on_to_the_next_lines_is_one_line() {
+        let lines = vec![
+            (1, ".function f(a) g(a,".to_string()),
+            (2, "   1) +".to_string()),
+            (3, "   2".to_string()),
+            (4, "nop".to_string()),
+            (5, ".function h() 1".to_string()),
+        ];
+        let joined = join_function_lines(lines);
+        assert_eq!(joined.len(), 3);
+        assert_eq!(joined[0].1, ".function f(a) g(a, 1) + 2");
+        assert_eq!(joined[1], (4, "nop".to_string()));
+        assert_eq!(joined[2].0, 5);
+    }
+
+    #[test]
     fn headers_give_names_parameters_and_isolation() {
         let (n, m) = parse_header("t ARGS a, b").unwrap();
         assert_eq!(
@@ -522,6 +687,18 @@ mod tests {
         assert!(parse_header("").is_err());
         assert!(parse_header("x nonsense").is_err());
         assert!(parse_header("x(").is_err());
+    }
+
+    #[test]
+    fn formats_in_braces_write_numbers_like_printf() {
+        let mut value = |e: &str| e.parse::<i64>().ok();
+        assert_eq!(replace_braces("v{%.1d{1}}", &mut value).unwrap(), "v1");
+        assert_eq!(replace_braces("v{%.3d{7}}", &mut value).unwrap(), "v007");
+        assert_eq!(replace_braces("{%02x{10}}", &mut value).unwrap(), "0a");
+        assert_eq!(replace_braces("{%X{255}}", &mut value).unwrap(), "FF");
+        assert_eq!(replace_braces("{%4d{5}}", &mut value).unwrap(), "   5");
+        assert!(replace_braces("{%q{5}}", &mut value).is_err());
+        assert!(replace_braces("{%d}", &mut value).is_err());
     }
 
     #[test]

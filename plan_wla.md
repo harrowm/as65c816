@@ -550,3 +550,26 @@ Goal: every WLA-DX corpus program builds to the real ROM. Left: `operand_hint_te
   real tool treats the two differently (both probed). `min(`/`max(` are calls in the native parser
   (the evaluator already had them). Tests: 2 in `tests/wla_rom.rs`, 2 unit tests; `[definitions]`
   (`LATE 1`) is passed as `-D` by the corpus runner. `state_functions_test` off `EXPECTED_FAILURES`.
+
+* **X5 done in part (26 of 28 match; `calculation_test` and `sizeof_test` now match).** Several
+  object files are one build: `as65c816 build --dialect wla main.s other.s -D NAME=v`, or
+  `Options.objects` through the API. Each file is lowered with a fresh `WlaState` (`wla_object.rs`)
+  that keeps only the counters that make names unique, the exports and the link-time `-D` defines;
+  labels stay global; each object starts with 8-bit registers; a new `.MEMORYMAP` closes the section
+  and resets bank/org/base. Decisions:
+  * What the linker works out is worked out before the files that use it: files that place nothing
+    (no `.section`/`.db`...) are lowered first; an `.EXPORT` of a define that names something
+    defined later in its file is resolved when the file ends (`pending_exports`); a fraction
+    (`.DEFINE X = 5.51`, exported) is shared as text with every file (`exported_fractions`).
+  * A `.DEFINE` of a number with a fraction is text, never an integer constant; a define of a
+    name that was already a symbol is a global symbol made once (`wla_global`).
+  * `Profile::negative_addresses_wrap` (Wla): a negative operand is two's complement in the width
+    of the operand, as the real tool does. `ParserRules::size_prefixes` is off for Wla (`<`/`>` are
+    low/high byte operators there). `has_ca65_float_math` is true for Wla (usual priority).
+  * New text-level helpers: statements with open parentheses continue on the next line (a
+    directive ending in an operator too); `{expr}` and `{%.2d{expr}}` are worked out anywhere;
+    `substring("lit",a,b)`, `lobyte/hibyte`, `exists()`, `orga()`; `abs min max sign clamp atan2
+    sinh cosh tanh` in float math.
+  * Left in `EXPECTED_FAILURES`: `function_test` builds and is off in about 25 bytes (macro
+    arguments in floating point such as `2.51*a`, labels plus 1; the linker's float evaluation
+    differs from our compile-time one) and `base_test_4` (ROM differs from byte 51, not diagnosed).

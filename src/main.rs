@@ -190,6 +190,9 @@ fn parse_address(text: &str) -> Result<u32, String> {
 #[derive(Args)]
 struct BuildArgs {
     input: PathBuf,
+    /// More source files of the same program (WLA-DX: the other object files), read after the
+    /// first, each with its own macros and defines, into one layout.
+    more: Vec<PathBuf>,
     /// Where to write the result (default: the input with the format's extension).
     #[arg(short, long)]
     output: Option<PathBuf>,
@@ -661,6 +664,11 @@ fn assemble_args(args: &BuildArgs) -> Result<as65c816::asm::Assembly, ExitCode> 
         options.defines.retain(|(n, _)| n != name);
         options.defines.push((name.clone(), *value));
     }
+    options.objects = args
+        .more
+        .iter()
+        .map(|p| p.to_string_lossy().to_string())
+        .collect();
     if args.ca65_sizing {
         options.width_hints = false;
         options.bank_relative_labels = true;

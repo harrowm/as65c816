@@ -36,6 +36,7 @@ mod wla_labels;
 mod wla_macro;
 mod wla_macro_text;
 mod wla_math;
+mod wla_object;
 mod wla_size;
 mod wla_table;
 mod wla_types;
@@ -493,6 +494,7 @@ pub(crate) struct Lowered {
 /// Read `entry` and everything it includes. `defines` are `-D NAME=VALUE` constants.
 pub(crate) fn lower(
     entry: &str,
+    objects: &[String],
     loader: &dyn SourceLoader,
     sink: &mut dyn DiagnosticSink,
     defines: &[(String, i64)],
@@ -606,7 +608,42 @@ pub(crate) fn lower(
         );
         lowerer.stmts.push(Stmt { loc, item });
     }
-    lowerer.file(entry, None, None);
+    if !objects.is_empty() {
+        for name in std::iter::once(entry).chain(objects.iter().map(String::as_str)) {
+            if let Ok(loaded) = loader.load(name, None)
+                && let Ok(text) = String::from_utf8(loaded.bytes)
+            {
+                lowerer
+                    .wla
+                    .linked
+                    .extend(wla_object::exported_fractions(&text));
+            }
+        }
+        let linked = lowerer.wla.linked.clone();
+        lowerer.wla.text_defines.extend(linked);
+    }
+    // Files that only define things go first: what they export is known to the files that use it
+    // (the linker works those out before it places anything).
+    let mut order: Vec<&str> = std::iter::once(entry)
+        .chain(objects.iter().map(String::as_str))
+        .collect();
+    if !objects.is_empty() {
+        let places = |name: &str| {
+            loader.load(name, None).is_ok_and(|l| {
+                let text = String::from_utf8_lossy(&l.bytes).to_ascii_lowercase();
+                [".section", ".ramsection", ".db", ".dw", ".dl"]
+                    .iter()
+                    .any(|d| text.contains(d))
+            })
+        };
+        order.sort_by_key(|name| places(name));
+    }
+    for (i, name) in order.into_iter().enumerate() {
+        if i > 0 {
+            lowerer.next_object(defines);
+        }
+        lowerer.file(name, None, None);
+    }
     lowerer.asar_spc_finish();
     if lowerer.cache.auto_import {
         let names: Vec<(String, AddrSize)> = lowerer

@@ -176,11 +176,13 @@ impl Lowerer<'_> {
                         _ => size,
                     };
                 }
-                self.wla_plain(plain, line, &format!("_sizeof_{name} = {}", def.size));
+                let op = if def.size.num().is_some() { ":=" } else { "=" };
+                self.wla_plain(plain, line, &format!("_sizeof_{name} {op} {}", def.size));
                 // `struct.member` is the member's offset from the start of the struct.
                 for m in &def.members {
                     let full = self.wla_define_dotted(&format!("{name}.{}", m.name));
-                    self.wla_plain(plain, line, &format!("{full} = {}", m.offset));
+                    let op = if m.offset.num().is_some() { ":=" } else { "=" };
+                    self.wla_plain(plain, line, &format!("{full} {op} {}", m.offset));
                 }
                 self.wla.types.structs.insert(name, def);
             } else if let Some((members, added)) =
@@ -205,11 +207,11 @@ impl Lowerer<'_> {
                 }
                 for m in &members {
                     let name = self.wla_define_dotted(&m.name);
-                    let value = match &m.offset {
-                        Size::Num(o) => format!("{}", next + i64::from(*o)),
-                        sym => format!("{next}+{sym}"),
+                    let (op, value) = match &m.offset {
+                        Size::Num(o) => (":=", format!("{}", next + i64::from(*o))),
+                        sym => ("=", format!("{next}+{sym}")),
                     };
-                    self.wla_plain(plain, line, &format!("{name} = {value}"));
+                    self.wla_plain(plain, line, &format!("{name} {op} {value}"));
                 }
                 if !down {
                     next += size;

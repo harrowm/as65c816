@@ -14,6 +14,42 @@ impl Lowerer<'_> {
             };
             text = next;
         }
+        self.wla_substrings(text)
+    }
+
+    /// `substring("ABCDEFG", 2, 3)` is the string `"CDE"`: innermost first, so that the string
+    /// can itself be a `substring`.
+    fn wla_substrings(&self, mut text: String) -> String {
+        for _ in 0..16 {
+            let lower = text.to_ascii_lowercase();
+            let Some(at) = lower.find("substring(") else {
+                break;
+            };
+            let args_at = at + "substring(".len();
+            let Some(rest) = text[args_at..].strip_prefix('"') else {
+                break;
+            };
+            let Some(q) = rest.find('"') else { break };
+            let literal = &rest[..q];
+            let after = &rest[q + 1..];
+            let Some(close) = after.find(')') else { break };
+            let numbers: Vec<&str> = after[..close]
+                .trim_start()
+                .trim_start_matches(',')
+                .split(',')
+                .collect();
+            let mode = self.math_mode();
+            let value = |t: &str| crate::expr::eval_float(t.trim(), mode).map(|v| v as usize);
+            let [Some(start), Some(count)] = [
+                numbers.first().and_then(|t| value(t)),
+                numbers.get(1).and_then(|t| value(t)),
+            ] else {
+                break;
+            };
+            let cut: String = literal.chars().skip(start).take(count).collect();
+            let end = args_at + 1 + q + 1 + close + 1;
+            text = format!("{}\"{cut}\"{}", &text[..at], &text[end..]);
+        }
         text
     }
 
@@ -68,7 +104,21 @@ impl Lowerer<'_> {
                             let mut body = body.clone();
                             // Whole words only, so that a parameter `n` leaves `name` alone.
                             body = replace_words(&body, params, &args);
-                            return Some(format!("{}({body}){}", &text[..i], &text[close + 1..]));
+                            // (Straight after the mnemonic it is a value in parentheses, not an
+                            // indirect operand.)
+                            let head = &text[..i];
+                            let lead = if head.trim_end().len() < head.len()
+                                && head
+                                    .trim_end()
+                                    .chars()
+                                    .last()
+                                    .is_some_and(|c| c.is_ascii_alphanumeric())
+                            {
+                                "0+"
+                            } else {
+                                ""
+                            };
+                            return Some(format!("{head}{lead}({body}){}", &text[close + 1..]));
                         }
                     }
                 }
@@ -143,7 +193,8 @@ pub(super) fn split_arguments(args: &str) -> Vec<String> {
 /// `rest`, in any case and with spaces inside the parentheses: the name the native parser reads it
 /// by, and how much of the text it took.
 fn state_call(rest: &str) -> Option<(&'static str, usize)> {
-    const CALLS: [(&str, &str); 6] = [
+    const CALLS: [(&str, &str); 7] = [
+        ("orga", "wla_orga"),
         ("slot", "wla_slot"),
         ("base", "wla_base"),
         ("org", "wla_org"),
@@ -201,6 +252,21 @@ pub(super) fn replace_bank_calls(text: &str) -> String {
                 i += used;
                 continue;
             }
+            // `base(label)`: the base where the label is (`base()` is answered above).
+            if rest.starts_with("base(") {
+                out.push_str("wla_base(");
+                i += "base(".len();
+                continue;
+            }
+            // `lobyte(x)` and `hibyte(x)` are `<(x)` and `>(x)`.
+            if let Some((word, native)) = [("lobyte(", "<("), ("hibyte(", ">(")]
+                .into_iter()
+                .find(|(w, _)| rest.starts_with(w))
+            {
+                out.push_str(native);
+                i += word.len();
+                continue;
+            }
             let name = ["bankbyte(", "bank("]
                 .into_iter()
                 .find(|n| rest.starts_with(n));
@@ -245,6 +311,8 @@ mod tests {
         );
         assert_eq!(replace_bank_calls("bankbyte()"), ":*");
         assert_eq!(replace_bank_calls("bank(x)"), ":(x)");
+        assert_eq!(replace_bank_calls("lobyte(1)+HiByte(2)"), "<(1)+>(2)");
+        assert_eq!(replace_bank_calls("base(x)"), "wla_base(x)");
     }
 
     #[test]

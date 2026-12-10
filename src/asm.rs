@@ -75,6 +75,9 @@ pub struct Options {
     pub cpu: CpuLevel,
     /// Constants defined before the first line is read (`-D NAME=VALUE`).
     pub defines: Vec<(String, i64)>,
+    /// The other source files of a program made of several (WLA-DX's object files), after the
+    /// entry: read one after the other, each with state of its own, into one layout.
+    pub objects: Vec<String>,
     /// asar's `!name` text defines given before the first line (`-D name=text`).
     pub text_defines: Vec<(String, String)>,
     /// Where named segments (`.segment "CODE"`) go. Without one, `.segment` is an error.
@@ -123,6 +126,7 @@ impl Default for Options {
         Options {
             cpu: CpuLevel::W65C816,
             defines: Vec::new(),
+            objects: Vec::new(),
             text_defines: Vec::new(),
             layout: None,
             width_hints: true,
@@ -268,7 +272,15 @@ fn assemble_once(
     probes: &HashMap<usize, i64>,
     cache: &mut ParseCache,
 ) -> (Assembly, Option<HashMap<usize, i64>>) {
-    let lowered = lower(entry, loader, sink, &options.defines, probes, cache);
+    let lowered = lower(
+        entry,
+        &options.objects,
+        loader,
+        sink,
+        &options.defines,
+        probes,
+        cache,
+    );
     lay_out(entry, lowered, sink, options)
 }
 
@@ -886,6 +898,10 @@ impl<'a> Pass<'a> {
             ("wla_section_alignment", []) => return Some(Ok(self.sec.section_alignment())),
             _ => {}
         }
+        if let ("wla_orga", []) = (name, args) {
+            // The address of the slot offset: `org()` plus where the slot starts.
+            return Some(Ok(self.label_pc() & 0xFFFF));
+        }
         if let ("wla_org", []) = (name, args) {
             // The offset in the slot (what `.ORG n` takes), not the address.
             return Some(Ok(self.label_pc() - self.sec.slot_span().0));
@@ -1210,7 +1226,8 @@ impl<'a> Pass<'a> {
                 if self.profile.labels_split_bank {
                     self.define(name, self.pc & 0xFFFF, loc);
                     let slot = self.sec.slot_span();
-                    label_banks::define(&mut self.symbols, name, self.pc, slot);
+                    let base = i64::from(self.sec.slot_and_base().1);
+                    label_banks::define(&mut self.symbols, name, self.pc, slot, base);
                 } else {
                     self.define(name, self.pc, loc);
                 }
@@ -1238,7 +1255,8 @@ impl<'a> Pass<'a> {
                     if expr.uses_pc() {
                         // `name = * + 2` is an address here, like a label.
                         let slot = self.sec.slot_span();
-                        label_banks::define(&mut self.symbols, name, self.pc, slot);
+                        let base = i64::from(self.sec.slot_and_base().1);
+                        label_banks::define(&mut self.symbols, name, self.pc, slot, base);
                     } else {
                         label_banks::inherit(&mut self.symbols, name, expr);
                     }
@@ -1910,6 +1928,7 @@ impl<'a> Pass<'a> {
                 && expr.literal_digits().is_none()
                 && label_class.is_none(),
             code_bank: self.profile.size_by_spelling.then_some(self.pc >> 16),
+            wrap_negative: self.profile.negative_addresses_wrap,
         }
     }
 
@@ -2457,6 +2476,8 @@ struct Hints {
     prefer_abs: bool,
     /// asar: the bank the code is in; an address there needs only two bytes.
     code_bank: Option<i64>,
+    /// A negative value is its two's complement in the operand's width.
+    wrap_negative: bool,
 }
 
 /// Pick the smallest form in `list` that holds `value` (never below `floor`), promoting
@@ -2470,7 +2491,7 @@ fn sized(
     force: Option<Force>,
     floor: u8,
 ) -> Result<Chosen, Fail> {
-    if known && value < 0 && hints.fixed_class.is_none() {
+    if known && value < 0 && hints.fixed_class.is_none() && !hints.wrap_negative {
         return fail("E0012", format!("an address cannot be negative ({value})"));
     }
     if known && value > 0xFF_FFFF && hints.fixed_class.is_none() {
@@ -2479,12 +2500,18 @@ fn sized(
             format!("${value:X} is outside the 24-bit address space"),
         );
     }
+    // (How big a negative number is, when it wraps: by its magnitude.)
+    let size_value = if hints.wrap_negative && value < 0 {
+        -value
+    } else {
+        value
+    };
     let need = if let Some(class) = hints.fixed_class {
         // A forced size wins; the linker checks that the value fits.
         if force.is_some() { 0 } else { class }
-    } else if !known || value <= 0xFF {
+    } else if !known || size_value <= 0xFF {
         0
-    } else if value <= 0xFFFF
+    } else if size_value <= 0xFFFF
         || (hints.bank_relative && force != Some(Force::Long))
         || (hints.prefer_abs && hints.code_bank == Some(value >> 16))
     {
