@@ -604,36 +604,25 @@ pub(crate) fn lower(
         );
         lowerer.stmts.push(Stmt { loc, item });
     }
-    if !objects.is_empty() {
-        for name in std::iter::once(entry).chain(objects.iter().map(String::as_str)) {
-            if let Ok(loaded) = loader.load(name, None)
-                && let Ok(text) = String::from_utf8(loaded.bytes)
-            {
-                lowerer
-                    .wla
-                    .linked
-                    .extend(wla_object::exported_fractions(&text));
-            }
-        }
-        let linked = lowerer.wla.linked.clone();
-        lowerer.wla.text_defines.extend(linked);
-    }
-    // Files that only define things go first: what they export is known to the files that use it
-    // (the linker works those out before it places anything).
-    let mut order: Vec<&str> = std::iter::once(entry)
+    // The link is planned from the text of every file before any is read.
+    let names: Vec<&str> = std::iter::once(entry)
         .chain(objects.iter().map(String::as_str))
         .collect();
-    if !objects.is_empty() {
-        let places = |name: &str| {
-            loader.load(name, None).is_ok_and(|l| {
-                let text = String::from_utf8_lossy(&l.bytes).to_ascii_lowercase();
-                [".section", ".ramsection", ".db", ".dw", ".dl"]
-                    .iter()
-                    .any(|d| text.contains(d))
-            })
-        };
-        order.sort_by_key(|name| places(name));
-    }
+    let texts: Vec<String> = names
+        .iter()
+        .map(|name| {
+            loader
+                .load(name, None)
+                .ok()
+                .and_then(|l| String::from_utf8(l.bytes).ok())
+                .unwrap_or_default()
+        })
+        .collect();
+    let plan = wla_object::plan_link(&texts.iter().map(String::as_str).collect::<Vec<_>>());
+    lowerer.wla.linked.extend(plan.fractions);
+    let linked = lowerer.wla.linked.clone();
+    lowerer.wla.text_defines.extend(linked);
+    let order: Vec<&str> = plan.order.iter().map(|&i| names[i]).collect();
     for (i, name) in order.into_iter().enumerate() {
         if i > 0 {
             lowerer.next_object(defines);

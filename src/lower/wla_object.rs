@@ -88,6 +88,39 @@ impl Lowerer<'_> {
     }
 }
 
+/// What the linker works out from all the files before any of them is read: the order they are
+/// read in, and the exported numbers with a fraction.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct LinkPlan {
+    /// Indices into the files given, in reading order.
+    pub(super) order: Vec<usize>,
+    /// Every exported fraction, as `(name, text)`.
+    pub(super) fractions: Vec<(String, String)>,
+}
+
+/// Whether a file puts anything in the image (a section or data), rather than only defining.
+fn places_anything(source: &str) -> bool {
+    let text = source.to_ascii_lowercase();
+    [".section", ".ramsection", ".db", ".dw", ".dl"]
+        .iter()
+        .any(|d| text.contains(d))
+}
+
+/// Plan the link of `sources` (the text of each file, the entry first). Files that only define
+/// things are read first, so that what they export is known to the files that use it; otherwise
+/// the order given is kept. With a single file there is nothing to plan.
+pub(super) fn plan_link(sources: &[&str]) -> LinkPlan {
+    let mut order: Vec<usize> = (0..sources.len()).collect();
+    let mut fractions = Vec::new();
+    if sources.len() > 1 {
+        for text in sources {
+            fractions.extend(exported_fractions(text));
+        }
+        order.sort_by_key(|&i| places_anything(sources[i]));
+    }
+    LinkPlan { order, fractions }
+}
+
 /// The numbers with a fraction that a file defines and exports (`.DEFINE X = 5.51` and
 /// `.EXPORT X`): the linker works them out, so every file sees them as that number.
 pub(super) fn exported_fractions(source: &str) -> Vec<(String, String)> {
@@ -127,6 +160,18 @@ pub(super) fn exported_fractions(source: &str) -> Vec<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn files_that_only_define_are_read_first_and_the_rest_keep_their_order() {
+        let defs = ".define A = 1.5\n.export A\n";
+        let code = ".section \"s\" free\n.db 1\n.ends\n";
+        let plan = plan_link(&[code, code, defs]);
+        assert_eq!(plan.order, vec![2, 0, 1]);
+        assert_eq!(plan.fractions, vec![("A".to_string(), "1.5".to_string())]);
+        // One file: nothing to plan, nothing shared.
+        assert_eq!(plan_link(&[defs]).order, vec![0]);
+        assert!(plan_link(&[defs]).fractions.is_empty());
+    }
 
     #[test]
     fn exported_numbers_with_a_fraction_are_found() {
