@@ -70,7 +70,9 @@ pub fn disassemble_bytes(bytes: &[u8], options: &DisasmOptions) -> String {
         }
         let (text, _) = m65c816_isa::disasm::disassemble(
             |a| {
-                let i = (a.wrapping_sub(options.origin) & 0xFF_FFFF) as usize;
+                // The bytes of this instruction, by how far in they are: a program counter that
+                // wraps at the end of a bank (an instruction across $xxFFFF) still reads on.
+                let i = at + (a.wrapping_sub(address) & 0xFFFF) as usize;
                 bytes.get(i).copied().unwrap_or(0)
             },
             address,
@@ -87,16 +89,25 @@ pub fn disassemble_bytes(bytes: &[u8], options: &DisasmOptions) -> String {
         } else {
             let _ = writeln!(out, "    {text}");
         }
-        if options.track {
-            let (mnemonic, _) = OPCODES[usize::from(opcode)];
-            if matches!(mnemonic, Mnemonic::REP | Mnemonic::SEP) {
-                let set = mnemonic == Mnemonic::SEP;
-                let mask = bytes[at + 1];
+        let (mnemonic, _) = OPCODES[usize::from(opcode)];
+        if matches!(mnemonic, Mnemonic::REP | Mnemonic::SEP) {
+            let set = mnemonic == Mnemonic::SEP;
+            let mask = bytes[at + 1];
+            if options.track {
                 if mask & 0x20 != 0 {
                     m8 = set;
                 }
                 if mask & 0x10 != 0 {
                     x8 = set;
+                }
+            } else {
+                // The widths are held fixed here, but the assembler follows `rep` and `sep`: say
+                // again what they are, so that the text assembles to the same bytes.
+                if mask & 0x20 != 0 {
+                    out.push_str(if m8 { ".a8\n" } else { ".a16\n" });
+                }
+                if mask & 0x10 != 0 {
+                    out.push_str(if x8 { ".i8\n" } else { ".i16\n" });
                 }
             }
         }

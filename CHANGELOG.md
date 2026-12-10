@@ -3,6 +3,7 @@
 ## Unreleased
 
 - **Library API change:** `Options` is grouped by concern: `options.language` (`dialect`, `arch`, `cpu`, `dotless`, `rom_directives`, `profile`), `options.inputs` (`defines`, `text_defines`, `objects`, `rom`), `options.linking` (`layout`, `object`, `auto_import`, `bank_relative_labels`) and `options.checks` (`width_hints`, `linear_widths`, `warn_unused`). The command line is unchanged.
+- Disassembler: an instruction across the end of a bank (`mvp` at `$00FFFE`) read its operand from the wrong place; and with width tracking off (`--no-track`), a `rep`/`sep` in the code made the text assemble to different bytes (the widths are now said again after it).
 - Internals: the common lowerer asks the front end (`Frontend` hooks) instead of naming asar; `numeric.rs` owns how fractions become whole numbers; `lower/expansion.rs` shares argument splitting and the macro nesting limit (WLA-DX's "calls itself too deeply" is now "is nested more than 32 deep"); `dialects.rs` is a module directory.
 
 ## 0.5.0
