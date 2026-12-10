@@ -12,6 +12,12 @@ const ASAR_MAX_NESTING: usize = 64;
 /// The state of asar's dialect while reading: its `!defines`, macros, functions, namespaces,
 /// structs, tables and so on. (Native syntax leaves all of it as it starts.)
 pub(super) struct AsarState {
+    /// The extra arguments (`...`) of the macros being run.
+    pub(super) macro_rest: Vec<Vec<String>>,
+    /// `warnings push` without `pull` yet.
+    pub(super) warn_stack: Vec<Vec<String>>,
+    /// The warnings that are switched off now.
+    pub(super) warn_off: Vec<String>,
     /// asar's `spcblock`s that are open: the CPU to go back to, and the label at the end.
     pub(super) spc_blocks: Vec<SpcBlock>,
     /// asar's `arch spc700-inline`, if that is the arch: the label at the end of the block now
@@ -402,8 +408,8 @@ impl Lowerer<'_> {
         self.flush(ctx, current);
         let loc = self.line_loc(ctx.id, line);
         let name = format!("{}{name}", self.asar_prefix());
-        self.consts.insert(name.clone(), value);
-        self.known.insert(name.clone());
+        self.names.consts.insert(name.clone(), value);
+        self.names.known.insert(name.clone());
         let item = Item::Assign(
             name,
             Expr::Num {
@@ -1205,7 +1211,7 @@ impl Lowerer<'_> {
                     }
                 };
                 let name = self.asar_define_label(label.trim(), false, false);
-                self.known.insert(name.clone());
+                self.names.known.insert(name.clone());
                 for item in [
                     Item::Rom(RomItem::PushPc),
                     Item::Rom(RomItem::FreeSpace {
@@ -1402,7 +1408,7 @@ impl Lowerer<'_> {
             let text = self.macro_text(&stmt, &def.params, &args, &rest);
             body.extend(statements_of(&text).into_iter().map(|s| (line, s)));
         }
-        self.macro_rest.push(rest);
+        self.asar.macro_rest.push(rest);
         let file = def.file.clone();
         if file != current {
             // Its file names are relative to its own file.
@@ -1413,7 +1419,7 @@ impl Lowerer<'_> {
             self.exec(ctx, &body, &file, depth + 1);
         }
         self.flush(ctx, &file); // its labels are made before the `.sub` context is put back
-        self.macro_rest.pop();
+        self.asar.macro_rest.pop();
         self.asar.sublabels = saved_sublabels;
     }
 
@@ -1426,7 +1432,7 @@ impl Lowerer<'_> {
         line: usize,
         current: &str,
     ) -> Option<String> {
-        if !text.contains('<') || self.macro_rest.is_empty() {
+        if !text.contains('<') || self.asar.macro_rest.is_empty() {
             return None;
         }
         let mut out = String::new();
@@ -1441,7 +1447,7 @@ impl Lowerer<'_> {
             let value = self
                 .asar_eval(ctx.id, line, &index)
                 .and_then(|i| usize::try_from(i).ok())
-                .and_then(|i| self.macro_rest.last().and_then(|r| r.get(i).cloned()));
+                .and_then(|i| self.asar.macro_rest.last().and_then(|r| r.get(i).cloned()));
             out.push_str(&text[at..open]);
             match value {
                 Some(v) => {
@@ -1466,7 +1472,7 @@ impl Lowerer<'_> {
             let value = self
                 .asar_eval(ctx.id, line, &index)
                 .and_then(|i| usize::try_from(i).ok())
-                .and_then(|i| self.macro_rest.last().and_then(|r| r.get(i).cloned()));
+                .and_then(|i| self.asar.macro_rest.last().and_then(|r| r.get(i).cloned()));
             result.push_str(&value.unwrap_or(index));
             rest = &rest[close + 1..];
             changed = true;
@@ -1551,8 +1557,8 @@ impl Lowerer<'_> {
             Box::new(Expr::Name(end.clone())),
             Box::new(Expr::Name(start.clone())),
         );
-        self.known.insert(start.clone());
-        self.known.insert(end.clone());
+        self.names.known.insert(start.clone());
+        self.names.known.insert(end.clone());
         let word = |e| Item::Data {
             width: 2,
             items: vec![DataItem::Value(e)],
@@ -1638,9 +1644,9 @@ impl Lowerer<'_> {
             }
         };
         match words.first().map(String::as_str) {
-            Some("push") => self.warn_stack.push(self.warn_off.clone()),
-            Some("pull") => match self.warn_stack.pop() {
-                Some(off) => self.warn_off = off,
+            Some("push") => self.asar.warn_stack.push(self.asar.warn_off.clone()),
+            Some("pull") => match self.asar.warn_stack.pop() {
+                Some(off) => self.asar.warn_off = off,
                 None => self.error(
                     "E0003",
                     "`warnings pull` without a `warnings push`",
@@ -1649,20 +1655,20 @@ impl Lowerer<'_> {
             },
             Some("disable") => {
                 let n = name(words.get(1));
-                if !self.warn_off.contains(&n) {
-                    self.warn_off.push(n);
+                if !self.asar.warn_off.contains(&n) {
+                    self.asar.warn_off.push(n);
                 }
             }
             Some("enable") => {
                 let n = name(words.get(1));
-                self.warn_off.retain(|w| *w != n);
+                self.asar.warn_off.retain(|w| *w != n);
             }
             _ => return,
         }
         self.flush(ctx, current);
         self.stmts.push(Stmt {
             loc,
-            item: Item::Warnings(self.warn_off.clone()),
+            item: Item::Warnings(self.asar.warn_off.clone()),
         });
     }
 
@@ -1772,7 +1778,9 @@ impl Lowerer<'_> {
         let inner = format!(":SPCBLOCK:_{}", self.asar_prefix());
         self.asar.ns_list = vec![inner.strip_suffix('_').unwrap_or(&inner).to_string()];
         self.asar.ns_nested = false;
-        self.asar.spc_blocks.push((self.arch, end, loc, outer));
+        self.asar
+            .spc_blocks
+            .push((self.machine.arch, end, loc, outer));
         self.set_arch(Arch::Spc700);
     }
 
@@ -2030,7 +2038,7 @@ impl Lowerer<'_> {
             .filter_map(|e| e.into_token())
             .any(|t| t.kind() == SyntaxKind::Hash);
         let name = self.asar_define_label(words.last()?, global, plain);
-        self.known.insert(name.clone());
+        self.names.known.insert(name.clone());
         Some(Item::Label(name))
     }
 

@@ -5,7 +5,7 @@ use super::*;
 impl Lowerer<'_> {
     /// From here on the instructions are for `arch`.
     pub(super) fn set_arch(&mut self, arch: Arch) {
-        self.arch = arch;
+        self.machine.arch = arch;
         self.cache.raw = arch != Arch::W65816;
     }
 
@@ -37,13 +37,14 @@ impl Lowerer<'_> {
             .find(|c| c.kind() == SyntaxKind::OperandRaw)
             .map(|c| c.text().to_string())
             .unwrap_or_default();
-        let templates = match crate::arch::encode(self.arch, mnemonic, suffix, operand.trim()) {
-            Ok(templates) => templates,
-            Err(message) => {
-                self.error("E0014", message, Some(loc));
-                return None;
-            }
-        };
+        let templates =
+            match crate::arch::encode(self.machine.arch, mnemonic, suffix, operand.trim()) {
+                Ok(templates) => templates,
+                Err(message) => {
+                    self.error("E0014", message, Some(loc));
+                    return None;
+                }
+            };
         let mut candidates = Vec::new();
         for template in templates {
             let mut fields = Vec::new();
@@ -102,10 +103,10 @@ impl Lowerer<'_> {
             return;
         };
         if bits & 0x20 != 0 {
-            self.asize = up;
+            self.machine.asize = up;
         }
         if bits & 0x10 != 0 {
-            self.isize = up;
+            self.machine.isize = up;
         }
     }
 
@@ -117,7 +118,7 @@ impl Lowerer<'_> {
             self.invoke(name.text(), args, loc);
             return None;
         }
-        if self.arch != Arch::W65816 {
+        if self.machine.arch != Arch::W65816 {
             return self.other_cpu(node, name.text(), loc);
         }
         let Some(resolved) = names::lookup(name.text()) else {

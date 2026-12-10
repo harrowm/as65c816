@@ -75,7 +75,7 @@ impl Lowerer<'_> {
             }
             ("defined", 1) => {
                 let wanted = text_of(self, &args[0])?;
-                let truth = self.known.contains(&self.scoped(&wanted))
+                let truth = self.names.known.contains(&self.scoped(&wanted))
                     || frontend::for_dialect(self.cache.dialect).is_text_defined(self, &wanted);
                 number(i64::from(truth))
             }
@@ -268,8 +268,8 @@ impl Lowerer<'_> {
                     .map(|t| t.text().to_string())
                     .collect();
                 let name = self.scoped(&whole);
-                let name = self.alias.get(&name).cloned().unwrap_or(name);
-                self.consts.get(&name).map(|v| *v as f64)
+                let name = self.names.alias.get(&name).cloned().unwrap_or(name);
+                self.names.consts.get(&name).map(|v| *v as f64)
             }
             Paren => self.float_tree(&node.children().next()?),
             Unary => {
@@ -417,15 +417,15 @@ impl Lowerer<'_> {
                 }
                 let name = self.scoped(&whole);
                 let name = self.in_scope_ref(&name);
-                let name = self.alias.get(&name).cloned().unwrap_or(name);
+                let name = self.names.alias.get(&name).cloned().unwrap_or(name);
                 for part in name.split('\u{2}') {
-                    self.used.insert(part.to_string());
+                    self.names.used.insert(part.to_string());
                 }
                 if self.cache.auto_import
                     && !matches!(name.to_ascii_lowercase().as_str(), "a" | "x" | "y" | "s")
-                    && self.referenced_set.insert(name.clone())
+                    && self.names.referenced_set.insert(name.clone())
                 {
-                    self.referenced.push(name.clone());
+                    self.names.referenced.push(name.clone());
                 }
                 Some(Expr::Name(name))
             }

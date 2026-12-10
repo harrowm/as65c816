@@ -32,6 +32,7 @@ mod expressions;
 mod frontend;
 mod instructions;
 mod shared;
+mod state;
 mod text;
 mod wla;
 mod wla_ascii;
@@ -550,54 +551,35 @@ fn lower_files(
     cache.raw = cache.arch != Arch::W65816;
     let rules = frontend::for_dialect(cache.dialect).rules();
     let mut lowerer = Lowerer {
-        arch: cache.arch,
+        scopes: state::Scopes::default(),
+        names: state::Names::default(),
+        machine: state::Machine::new(cache.arch),
         loader,
         sink,
         files: Vec::new(),
         stmts: Vec::new(),
         errors: 0,
         stack: Vec::new(),
-        consts: HashMap::new(),
-        known: HashSet::new(),
         macros: HashMap::new(),
         conds: cond::CondStack::default(),
-        scope: String::new(),
-        scope_path: Vec::new(),
-        scope_opened: Vec::new(),
-        anon_scopes: 0,
         probes,
         cache,
         probe_count: 0,
-        mutables: HashMap::new(),
-        alias: HashMap::new(),
-        eq_aliases: HashSet::new(),
         expansions: 0,
         expansion_depth: 0,
         once: HashSet::new(),
-        cpu: CpuLevel::W65C816,
         ended: false,
-        used: HashSet::new(),
-        asize: 8,
-        isize: 8,
         in_macpack: false,
-        segment: None,
-        cpu_stack: Vec::new(),
-        seg_stack: Vec::new(),
-        macro_rest: Vec::new(),
-        warn_stack: Vec::new(),
-        warn_off: Vec::new(),
-        referenced: Vec::new(),
-        referenced_set: HashSet::new(),
-        ca_defines: Rc::new(HashMap::new()),
         exit_macro: false,
-        outer_scopes: Vec::new(),
-        no_cpu: false,
-        anon_count: 0,
+        ca65: ca65::Ca65State::default(),
         mute: 0,
         wla: wla::WlaState::default(),
         rules,
         shared: shared::SharedState::default(),
         asar: asar::AsarState {
+            macro_rest: Vec::new(),
+            warn_stack: Vec::new(),
+            warn_off: Vec::new(),
             defines: HashMap::new(),
             macros: HashMap::new(),
             functions: HashMap::new(),
@@ -621,8 +603,8 @@ fn lower_files(
     };
     frontend::for_dialect(lowerer.cache.dialect).begin(&mut lowerer);
     for (name, value) in defines {
-        lowerer.consts.insert(name.clone(), *value);
-        lowerer.known.insert(name.clone());
+        lowerer.names.consts.insert(name.clone(), *value);
+        lowerer.names.known.insert(name.clone());
         // Entry is loaded first, so it will be file 0 (used only to locate a duplicate-define error).
         let loc = Loc {
             file: FileId(0),
@@ -652,9 +634,10 @@ fn lower_files(
     found.files.push(lowerer.finish_object());
     if lowerer.cache.auto_import {
         let names: Vec<(String, AddrSize)> = lowerer
+            .names
             .referenced
             .iter()
-            .filter(|n| !lowerer.known.contains(*n) && !lowerer.consts.contains_key(*n))
+            .filter(|n| !lowerer.names.known.contains(*n) && !lowerer.names.consts.contains_key(*n))
             .map(|n| (n.clone(), AddrSize::Absolute))
             .collect();
         if !names.is_empty() {
@@ -671,7 +654,7 @@ fn lower_files(
             });
         }
     }
-    if let Some(&opened) = lowerer.scope_opened.last() {
+    if let Some(&opened) = lowerer.scopes.scope_opened.last() {
         lowerer.error(
             "E0003",
             "a `.proc` or `.scope` is never closed with `.endproc` or `.endscope`",
@@ -679,7 +662,7 @@ fn lower_files(
         );
     }
     frontend::for_dialect(lowerer.cache.dialect).finish(&mut lowerer);
-    if !lowerer.warn_stack.is_empty() {
+    if !lowerer.asar.warn_stack.is_empty() {
         lowerer.error("E0003", "`warnings push` without a `warnings pull`", None);
     }
     (
@@ -786,6 +769,12 @@ struct Collect {
 struct Lowerer<'a> {
     /// What the front end answers about its language.
     rules: frontend::LowerRules,
+    /// Where the reading is: the scope names are made in (`.proc`, namespaces, macros).
+    scopes: state::Scopes,
+    /// The names: what each is worth now, which are known, and which were used.
+    names: state::Names,
+    /// The CPU and segment the code is for, as the program has set them.
+    machine: state::Machine,
     /// What more than one front end keeps (see [`shared::SharedState`]).
     shared: shared::SharedState,
     /// What only asar's dialect uses (see [`asar::AsarState`]).
@@ -799,69 +788,24 @@ struct Lowerer<'a> {
     errors: usize,
     /// The names of the files being included, outermost first.
     stack: Vec<String>,
-    /// Constants known while reading (`-D`, and `=` equates that need no labels): what `.if` can see.
-    consts: HashMap<String, i64>,
-    /// Every name defined so far (for `.ifdef`).
-    known: HashSet<String>,
     macros: HashMap<String, Rc<MacroDef>>,
     conds: cond::CondStack,
-    /// The scope of `@local` names: the last global label, plus a suffix inside macro expansions.
-    scope: String,
-    /// ca65's `.scope` and `.proc`: the names of the ones that are open, outermost first, and how
-    /// many unnamed ones there have been.
-    scope_path: Vec<String>,
-    /// Where each of the open ones was opened.
-    scope_opened: Vec<Loc>,
-    anon_scopes: usize,
     /// Addresses found by the last round of assembling, for `.if` and friends that ask for `*`.
     probes: &'a HashMap<usize, i64>,
     cache: &'a mut ParseCache,
     probe_count: usize,
-    /// Symbols that can be set again (`name .set v`, `name := v`): how many times so far.
-    /// Each setting is its own symbol (`name#1`, `name#2`), and `alias` says which one a name means now.
-    mutables: HashMap<String, usize>,
-    alias: HashMap<String, String>,
-    /// Words made to mean `=` by `.define word =`, as in `carry equ 1`.
-    eq_aliases: HashSet<String>,
     expansions: usize,
     expansion_depth: usize,
-    /// The CPU the instructions are for (`arch`).
-    arch: Arch,
     /// Files that said `includeonce`.
     once: HashSet<String>,
-    /// The CPU and segment now, and those saved by `.pushcpu` and `.pushseg`.
-    cpu: CpuLevel,
     /// `.end` has been read.
     ended: bool,
-    /// Names used in an expression so far (what `.referenced` asks).
-    used: HashSet<String>,
-    /// The register widths as ca65 follows them while reading: 8 or 16.
-    asize: i64,
-    isize: i64,
     /// A `.macpack` is being read.
     in_macpack: bool,
-    segment: Option<String>,
-    cpu_stack: Vec<CpuLevel>,
-    seg_stack: Vec<Option<String>>,
-    /// The extra arguments (`...`) of the macros being run.
-    macro_rest: Vec<Vec<String>>,
-    /// `warnings push` without `pull` yet.
-    warn_stack: Vec<Vec<String>>,
-    /// The warnings that are switched off now.
-    warn_off: Vec<String>,
-    /// Every name an expression used, in the order first used (for `auto_import`).
-    referenced: Vec<String>,
-    referenced_set: HashSet<String>,
-    /// ca65's `.define`s.
-    ca_defines: ca65::Defines,
+    /// What only ca65's dialect uses (see [`ca65::Ca65State`]).
+    ca65: ca65::Ca65State,
     /// `.exitmacro` was read: the rest of this expansion is skipped.
     exit_macro: bool,
-    /// The scopes macros were called in (see `scoped`).
-    outer_scopes: Vec<String>,
-    /// ca65's `.setcpu "none"`: macros may be named like instructions.
-    no_cpu: bool,
-    /// ca65's unnamed labels (`:`) defined so far.
-    anon_count: usize,
     /// Errors are not reported while this is above 0.
     mute: u32,
 }
@@ -1035,7 +979,7 @@ impl Lowerer<'_> {
                 let count = self.shared.anonymous.entry(text.clone()).or_insert(0);
                 *count += 1;
                 let name = format!("\u{1}{}{text}{count}", self.shared.anon_prefix);
-                self.known.insert(name.clone());
+                self.names.known.insert(name.clone());
                 Some(Item::Label(name))
             }
             SyntaxKind::Label => frontend::for_dialect(self.cache.dialect).label(self, node),
@@ -1060,8 +1004,8 @@ impl Lowerer<'_> {
                 let item = self.directive(node, loc, current);
                 // What `.pushcpu` and `.pushseg` will save.
                 match &item {
-                    Some(Item::Cpu(level)) => self.cpu = *level,
-                    Some(Item::Segment(name)) => self.segment = Some(name.clone()),
+                    Some(Item::Cpu(level)) => self.machine.cpu = *level,
+                    Some(Item::Segment(name)) => self.machine.segment = Some(name.clone()),
                     _ => {}
                 }
                 item
@@ -1081,7 +1025,7 @@ impl Lowerer<'_> {
     ) -> Option<Item> {
         let value = self.expr(value, loc)?;
         if mutable {
-            if self.known.contains(&name) && !self.mutables.contains_key(&name) {
+            if self.names.known.contains(&name) && !self.names.mutables.contains_key(&name) {
                 self.error(
                     "E0010",
                     format!("`{name}` is already defined, so it cannot be set again"),
@@ -1091,22 +1035,22 @@ impl Lowerer<'_> {
             }
             // The value has to be known now: what a later `.if` sees is the value at that point.
             let known = self.known_value(&value, loc)?;
-            let count = self.mutables.entry(name.clone()).or_insert(0);
+            let count = self.names.mutables.entry(name.clone()).or_insert(0);
             *count += 1;
             let internal = format!("{name}#{count}");
-            self.consts.insert(internal.clone(), known);
-            self.known.insert(name.clone());
-            self.known.insert(internal.clone());
-            self.alias.insert(name, internal.clone());
+            self.names.consts.insert(internal.clone(), known);
+            self.names.known.insert(name.clone());
+            self.names.known.insert(internal.clone());
+            self.names.alias.insert(name, internal.clone());
             let value = Expr::Num {
                 value: known,
                 digits: None,
             };
             return Some(Item::Assign(internal, value));
         }
-        self.known.insert(name.clone());
+        self.names.known.insert(name.clone());
         let env = Env {
-            symbols: &self.consts,
+            symbols: &self.names.consts,
             pc: 0,
             lenient: false,
             funcs: None,
@@ -1115,7 +1059,7 @@ impl Lowerer<'_> {
         if !value.uses_pc()
             && let Ok(known) = value.eval(&env, &mut false)
         {
-            self.consts.insert(name.clone(), known);
+            self.names.consts.insert(name.clone(), known);
         }
         Some(Item::Assign(name, value))
     }
@@ -1130,7 +1074,9 @@ impl Lowerer<'_> {
             .collect();
         match words.as_slice() {
             [name, op] if name.kind() == SyntaxKind::Ident && op.kind() == SyntaxKind::Eq => {
-                self.eq_aliases.insert(name.text().to_ascii_lowercase());
+                self.names
+                    .eq_aliases
+                    .insert(name.text().to_ascii_lowercase());
             }
             _ => self.error(
                 "E0003",
@@ -1146,10 +1092,10 @@ impl Lowerer<'_> {
         if let Some(bare) = name.strip_prefix("::") {
             return bare.to_string();
         }
-        if self.scope_path.is_empty() || name.starts_with('@') || name.contains('\u{1}') {
+        if self.scopes.scope_path.is_empty() || name.starts_with('@') || name.contains('\u{1}') {
             return name.to_string();
         }
-        format!("{}::{name}", self.scope_path.join("::"))
+        format!("{}::{name}", self.scopes.scope_path.join("::"))
     }
 
     /// What a name used now may mean: in the innermost `.scope`, in the one around it, and so on out
@@ -1159,17 +1105,17 @@ impl Lowerer<'_> {
         if let Some(bare) = name.strip_prefix("::") {
             return bare.to_string();
         }
-        if self.scope_path.is_empty() || name.starts_with('@') || name.contains('\u{1}') {
+        if self.scopes.scope_path.is_empty() || name.starts_with('@') || name.contains('\u{1}') {
             return name.to_string();
         }
-        let mut candidates: Vec<String> = (1..=self.scope_path.len())
+        let mut candidates: Vec<String> = (1..=self.scopes.scope_path.len())
             .rev()
-            .map(|k| format!("{}::{name}", self.scope_path[..k].join("::")))
+            .map(|k| format!("{}::{name}", self.scopes.scope_path[..k].join("::")))
             .collect();
         candidates.push(name.to_string());
         if let Some(found) = candidates
             .iter()
-            .find(|c| self.known.contains(*c) || self.alias.contains_key(*c))
+            .find(|c| self.names.known.contains(*c) || self.names.alias.contains_key(*c))
         {
             return found.clone();
         }
@@ -1182,12 +1128,12 @@ impl Lowerer<'_> {
         if let Some(rest) = name.strip_prefix("@__outer")
             && let Some((k, bare)) = rest.split_once('_')
             && let Ok(k) = k.parse::<usize>()
-            && let Some(scope) = self.outer_scopes.get(k)
+            && let Some(scope) = self.scopes.outer_scopes.get(k)
         {
             return format!("{scope}@{bare}");
         }
         if name.starts_with('@') {
-            format!("{}{}", self.scope, name)
+            format!("{}{}", self.scopes.scope, name)
         } else {
             name.to_string()
         }
@@ -1387,8 +1333,11 @@ impl Lowerer<'_> {
             }
             if let (Some(label), Some(instr)) = (&label, &item)
                 && instr.kind() == SyntaxKind::Instruction
-                && first_significant(instr)
-                    .is_some_and(|w| self.eq_aliases.contains(&w.text().to_ascii_lowercase()))
+                && first_significant(instr).is_some_and(|w| {
+                    self.names
+                        .eq_aliases
+                        .contains(&w.text().to_ascii_lowercase())
+                })
             {
                 let loc = Loc {
                     file: id,
@@ -1537,7 +1486,7 @@ impl Lowerer<'_> {
                     let bare = piece.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
                     match piece {
                         "" => {}
-                        _ if bare && !self.arch.has_mnemonic(piece) => {
+                        _ if bare && !self.machine.arch.has_mnemonic(piece) => {
                             out.push_str(&format!("{piece}:\n"));
                         }
                         _ => out.push_str(&format!(" {piece}\n")),
@@ -1645,8 +1594,8 @@ impl Lowerer<'_> {
     }
 
     fn define_const(&mut self, name: &str, value: i64, loc: Loc) {
-        self.known.insert(name.to_string());
-        self.consts.insert(name.to_string(), value);
+        self.names.known.insert(name.to_string());
+        self.names.consts.insert(name.to_string(), value);
         let item = Item::Assign(
             name.to_string(),
             Expr::Num {
@@ -1678,7 +1627,7 @@ impl Lowerer<'_> {
         let mapper = self.rom_mapper();
         let funcs = move |name: &str, args: &[i64]| crate::rom::function(mapper, &rom, name, args);
         let env = Env {
-            symbols: &self.consts,
+            symbols: &self.names.consts,
             pc,
             lenient: false,
             funcs: Some(&funcs),
@@ -1705,7 +1654,7 @@ impl Lowerer<'_> {
             let size = other
                 .as_deref()
                 .map(str::trim)
-                .and_then(|o| self.consts.get(&format!("{o}::size")).copied());
+                .and_then(|o| self.names.consts.get(&format!("{o}::size")).copied());
             if size.is_none() {
                 self.error("E0003", "`.tag` needs the name of a struct", Some(loc));
             }
@@ -1766,7 +1715,7 @@ impl Lowerer<'_> {
             return Some(Self::discarded(true, loc));
         };
         let name = names.remove(0);
-        if names::lookup(&name).is_some() && !self.no_cpu {
+        if names::lookup(&name).is_some() && !self.machine.no_cpu {
             // A package may offer a name that is an instruction here (`bge`): the instruction does
             // the same, so it is the one that stays.
             if self.in_macpack {
@@ -1843,7 +1792,7 @@ impl Lowerer<'_> {
         let expr = self.expr(node?, loc)?;
         let pc = self.read_time_pc(&expr, loc);
         let env = Env {
-            symbols: &self.consts,
+            symbols: &self.names.consts,
             pc,
             lenient: false,
             funcs: None,
@@ -1874,7 +1823,7 @@ impl Lowerer<'_> {
         let expr = self.expr(node?, loc)?;
         let pc = self.read_time_pc(&expr, loc);
         let env = Env {
-            symbols: &self.consts,
+            symbols: &self.names.consts,
             pc,
             lenient: false,
             funcs: None,
@@ -1906,9 +1855,9 @@ impl Lowerer<'_> {
                 } else if name.starts_with(".ifp") {
                     // Is this the CPU now? (The 6502 family this assembler does not have are never.)
                     match name {
-                        ".ifp02" => self.cpu == CpuLevel::Nmos6502,
-                        ".ifpc02" | ".ifpsc02" => self.cpu == CpuLevel::Cmos65C02,
-                        ".ifp816" => self.cpu == CpuLevel::W65C816,
+                        ".ifp02" => self.machine.cpu == CpuLevel::Nmos6502,
+                        ".ifpc02" | ".ifpsc02" => self.machine.cpu == CpuLevel::Cmos65C02,
+                        ".ifp816" => self.machine.cpu == CpuLevel::W65C816,
                         _ => false,
                     }
                 } else if name == ".if" {
@@ -1932,7 +1881,7 @@ impl Lowerer<'_> {
                         .as_ref()
                         .filter(|a| a.kind() == SyntaxKind::NameRef)
                         .and_then(first_significant)
-                        .map(|t| self.known.contains(&self.scoped(t.text())));
+                        .map(|t| self.names.known.contains(&self.scoped(t.text())));
                     match defined {
                         Some(d) => d == (name == ".ifdef"),
                         None => {
@@ -2061,8 +2010,8 @@ impl Lowerer<'_> {
         }
         // A `@local` name in an argument means the caller's, not one inside the macro.
         if self.rules.native_macro_rules && args.iter().any(|a| a.contains('@')) {
-            let k = self.outer_scopes.len();
-            self.outer_scopes.push(self.scope.clone());
+            let k = self.scopes.outer_scopes.len();
+            self.scopes.outer_scopes.push(self.scopes.scope.clone());
             for arg in &mut args {
                 if arg.contains('@') {
                     *arg = lex(arg)
@@ -2117,13 +2066,13 @@ impl Lowerer<'_> {
         let id = FileId(u32::try_from(self.files.len()).unwrap_or(u32::MAX));
         self.files.push(SourceFile::new(name.clone(), text.clone()));
         let parsed = self.cache.parse(&text);
-        let outer_scope = self.scope.clone();
-        self.scope = format!("{outer_scope}~{}", self.expansions);
+        let outer_scope = self.scopes.scope.clone();
+        self.scopes.scope = format!("{outer_scope}~{}", self.expansions);
         self.expansions += 1;
         self.expansion_depth += 1;
         self.run(id, parsed.syntax(), parsed.errors, &name);
         self.expansion_depth -= 1;
-        self.scope = outer_scope;
+        self.scopes.scope = outer_scope;
     }
 
     // --- instructions ---
@@ -2139,11 +2088,11 @@ impl Lowerer<'_> {
         let name = first_significant(node)?.text().to_string();
         let qualified = self.in_scope(&name);
         if !name.starts_with('@') && !name.starts_with("__anon") {
-            self.scope = qualified.clone(); // `@local` names belong to the last global label
+            self.scopes.scope = qualified.clone(); // `@local` names belong to the last global label
         }
         let name = self.scoped(&name);
         let name = self.in_scope(&name);
-        self.known.insert(name.clone());
+        self.names.known.insert(name.clone());
         Some(Item::Label(name))
     }
 }

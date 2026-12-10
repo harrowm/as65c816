@@ -197,26 +197,26 @@ impl Lowerer<'_> {
                 }
                 let label = given.as_ref().map(|g| {
                     let qualified = self.in_scope(g);
-                    self.known.insert(qualified.clone());
+                    self.names.known.insert(qualified.clone());
                     qualified
                 });
                 let part = given.unwrap_or_else(|| {
-                    self.anon_scopes += 1;
-                    format!("__scope{}", self.anon_scopes)
+                    self.scopes.anon_scopes += 1;
+                    format!("__scope{}", self.scopes.anon_scopes)
                 });
-                self.scope_path.push(part);
-                self.scope_opened.push(loc);
+                self.scopes.scope_path.push(part);
+                self.scopes.scope_opened.push(loc);
                 if name == ".proc" {
                     if let Some(label) = &label {
-                        self.scope = label.clone(); // `@local` names belong to it
+                        self.scopes.scope = label.clone(); // `@local` names belong to it
                     }
                     return label.map(Item::Label);
                 }
                 None
             }
             ".endscope" | ".endproc" => {
-                self.scope_opened.pop();
-                if self.scope_path.pop().is_none() {
+                self.scopes.scope_opened.pop();
+                if self.scopes.scope_path.pop().is_none() {
                     self.error(
                         "E0003",
                         format!("`{name}` without a `{}`", name.replace("end", "")),
@@ -300,10 +300,10 @@ impl Lowerer<'_> {
             ".reloc" => None,
             ".a8" | ".a16" | ".i8" | ".i16" => {
                 match name.as_str() {
-                    ".a8" => self.asize = 8,
-                    ".a16" => self.asize = 16,
-                    ".i8" => self.isize = 8,
-                    _ => self.isize = 16,
+                    ".a8" => self.machine.asize = 8,
+                    ".a16" => self.machine.asize = 16,
+                    ".i8" => self.machine.isize = 8,
+                    _ => self.machine.isize = 16,
                 }
                 Some(Item::Width(match name.as_str() {
                     ".a8" => WidthChange::A8,
@@ -322,8 +322,8 @@ impl Lowerer<'_> {
             ".setcpu" => {
                 let cpu = self.string_arg(&args[0], loc, "a CPU name in quotes")?;
                 // `.setcpu "none"`: no instructions, so that macros may take their names.
-                self.no_cpu = cpu.eq_ignore_ascii_case("none");
-                if self.no_cpu {
+                self.machine.no_cpu = cpu.eq_ignore_ascii_case("none");
+                if self.machine.no_cpu {
                     return None;
                 }
                 let level = match cpu.to_ascii_lowercase().as_str() {
@@ -354,10 +354,10 @@ impl Lowerer<'_> {
                 None
             }
             ".pushcpu" => {
-                self.cpu_stack.push(self.cpu);
+                self.machine.cpu_stack.push(self.machine.cpu);
                 None
             }
-            ".popcpu" => match self.cpu_stack.pop() {
+            ".popcpu" => match self.machine.cpu_stack.pop() {
                 Some(level) => Some(Item::Cpu(level)),
                 None => {
                     self.error("E0003", "`.popcpu` without a `.pushcpu`", Some(loc));
@@ -365,10 +365,10 @@ impl Lowerer<'_> {
                 }
             },
             ".pushseg" => {
-                self.seg_stack.push(self.segment.clone());
+                self.machine.seg_stack.push(self.machine.segment.clone());
                 None
             }
-            ".popseg" => match self.seg_stack.pop() {
+            ".popseg" => match self.machine.seg_stack.pop() {
                 Some(Some(name)) => Some(Item::Segment(name)),
                 Some(None) => None,
                 None => {
@@ -463,7 +463,7 @@ impl Lowerer<'_> {
             // Room for a struct: as many zero bytes as it is big.
             ".tag" => {
                 let other = args[0].text().to_string().trim().to_string();
-                let Some(size) = self.consts.get(&format!("{other}::size")).copied() else {
+                let Some(size) = self.names.consts.get(&format!("{other}::size")).copied() else {
                     self.error("E0003", "`.tag` needs the name of a struct", Some(loc));
                     return None;
                 };
@@ -724,7 +724,7 @@ impl Lowerer<'_> {
             return None;
         }
         for (n, _) in &names {
-            self.known.insert(n.clone());
+            self.names.known.insert(n.clone());
         }
         Some(Item::Link { kind, names })
     }

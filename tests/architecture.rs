@@ -216,3 +216,26 @@ fn whole_word_substitution_is_written_once() {
         );
     }
 }
+
+#[test]
+fn the_common_lowerer_keeps_few_fields() {
+    // A ratchet: state belongs in a group (`lower/state.rs`) or a front end's own state struct.
+    const LIMIT: usize = 26;
+    let text = source("src/lower.rs");
+    let start = text.find("struct Lowerer<'a> {").unwrap();
+    let body = &text[start..start + text[start..].find("\n}\n").unwrap()];
+    let fields = body
+        .lines()
+        .filter(|l| {
+            let t = l.trim_start();
+            l.starts_with("    ")
+                && !l.starts_with("     ")
+                && !t.starts_with("//")
+                && t.contains(": ")
+        })
+        .count();
+    assert!(
+        fields <= LIMIT,
+        "Lowerer has {fields} fields (limit {LIMIT}): group state in lower/state.rs or a front end's state"
+    );
+}

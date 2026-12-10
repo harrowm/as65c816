@@ -27,6 +27,15 @@ pub(super) struct Define {
     body: Vec<Tk>,
 }
 
+/// The state of ca65's dialect while reading: its `.define`s and unnamed labels.
+#[derive(Default)]
+pub(super) struct Ca65State {
+    /// ca65's `.define`s.
+    pub(super) defines: Defines,
+    /// ca65's unnamed labels (`:`) defined so far.
+    pub(super) anon_count: usize,
+}
+
 pub(super) type Defines = Rc<HashMap<String, Rc<Define>>>;
 
 /// What reading a line came to.
@@ -466,7 +475,7 @@ impl Lowerer<'_> {
         let value = found.and_then(|node| {
             let expr = self.expr(&node, loc)?;
             let env = Env {
-                symbols: &self.consts,
+                symbols: &self.names.consts,
                 pc: 0,
                 lenient: false,
                 funcs: None,
@@ -586,17 +595,17 @@ impl Lowerer<'_> {
                         run += 1;
                     }
                     let target = if sign == SyntaxKind::Plus {
-                        self.anon_count + run
+                        self.ca65.anon_count + run
                     } else {
-                        (self.anon_count + 1).saturating_sub(run)
+                        (self.ca65.anon_count + 1).saturating_sub(run)
                     };
                     out.splice(
                         k..k + 1 + run,
                         [Tk::new(SyntaxKind::Ident, format!("__anon{target}"))],
                     );
                 } else if at_start && !matches!(sign, Some(SyntaxKind::Eq)) {
-                    self.anon_count += 1;
-                    let name = format!("__anon{}", self.anon_count);
+                    self.ca65.anon_count += 1;
+                    let name = format!("__anon{}", self.ca65.anon_count);
                     out.splice(
                         k..=k,
                         [
@@ -708,7 +717,7 @@ impl Lowerer<'_> {
                     .collect::<String>()
                     .trim_start_matches(':')
                     .to_string();
-                Ok(truth(self.known.contains(&self.scoped(&text))))
+                Ok(truth(self.names.known.contains(&self.scoped(&text))))
             }
             "const" => {
                 need(1)?;
@@ -770,7 +779,7 @@ impl Lowerer<'_> {
                 need(1)?;
                 let text: String = words(&args[0]).iter().map(|t| t.text.as_str()).collect();
                 let size = format!("{text}::size");
-                if self.known.contains(&self.scoped(&size)) {
+                if self.names.known.contains(&self.scoped(&size)) {
                     Ok(tokens(&size))
                 } else {
                     Err(format!(
@@ -799,7 +808,7 @@ impl Lowerer<'_> {
             "ismnemonic" | "ismnem" => {
                 need(1)?;
                 let text: String = words(&args[0]).iter().map(|t| t.text.as_str()).collect();
-                Ok(truth(self.arch.has_mnemonic(&text)))
+                Ok(truth(self.machine.arch.has_mnemonic(&text)))
             }
             "ref" | "referenced" => {
                 need(1)?;
@@ -820,7 +829,9 @@ impl Lowerer<'_> {
     pub(super) fn was_referenced(&mut self, name: &str) -> bool {
         let scoped = self.scoped(name);
         let resolved = self.in_scope_ref(&scoped);
-        resolved.split('\u{2}').any(|part| self.used.contains(part))
+        resolved
+            .split('\u{2}')
+            .any(|part| self.names.used.contains(part))
     }
 
     /// The value of a pseudo-variable.
@@ -831,9 +842,9 @@ impl Lowerer<'_> {
             "time" => std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0)),
-            "asize" => self.asize,
-            "isize" => self.isize,
-            _ => match self.cpu {
+            "asize" => self.machine.asize,
+            "isize" => self.machine.isize,
+            _ => match self.machine.cpu {
                 CpuLevel::Nmos6502 => 0x02,
                 CpuLevel::Cmos65C02 => 0x1a,
                 _ => 0x3a,
@@ -870,7 +881,7 @@ impl Lowerer<'_> {
                 return Err(format!("`{directive}` needs a name"));
             };
             if directive != ".define" {
-                Rc::make_mut(&mut self.ca_defines).remove(&name);
+                Rc::make_mut(&mut self.ca65.defines).remove(&name);
                 return Ok(());
             }
             let mut params = None;
@@ -895,10 +906,10 @@ impl Lowerer<'_> {
             }
             let body = trimmed(&rest[body_from..]).to_vec();
             if params.is_none() && body.len() == 1 && body[0].kind == SyntaxKind::Eq {
-                self.eq_aliases.insert(name.to_ascii_lowercase());
+                self.names.eq_aliases.insert(name.to_ascii_lowercase());
                 return Ok(());
             }
-            Rc::make_mut(&mut self.ca_defines).insert(name, Rc::new(Define { params, body }));
+            Rc::make_mut(&mut self.ca65.defines).insert(name, Rc::new(Define { params, body }));
             Ok(())
         })();
         if let Err(message) = result {
@@ -908,10 +919,10 @@ impl Lowerer<'_> {
 
     /// Does this line use a name made with `.define`?
     pub(super) fn ca_uses_define(&self, text: &str) -> bool {
-        !self.ca_defines.is_empty()
+        !self.ca65.defines.is_empty()
             && tokens(text)
                 .iter()
-                .any(|t| t.kind == SyntaxKind::Ident && self.ca_defines.contains_key(&t.text))
+                .any(|t| t.kind == SyntaxKind::Ident && self.ca65.defines.contains_key(&t.text))
     }
 
     /// Read a line the ca65 way: substitute the defines, do the functions and operators.
@@ -926,7 +937,7 @@ impl Lowerer<'_> {
         let defs: Defines = if matches!(directive, Some(".ifdef" | ".ifndef")) {
             Rc::new(HashMap::new())
         } else {
-            Rc::clone(&self.ca_defines)
+            Rc::clone(&self.ca65.defines)
         };
         let special = |t: &Tk| match t.kind {
             SyntaxKind::Ident => defs.contains_key(&t.text),
