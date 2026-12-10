@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **`--dialect wla`**: WLA-DX's 65816 language, built to the same ROM as `wla-65816` + `wlalink`: memory maps, every kind of section, `.RAMSECTION`, `.SNESHEADER`, structs/enums, macros, `.DEFINE`/`.FUNCTION`, `.ASCIITABLE`, the state functions (`slot()`, `base()`, `accu()`...), `.ASSERT`/`.FAIL`, and several object files in one build (`build main.s other.s -D NAME=v`, `Options::objects`). All 28 programs of WLA-DX's own test suite that the real tools accept build byte for byte (`tests/wla_corpus.rs`). See `docs/wla.md`.
+
 - `--dialect native|ca65|asar` and `Dialect::Ca65`: a strict ca65 mode (dotted directives only; `.arch`, `.assume`, `.test`, `.expect` and the dotless spelling are refused). `--asar` still works.
 - Messages about asar text that was rewritten (a `!define` substituted, a macro expanded) point at the line as written.
 - Internal: `Dialect`, `Profile`, `ParserRules`, directive families, a `Frontend` trait and `Item::Rom`; see `docs/adding-a-dialect.md`.

@@ -218,6 +218,29 @@ segments, the rest code. The file is plain OMF: the ProDOS file type (`$B3` for 
 application) is for you to set when you copy it to a disk image. Not written: symbol records,
 library files, or a symbol file from `link` (`--symbols` is ignored with `--omf`).
 
+## Running ca65, asar and WLA-DX source
+
+`--dialect` chooses the language of the source; each one builds with a single command, and the
+language sections below say what is supported.
+
+```sh
+# ca65: strictly ca65's language (dotted directives, no additions of ours)
+as65c816 build game.s --dialect ca65 --format snes --map lorom -o game.sfc   # .org places the code
+as65c816 build game.s --dialect ca65 --config layout.toml -o game.bin        # .segment, TOML layout
+
+# asar: directives without a dot; `lorom`/`hirom`... choose the map. (--asar is --dialect asar.)
+as65c816 build patch.asm --asar -o game.sfc
+#   to patch an existing ROM, use the library: Options::rom is the ROM, Assembly::rom the result
+
+# WLA-DX: .MEMORYMAP, sections, .SNESHEADER; the linked ROM, as wla-65816 + wlalink make it
+as65c816 build main.s --dialect wla -o game.sfc
+as65c816 build main.s other.s --dialect wla -D NAME=value -o game.sfc   # several object files
+```
+
+For a WLA-DX project that uses a `linkfile`, give every source of its `[objects]` in order and
+each `[definitions]` entry as `-D NAME=value`. Add `--no-project` to ignore an `as65c816.toml`
+in the directory. `as65c816 build --help` lists everything.
+
 ## Output
 
 `--format bin` (default; gaps filled with `--fill`), `snes` (LoROM or HiROM, header and checksum

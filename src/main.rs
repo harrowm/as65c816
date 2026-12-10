@@ -227,7 +227,8 @@ struct BuildArgs {
     #[arg(long)]
     asar: bool,
     /// The language of the source: `native` (default: ca65 and our additions), `ca65` (strictly
-    /// ca65's: dotted directives, none of our additions) or `asar`. `--asar` is `--dialect asar`.
+    /// ca65's: dotted directives, none of our additions), `asar` or `wla` (WLA-DX). `--asar` is
+    /// `--dialect asar`.
     #[arg(long, value_parser = clap::value_parser!(as65c816::Dialect))]
     dialect: Option<as65c816::Dialect>,
     /// Only the dotted spelling of directives, functions and operators (`.if`, `.strlen(s)`): by
