@@ -41,7 +41,9 @@ pub trait SourceLoader {
 
 /// The directory part of `name` (without the final `/`), if it has one.
 fn dir_of(name: &str) -> Option<&str> {
-    name.rfind('/').map(|i| &name[..i])
+    // (On Windows a path may be written with backslashes, such as `D:\a\proj\main.s`.)
+    name.rfind(|c| c == '/' || (cfg!(windows) && c == '\\'))
+        .map(|i| &name[..i])
 }
 
 /// The names to try for `request`, in order: next to the including file, as written, then in each
@@ -233,5 +235,21 @@ mod tests {
             .unwrap_err();
         assert!(matches!(err, LoadError::Io { .. }), "{err}");
         assert!(err.to_string().starts_with("cannot read "));
+    }
+
+    #[test]
+    fn the_directory_of_a_name_splits_at_a_slash() {
+        assert_eq!(dir_of("a/b/c.s"), Some("a/b"));
+        assert_eq!(dir_of("c.s"), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn on_windows_a_backslash_splits_too() {
+        assert_eq!(dir_of(r"D:\a\b\c.s"), Some(r"D:\a\b"));
+        assert_eq!(
+            candidates("t.tbl", Some(r"D:\a\b\c.s"), &[])[0],
+            r"D:\a\b/t.tbl"
+        );
     }
 }
