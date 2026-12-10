@@ -710,3 +710,11 @@ fn objects_given_together_share_exports_and_each_starts_with_eight_bit_registers
     );
     assert_eq!(assembly.rom.expect("a ROM")[0], 7);
 }
+
+#[test]
+fn a_base_set_inside_a_section_ends_with_it() {
+    let r = rom(
+        ".BANK 0 SLOT 0\n.ORG 0\n.SECTION \"s\" FORCE\n.base $11\nin: .db base(in)\n.ENDS\nout: .db base(out)\n",
+    );
+    assert_eq!(&r[..2], &[0x11, 0x00]);
+}

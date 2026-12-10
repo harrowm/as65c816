@@ -551,7 +551,7 @@ Goal: every WLA-DX corpus program builds to the real ROM. Left: `operand_hint_te
   (the evaluator already had them). Tests: 2 in `tests/wla_rom.rs`, 2 unit tests; `[definitions]`
   (`LATE 1`) is passed as `-D` by the corpus runner. `state_functions_test` off `EXPECTED_FAILURES`.
 
-* **X5 done in part (26 of 28 match; `calculation_test` and `sizeof_test` now match).** Several
+* **X5 done (27 of 28 match: `calculation_test`, `sizeof_test` and `base_test_4` now match; `.BASE` inside a section ends with it).** Several
   object files are one build: `as65c816 build --dialect wla main.s other.s -D NAME=v`, or
   `Options.objects` through the API. Each file is lowered with a fresh `WlaState` (`wla_object.rs`)
   that keeps only the counters that make names unique, the exports and the link-time `-D` defines;
@@ -572,4 +572,9 @@ Goal: every WLA-DX corpus program builds to the real ROM. Left: `operand_hint_te
     sinh cosh tanh` in float math.
   * Left in `EXPECTED_FAILURES`: `function_test` builds and is off in about 25 bytes (macro
     arguments in floating point such as `2.51*a`, labels plus 1; the linker's float evaluation
-    differs from our compile-time one) and `base_test_4` (ROM differs from byte 51, not diagnosed).
+    differs from our compile-time one) (`base_test_4` was the `.BASE`-restore at `.ENDS`).
+
+* **X6 done.** `EXPECTED_FAILURES` holds only `function_test` (reason in the file); README and
+  `docs/wla.md` say what is and is not supported. Corpus: 29 of 31 programs (the other two are
+  refused by the real tools or listed). 784 tests pass; clippy and fmt clean; mutation runs are left
+  to GitHub Actions.

@@ -236,12 +236,14 @@ directives, none of this assembler's additions; `--asar` is `--dialect asar`). T
 (`.freespace`, `.pushpc`, `.lorom`, ...) belong to asar: native and ca65 refuse them unless `--rom-directives`
 is given (native only). To add a dialect, see `docs/adding-a-dialect.md`.
 
-`--dialect wla` reads WLA-DX's 65816 language and writes the linked ROM, as `wla-65816` plus `wlalink` do for one
-object: `.MEMORYMAP`/`.ROMBANKMAP`, `.BANK/.SLOT/.ORG`, sections of every kind (FREE, SEMIFREE, FORCE, ...,
+`--dialect wla` reads WLA-DX's 65816 language and writes the linked ROM, as `wla-65816` plus `wlalink` do:
+`.MEMORYMAP`/`.ROMBANKMAP`, `.BANK/.SLOT/.ORG`, sections of every kind (FREE, SEMIFREE, FORCE, ...,
 `AFTER`, `APPENDTO`), `.RAMSECTION`, `.SNESHEADER` with its checksum and vectors, `.STRUCT/.ENUM/.DSTRUCT`,
-textual macros, `.DEFINE/.FUNCTION`. Checked against the real tools on the WLA-DX test programs (16 of 31 build
-byte for byte; the rest are listed with reasons in `tests/wla_corpus.rs`). Linking several objects, `.ASCIITABLE`
-and the state functions are not supported. See `examples/wla-snes/main.s`.
+textual macros, `.DEFINE/.FUNCTION`, `.ASCIITABLE`, the state functions (`accu()`, `slot()`, `base()`...)
+and several object files in one build (`build --dialect wla main.s other.s -D NAME=value`, the
+linkfile's `[definitions]` being the `-D`s). Checked against the real tools on the WLA-DX test programs
+(29 of 31 build byte for byte; the rest are listed with reasons in `tests/wla_corpus.rs`). See
+`docs/wla.md` and `examples/wla-snes/main.s`.
 
 `--asar` reads asar's language and patches a ROM the way asar does (`Options::rom` is the ROM to
 patch; `Assembly::rom` is the result, and `build` writes it). Supported: directives without a dot,

@@ -452,8 +452,9 @@ impl Pass<'_> {
         } else {
             None
         };
+        // A `.BASE` inside the section lasts until its `.ENDS`.
+        self.sec.saved_base = Some(self.sec.base);
         if let Some(base) = decl.base {
-            self.sec.saved_base = Some(self.sec.base);
             self.sec.base = base;
         }
         self.open_section(section, decl.ram);
