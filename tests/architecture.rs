@@ -197,3 +197,22 @@ fn floating_point_is_worked_out_from_the_tree_except_where_the_text_is_all_there
         );
     }
 }
+
+#[test]
+fn whole_word_substitution_is_written_once() {
+    // The macro and function engines share `expansion::substitute_words`; a second hand-written
+    // word-splitting loop (flushing a `word` buffer) is the duplication this replaced.
+    let mut all = files("src/lower", "");
+    all.push("src/lower.rs".to_string());
+    for file in all {
+        // (`wla_define.rs` reads quotes and dotted names as it goes: a tokenizer of its own.)
+        if file == "src/lower/expansion.rs" || file == "src/lower/wla_define.rs" {
+            continue;
+        }
+        assert!(
+            !squeezed(&file).contains("letwordmut=String::new()")
+                && !squeezed(&file).contains("letmutword=String::new()"),
+            "{file} splits text into words by hand: use `expansion::substitute_words`"
+        );
+    }
+}

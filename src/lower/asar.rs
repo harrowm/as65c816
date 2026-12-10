@@ -1521,30 +1521,15 @@ impl Lowerer<'_> {
         if params.len() != args.len() {
             return None;
         }
-        let mut out = String::new();
-        let mut word = String::new();
-        let flush = |word: &mut String, out: &mut String| {
-            match params.iter().position(|p| p == word) {
-                Some(i) if args[i].trim_start().starts_with('"') => out.push_str(&args[i]),
-                Some(i) => {
-                    out.push('(');
-                    out.push_str(&args[i]);
-                    out.push(')');
-                }
-                None => out.push_str(word),
-            }
-            word.clear();
-        };
-        for c in body.chars() {
-            if c.is_ascii_alphanumeric() || c == '_' {
-                word.push(c);
+        Some(super::expansion::substitute_words(body, |word| {
+            let i = params.iter().position(|p| p == word)?;
+            // (A string goes in as it is; anything else in parentheses, so that it binds as one.)
+            Some(if args[i].trim_start().starts_with('"') {
+                args[i].clone()
             } else {
-                flush(&mut word, &mut out);
-                out.push(c);
-            }
-        }
-        flush(&mut word, &mut out);
-        Some(out)
+                format!("({})", args[i])
+            })
+        }))
     }
 }
 

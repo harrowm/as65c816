@@ -22,6 +22,31 @@ pub(super) struct SplitRules {
     pub keep_empty: bool,
 }
 
+/// `text` with each whole word (letters, digits, `_`) that `replace` gives a value for put in its
+/// place. The one word-by-word substitution the macro and function engines share; each says what a
+/// word becomes.
+pub(super) fn substitute_words(text: &str, replace: impl Fn(&str) -> Option<String>) -> String {
+    let mut out = String::new();
+    let mut word = String::new();
+    let flush = |word: &mut String, out: &mut String| {
+        match replace(word) {
+            Some(value) => out.push_str(&value),
+            None => out.push_str(word),
+        }
+        word.clear();
+    };
+    for c in text.chars() {
+        if c.is_ascii_alphanumeric() || c == '_' {
+            word.push(c);
+        } else {
+            flush(&mut word, &mut out);
+            out.push(c);
+        }
+    }
+    flush(&mut word, &mut out);
+    out
+}
+
 /// Cut `text` at each `sep` outside quotes and brackets. Pieces are trimmed.
 pub(super) fn split_top_level(
     text: &str,
@@ -77,6 +102,12 @@ pub(super) fn has_top_level(text: &str, sep: impl Fn(char) -> bool, rules: Split
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn whole_words_are_replaced_and_parts_of_words_are_not() {
+        let r = |w: &str| (w == "x").then(|| "(1)".to_string());
+        assert_eq!(substitute_words("x+xy+x_+x", r), "(1)+xy+x_+(1)");
+    }
 
     const NATIVE: SplitRules = SplitRules {
         single_quotes: true,
