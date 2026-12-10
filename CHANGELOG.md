@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- ca65 dialect: a `.proc` or `.scope` that is never closed is an error, as in ca65. asar dialect: a `struct` never closed with `endstruct`, and a bare `namespace`, are errors, as in asar.
+- WLA-DX multi-file builds: a link phase finds what every file exports before the files are read for real, so a file sees what the ones after it export whatever the order. (Replaces the "files that only define go first" ordering.)
+- Internals: `Profile` is grouped (`Sizing`, `Operands`, `Placement`); asar-only directives and state left the common lowerer; `emit` dispatches over `Target`; `tests/architecture.rs` guards the layering; `tests/malformed.rs` covers malformed asar and ca65 input.
+
 - WLA-DX dialect: `.DSB`/`.DSW`/`.DSL`/`.DSD` without a value are refused, as `wla-65816` does; a `{...}` that is not part of a name (`.db {1+1}`) is refused too (`var{%.1d{n}}` and `{n}x` still work).
 
 ## 0.4.0

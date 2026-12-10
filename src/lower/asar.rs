@@ -1901,6 +1901,11 @@ impl Lowerer<'_> {
 }
 
 impl Lowerer<'_> {
+    /// A `struct` has been opened and not closed.
+    pub(super) fn asar_struct_is_open(&self) -> bool {
+        self.asar.cur_struct.is_some()
+    }
+
     /// The memory map as far as reading has got.
     pub(super) fn asar_mapper(&self) -> crate::rom::Mapper {
         self.asar.mapper
@@ -1948,7 +1953,14 @@ impl Lowerer<'_> {
                     .map(|t| t.text().trim_matches('"').to_string())
                     .collect();
                 match words.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
-                    [] | ["off"] => {
+                    [] => {
+                        self.error(
+                            "E0003",
+                            "a `namespace` is `namespace name`, `namespace off` or `namespace nested on|off`",
+                            Some(loc),
+                        );
+                    }
+                    ["off"] => {
                         if self.asar.ns_nested {
                             self.asar.ns_list.pop();
                         } else {

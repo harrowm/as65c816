@@ -671,6 +671,16 @@ fn lower_files(
             });
         }
     }
+    if !lowerer.scope_path.is_empty() {
+        lowerer.error(
+            "E0003",
+            "a `.proc` or `.scope` is never closed with `.endproc` or `.endscope`",
+            None,
+        );
+    }
+    if lowerer.asar_struct_is_open() {
+        lowerer.error("E0003", "a `struct` is never closed with `endstruct`", None);
+    }
     if !lowerer.warn_stack.is_empty() {
         lowerer.error("E0003", "`warnings push` without a `warnings pull`", None);
     }
