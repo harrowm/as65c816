@@ -519,17 +519,18 @@ pub(crate) fn lower(
 ) -> Lowered {
     let mut seed = std::mem::take(&mut cache.link);
     if !objects.is_empty() {
-        for _ in 0..=objects.len() + 1 {
-            let mut quiet = crate::diag::Diagnostics::new();
-            let (_, found) = lower_files(
-                entry, objects, loader, &mut quiet, defines, probes, cache, &seed,
-            );
-            let settled = seed.settled_by(&found);
-            seed = found;
-            if settled {
-                break;
-            }
-        }
+        // (`objects.len() + 2` rounds: each file may need what the one before it settled.)
+        (_, seed, _) = crate::fixpoint::settle(
+            seed,
+            objects.len() + 2,
+            |seed| {
+                let mut quiet = crate::diag::Diagnostics::new();
+                lower_files(
+                    entry, objects, loader, &mut quiet, defines, probes, cache, seed,
+                )
+            },
+            |seed, found| seed.settled_by(found),
+        );
     }
     let lowered = lower_files(entry, objects, loader, sink, defines, probes, cache, &seed).0;
     cache.link = seed;

@@ -257,7 +257,6 @@ pub fn assemble(
     sink: &mut dyn DiagnosticSink,
     options: &Options,
 ) -> Assembly {
-    let mut probes: HashMap<usize, i64> = HashMap::new();
     let mut cache = ParseCache::new(options.language.dialect);
     cache.arch = options.language.arch;
     cache.rom_directives = options.language.rom_directives;
@@ -265,33 +264,31 @@ pub fn assemble(
     cache.rom = options.inputs.rom.as_deref().map(Into::into);
     cache.text_defines = options.inputs.text_defines.clone();
     cache.auto_import = options.linking.auto_import && options.linking.object;
-    for round in 0..MAX_ROUNDS {
-        let mut diagnostics = Diagnostics::new();
-        let (mut result, found) = assemble_once(
-            entry,
-            loader,
-            &mut diagnostics,
-            options,
-            &probes,
-            &mut cache,
-        );
-        let settled = found.as_ref().is_none_or(|found| *found == probes);
-        if settled || round + 1 == MAX_ROUNDS {
-            if !settled {
-                diagnostics.report(Diagnostic::error(
-                    "E0017",
-                    "a condition that depends on the current address (`*`) does not settle",
-                ));
-                result.errors += 1;
-            }
-            for d in diagnostics.into_vec() {
-                sink.report(d);
-            }
-            return result;
-        }
-        probes = found.unwrap_or_default();
+    let mut diagnostics = Diagnostics::new();
+    let (mut result, _, settled) = crate::fixpoint::settle(
+        HashMap::<usize, i64>::new(),
+        MAX_ROUNDS,
+        |probes| {
+            // (Only the last round is reported: each starts with an empty list.)
+            diagnostics = Diagnostics::new();
+            let (result, found) =
+                assemble_once(entry, loader, &mut diagnostics, options, probes, &mut cache);
+            // No addresses to find (reading failed): nothing to go round again for.
+            (result, found.unwrap_or_else(|| probes.clone()))
+        },
+        |probes, found| probes == found,
+    );
+    if !settled {
+        diagnostics.report(Diagnostic::error(
+            "E0017",
+            "a condition that depends on the current address (`*`) does not settle",
+        ));
+        result.errors += 1;
     }
-    unreachable!("the last round returns")
+    for d in diagnostics.into_vec() {
+        sink.report(d);
+    }
+    result
 }
 
 /// One reading and laying out. The second result is the address found at each `*` that was

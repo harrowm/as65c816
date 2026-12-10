@@ -240,3 +240,16 @@ fn the_common_lowerer_keeps_few_fields() {
         "Lowerer has {fields} fields (limit {LIMIT}): group state in lower/state.rs or a front end's state"
     );
 }
+
+#[test]
+fn rounds_until_nothing_changes_are_written_once() {
+    // `fixpoint::settle` is the loop of the probe rounds and of the link phase; a hand-written
+    // `for round in 0..MAX_ROUNDS` would be a third.
+    for file in ["src/asm.rs", "src/lower.rs"] {
+        let text = squeezed(file);
+        assert!(
+            !text.contains("forroundin") && !text.contains("0..=objects.len()"),
+            "{file} has its own rounds loop: use `fixpoint::settle`"
+        );
+    }
+}

@@ -27,6 +27,7 @@ pub mod dialects;
 pub mod disasm;
 pub mod encode;
 pub mod expr;
+mod fixpoint;
 pub mod format;
 pub mod freespace;
 pub mod ihex;
