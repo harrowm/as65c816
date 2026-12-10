@@ -278,7 +278,9 @@ fn render(a: &Arg, in_quote: bool) -> String {
     let text = match (a.kind, a.value) {
         (ArgKind::Number, Some(v)) => v.to_string(),
         (ArgKind::String, _) if in_quote => string_body(&a.text).to_string(),
-        (ArgKind::Pending, _) if is_compound(&a.text) => format!("({})", a.text),
+        (ArgKind::Pending, _) | (ArgKind::Number, None) if is_compound(&a.text) => {
+            format!("({})", a.text)
+        }
         _ => a.text.clone(),
     };
     if a.immediate {

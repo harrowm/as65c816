@@ -90,6 +90,15 @@ impl Lowerer<'_> {
             }
             return arg(ArgKind::Label, None);
         }
+        // A number with a fraction stays as written: what it is part of is worked out in floating
+        // point where it lands.
+        let fraction = t
+            .as_bytes()
+            .windows(3)
+            .any(|w| w[0].is_ascii_digit() && w[1] == b'.' && w[2].is_ascii_digit());
+        if fraction && self.wla_quiet_value(id, line, t).is_some() {
+            return arg(ArgKind::Number, None);
+        }
         match self.wla_quiet_value(id, line, t) {
             Some(v) => arg(ArgKind::Number, Some(v)),
             None => arg(ArgKind::Pending, None),

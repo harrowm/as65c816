@@ -578,3 +578,10 @@ Goal: every WLA-DX corpus program builds to the real ROM. Left: `operand_hint_te
   `docs/wla.md` say what is and is not supported. Corpus: 27 programs match, `function_test` is listed, the rest
   are refused by the real tools. 784 tests pass; clippy and fmt clean; mutation runs are left
   to GitHub Actions.
+
+* **Rounding (follow-up, `function_test` matches; 28 of 28).** Probed each case against the real
+  tools: a fraction is cut toward zero everywhere (`1.9` is 1, `-1.9` is -1, `255.9` is 255,
+  `lobyte($2118+1.2)` is `$19`), never rounded away from zero. Causes fixed: a bare decimal literal
+  was rounded away (now cut where `has_ca65_float_math`); a `:=` constant under an alias was not found
+  by the float evaluator; a macro argument with a fraction was turned into an integer before being
+  put into the line (it stays text now, so `\1*2.51` is worked out in floating point). `EXPECTED_FAILURES` is empty.

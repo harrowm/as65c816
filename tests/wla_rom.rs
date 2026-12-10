@@ -718,3 +718,20 @@ fn a_base_set_inside_a_section_ends_with_it() {
     );
     assert_eq!(&r[..2], &[0x11, 0x00]);
 }
+
+#[test]
+fn fractions_are_cut_off_toward_zero_wherever_they_are_worked_out() {
+    // Expected bytes from the real wla-65816 and wlalink.
+    let r = rom(
+        ".BANK 0 SLOT 0\n.ORG 0\n.SECTION \"s\" FORCE\n.DEFINE VM $2118\n.db lobyte(VM+1.2), lobyte(VM+1.1+1), <(VM+1.2)\n.db 1.9, -1.9, 255.9, 2.51*3.2, 7.9+0\n.ENDS\n",
+    );
+    assert_eq!(&r[..8], &[0x19, 0x1A, 0x19, 1, 0xFF, 0xFF, 8, 7]);
+}
+
+#[test]
+fn a_macro_argument_with_a_fraction_is_worked_out_where_it_lands() {
+    let r = rom(
+        ".BANK 0 SLOT 0\n.ORG 0\n.SECTION \"s\" FORCE\n.macro m\n.db \\1*2.51\n.db 2.51*\\1\n.endm\nm 2.51\nm 3.2\n.ENDS\n",
+    );
+    assert_eq!(&r[..4], &[6, 6, 8, 8]);
+}

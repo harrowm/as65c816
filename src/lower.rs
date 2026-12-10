@@ -3563,7 +3563,11 @@ impl Lowerer<'_> {
                 pri: true,
                 truncate: false,
             };
-            let lookup = |name: &str| self.consts.get(&self.scoped(name)).map(|v| *v as f64);
+            let lookup = |name: &str| {
+                let name = self.scoped(name);
+                let name = self.alias.get(&name).cloned().unwrap_or(name);
+                self.consts.get(&name).map(|v| *v as f64)
+            };
             return crate::expr::eval_float_with(text, mode, &lookup);
         }
         let mode = self.math_mode();
@@ -3626,7 +3630,15 @@ impl Lowerer<'_> {
                         digits: None,
                     });
                 }
+                // Where fractions are cut off (not rounded away from zero), `1.9` is 1.
+                let cut = self.cache.dialect.has_ca65_float_math()
+                    && token.text().contains('.')
+                    && token.text().parse::<f64>().is_ok();
                 match parse_number(token.text()) {
+                    Some(_) if cut => Some(Expr::Num {
+                        value: token.text().parse::<f64>().unwrap_or(0.0).trunc() as i64,
+                        digits: None,
+                    }),
                     Some((value, digits)) => Some(Expr::Num { value, digits }),
                     None => {
                         self.error(

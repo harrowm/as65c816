@@ -18,5 +18,4 @@ state of a pass (register widths, addresses, alignment) is an `Item` or a host f
 ## Not supported
 * Object/library files (`.o`, `.lib`) written to disk, `.LIBRARY`, linker scripts other than what the
   corpus uses, other CPUs.
-* Floating point that the linker works out from object files is evaluated at compile time; a few
-  rounding cases differ from the real tools (`function_test` in the corpus, in about 25 bytes).
+* Floating point is worked out at assembly time, with fractions cut toward zero as the real tools do.

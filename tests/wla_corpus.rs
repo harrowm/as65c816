@@ -11,11 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// Programs that do not build to the same ROM yet, each with the reason.
-const EXPECTED_FAILURES: &[(&str, &str)] = &[(
-    "function_test",
-    "builds; differs in about 25 bytes: floating point the linker works out (macro arguments \
-         such as 2.51*a, labels plus 1)",
-)];
+const EXPECTED_FAILURES: &[(&str, &str)] = &[];
 
 fn corpus() -> Option<PathBuf> {
     let dir = PathBuf::from(std::env::var_os("WLA_TESTS_DIR")?);
