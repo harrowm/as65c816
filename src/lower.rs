@@ -613,20 +613,7 @@ fn lower_files(
             spc_count: 0,
         },
     };
-    if lowerer.cache.dialect.has_text_defines() {
-        // What asar defines for every program.
-        lowerer
-            .asar
-            .defines
-            .insert("assembler".into(), "asar".into());
-        lowerer
-            .asar
-            .defines
-            .insert("assembler_ver".into(), "10901".into());
-        for (name, value) in lowerer.cache.text_defines.clone() {
-            lowerer.asar.defines.insert(name, value);
-        }
-    }
+    frontend::for_dialect(lowerer.cache.dialect).begin(&mut lowerer);
     for (name, value) in defines {
         lowerer.consts.insert(name.clone(), *value);
         lowerer.known.insert(name.clone());
@@ -657,7 +644,6 @@ fn lower_files(
         lowerer.file(name, None, None);
     }
     found.files.push(lowerer.finish_object());
-    lowerer.asar_spc_finish();
     if lowerer.cache.auto_import {
         let names: Vec<(String, AddrSize)> = lowerer
             .referenced
@@ -686,13 +672,7 @@ fn lower_files(
             Some(opened),
         );
     }
-    if let Some(opened) = lowerer.asar_open_struct() {
-        lowerer.error(
-            "E0003",
-            "a `struct` is never closed with `endstruct`",
-            Some(opened),
-        );
-    }
+    frontend::for_dialect(lowerer.cache.dialect).finish(&mut lowerer);
     if !lowerer.warn_stack.is_empty() {
         lowerer.error("E0003", "`warnings push` without a `warnings pull`", None);
     }
@@ -1053,45 +1033,15 @@ impl Lowerer<'_> {
                 self.known.insert(name.clone());
                 Some(Item::Label(name))
             }
-            SyntaxKind::Label if self.cache.dialect.has_namespaced_names() => {
-                let words: Vec<String> = node
-                    .children_with_tokens()
-                    .filter_map(|e| e.into_token())
-                    .filter(|t| matches!(t.kind(), SyntaxKind::Ident | SyntaxKind::DotIdent))
-                    .map(|t| t.text().to_string())
-                    .collect();
-                let global = words.len() > 1 && words[0].eq_ignore_ascii_case("global");
-                let plain = node
-                    .children_with_tokens()
-                    .filter_map(|e| e.into_token())
-                    .any(|t| t.kind() == SyntaxKind::Hash);
-                let name = self.asar_define_label(words.last()?, global, plain);
-                self.known.insert(name.clone());
-                Some(Item::Label(name))
-            }
-            SyntaxKind::Label => {
-                let name = first_significant(node)?.text().to_string();
-                let qualified = self.in_scope(&name);
-                if !name.starts_with('@') && !name.starts_with("__anon") {
-                    self.scope = qualified.clone(); // `@local` names belong to the last global label
-                }
-                let name = self.scoped(&name);
-                let name = self.in_scope(&name);
-                self.known.insert(name.clone());
-                Some(Item::Label(name))
-            }
+            SyntaxKind::Label => frontend::for_dialect(self.cache.dialect).label(self, node),
             SyntaxKind::Assign => {
                 let mut words = node
                     .children_with_tokens()
                     .filter_map(|e| e.into_token())
                     .filter(|t| t.kind() != SyntaxKind::Whitespace);
                 let first = words.next()?;
-                let name = if self.cache.dialect.has_namespaced_names() {
-                    self.asar_define_label(first.text(), false, false)
-                } else {
-                    let scoped = self.scoped(first.text());
-                    self.in_scope(&scoped)
-                };
+                let name =
+                    frontend::for_dialect(self.cache.dialect).assigned_name(self, first.text());
                 let op = words.next()?;
                 let mutable =
                     op.kind() == SyntaxKind::ColonEq || op.text().eq_ignore_ascii_case(".set");
@@ -1720,7 +1670,7 @@ impl Lowerer<'_> {
     fn known_value(&mut self, expr: &Expr, loc: Loc) -> Option<i64> {
         let pc = self.read_time_pc(expr, loc);
         let rom = self.cache.rom.clone().unwrap_or_else(|| Vec::new().into());
-        let mapper = self.asar_mapper();
+        let mapper = self.rom_mapper();
         let funcs = move |name: &str, args: &[i64]| crate::rom::function(mapper, &rom, name, args);
         let env = Env {
             symbols: &self.consts,
@@ -2613,6 +2563,25 @@ impl Lowerer<'_> {
         Some(Item::Link { kind, names })
     }
 
+    /// The name an assignment (`name = value`) defines, as the native syntax scopes it.
+    pub(super) fn native_assigned_name(&mut self, text: &str) -> String {
+        let scoped = self.scoped(text);
+        self.in_scope(&scoped)
+    }
+
+    /// A label definition as the native syntax scopes it (ca65's `@local` names and `.proc` scopes).
+    pub(super) fn native_label(&mut self, node: &SyntaxNode) -> Option<Item> {
+        let name = first_significant(node)?.text().to_string();
+        let qualified = self.in_scope(&name);
+        if !name.starts_with('@') && !name.starts_with("__anon") {
+            self.scope = qualified.clone(); // `@local` names belong to the last global label
+        }
+        let name = self.scoped(&name);
+        let name = self.in_scope(&name);
+        self.known.insert(name.clone());
+        Some(Item::Label(name))
+    }
+
     fn directive(&mut self, node: &SyntaxNode, loc: Loc, current: &str) -> Option<Item> {
         let name = first_significant(node)?;
         let name = canonical_directive(name.text());
@@ -2838,7 +2807,7 @@ impl Lowerer<'_> {
             ".pushns" | ".pullns" | ".namespace" | ".fillbyte" | ".fillword" | ".filllong"
             | ".filldword" | ".padbyte" | ".padword" | ".padlong" | ".paddword" | ".fill"
             | ".pad" | ".sa1rom" | ".lorom" | ".hirom" | ".exlorom" | ".exhirom" | ".sfxrom"
-            | ".norom" | ".fullsa1rom" => self.asar_directive(&name, node, &args, loc),
+            | ".norom" | ".fullsa1rom" => self.rom_directive(&name, node, &args, loc),
             ".assert" => {
                 let cond = self.expr(&args[0], loc)?;
                 // ca65: `.assert cond, action[, "message"]`; asar: `assert cond[, "message"]`.
@@ -3419,7 +3388,9 @@ impl Lowerer<'_> {
             ("sizeof" | "objectsize", 1) => {
                 let key = text_of(self, &args[0])?;
                 let key = key.trim();
-                let Some((size, object)) = self.asar_struct_sizes(key) else {
+                let Some((size, object)) =
+                    frontend::for_dialect(self.cache.dialect).struct_sizes(self, key)
+                else {
                     self.error("E0003", format!("there is no struct `{key}`"), Some(loc));
                     return None;
                 };
@@ -3427,7 +3398,9 @@ impl Lowerer<'_> {
             }
             _ => {
                 let texts: Vec<String> = args.iter().map(|a| a.text().to_string()).collect();
-                let Some(body) = self.asar_function_text(&name, &texts) else {
+                let Some(body) =
+                    frontend::for_dialect(self.cache.dialect).function_text(self, &name, &texts)
+                else {
                     // Something the evaluator knows, or a mistake it will report.
                     let args = args
                         .iter()
@@ -3595,15 +3568,6 @@ impl Lowerer<'_> {
                     self.shared.anon_prefix
                 )))
             }
-            NameRef if self.cache.dialect.has_namespaced_names() => {
-                let text: String = node
-                    .children_with_tokens()
-                    .filter_map(|e| e.into_token())
-                    .filter(|t| !t.kind().is_trivia())
-                    .map(|t| t.text().to_string())
-                    .collect();
-                Some(Expr::Name(self.asar_ref(&text)))
-            }
             NameRef => {
                 let whole: String = node
                     .children_with_tokens()
@@ -3611,6 +3575,11 @@ impl Lowerer<'_> {
                     .filter(|t| !t.kind().is_trivia())
                     .map(|t| t.text().to_string())
                     .collect();
+                if let Some(name) =
+                    frontend::for_dialect(self.cache.dialect).reference(self, &whole)
+                {
+                    return Some(Expr::Name(name));
+                }
                 let name = self.scoped(&whole);
                 let name = self.in_scope_ref(&name);
                 let name = self.alias.get(&name).cloned().unwrap_or(name);

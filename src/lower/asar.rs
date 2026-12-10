@@ -1898,7 +1898,7 @@ impl Lowerer<'_> {
     }
 
     /// The memory map as far as reading has got.
-    pub(super) fn asar_mapper(&self) -> crate::rom::Mapper {
+    pub(super) fn rom_mapper(&self) -> crate::rom::Mapper {
         self.asar.mapper
     }
 
@@ -1910,9 +1910,9 @@ impl Lowerer<'_> {
             .map(|&(_, size, object)| (size, object))
     }
 
-    /// The directives that only asar has: namespaces, the `fill` and `pad` patterns, and the
+    /// The ROM-patching directives (asar's; native syntax has them with `--rom-directives`): namespaces, the `fill` and `pad` patterns, and the
     /// memory map. (`node` and `args` are the directive's syntax; `name` is its canonical spelling.)
-    pub(super) fn asar_directive(
+    pub(super) fn rom_directive(
         &mut self,
         name: &str,
         node: &SyntaxNode,
@@ -2022,6 +2022,49 @@ impl Lowerer<'_> {
                 Some(Item::Rom(RomItem::Mapper(self.asar.mapper)))
             }
             _ => None,
+        }
+    }
+}
+
+impl Lowerer<'_> {
+    /// A label definition as asar names it (namespaces, `.sub` labels, `global`).
+    pub(super) fn asar_label(&mut self, node: &SyntaxNode) -> Option<Item> {
+        let words: Vec<String> = node
+            .children_with_tokens()
+            .filter_map(|e| e.into_token())
+            .filter(|t| matches!(t.kind(), SyntaxKind::Ident | SyntaxKind::DotIdent))
+            .map(|t| t.text().to_string())
+            .collect();
+        let global = words.len() > 1 && words[0].eq_ignore_ascii_case("global");
+        let plain = node
+            .children_with_tokens()
+            .filter_map(|e| e.into_token())
+            .any(|t| t.kind() == SyntaxKind::Hash);
+        let name = self.asar_define_label(words.last()?, global, plain);
+        self.known.insert(name.clone());
+        Some(Item::Label(name))
+    }
+
+    /// What asar defines for every program, and the `-D name=text` defines.
+    pub(super) fn asar_begin(&mut self) {
+        self.asar.defines.insert("assembler".into(), "asar".into());
+        self.asar
+            .defines
+            .insert("assembler_ver".into(), "10901".into());
+        for (name, value) in self.cache.text_defines.clone() {
+            self.asar.defines.insert(name, value);
+        }
+    }
+
+    /// The end of the program: SPC blocks are closed, and a `struct` must have been.
+    pub(super) fn asar_finish(&mut self) {
+        self.asar_spc_finish();
+        if let Some(opened) = self.asar_open_struct() {
+            self.error(
+                "E0003",
+                "a `struct` is never closed with `endstruct`",
+                Some(opened),
+            );
         }
     }
 }

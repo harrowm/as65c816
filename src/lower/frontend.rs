@@ -12,6 +12,41 @@ use super::*;
 pub(super) trait Frontend {
     /// Read `text` (the file `name`, with id `id`) and lower it.
     fn read(&self, lowerer: &mut Lowerer, id: FileId, text: String, name: &str);
+
+    // What follows are the places where the common lowerer asks the dialect, rather than knowing
+    // which one it is. Each default is the native syntax's behaviour.
+
+    /// Before the first file is read.
+    fn begin(&self, _lowerer: &mut Lowerer) {}
+
+    /// After the last file is read: what must have been closed by now.
+    fn finish(&self, _lowerer: &mut Lowerer) {}
+
+    /// The item for a label definition.
+    fn label(&self, lowerer: &mut Lowerer, node: &SyntaxNode) -> Option<Item> {
+        lowerer.native_label(node)
+    }
+
+    /// The name an assignment (`name = value`) defines.
+    fn assigned_name(&self, lowerer: &mut Lowerer, text: &str) -> String {
+        lowerer.native_assigned_name(text)
+    }
+
+    /// The name a reference in an expression stands for, if this dialect says (else the native
+    /// scoping applies).
+    fn reference(&self, _lowerer: &mut Lowerer, _text: &str) -> Option<String> {
+        None
+    }
+
+    /// A function the program defined, as the text to put in its place.
+    fn function_text(&self, _lowerer: &Lowerer, _name: &str, _args: &[String]) -> Option<String> {
+        None
+    }
+
+    /// `(size, size with extensions)` of the struct `key`.
+    fn struct_sizes(&self, _lowerer: &Lowerer, _key: &str) -> Option<(i64, i64)> {
+        None
+    }
 }
 
 /// The front end for a dialect.
@@ -53,6 +88,34 @@ impl Frontend for AsarFrontend {
     fn read(&self, lowerer: &mut Lowerer, id: FileId, text: String, name: &str) {
         lowerer.files.push(SourceFile::new(name.to_string(), text));
         lowerer.asar_file(id, name);
+    }
+
+    fn begin(&self, lowerer: &mut Lowerer) {
+        lowerer.asar_begin();
+    }
+
+    fn finish(&self, lowerer: &mut Lowerer) {
+        lowerer.asar_finish();
+    }
+
+    fn label(&self, lowerer: &mut Lowerer, node: &SyntaxNode) -> Option<Item> {
+        lowerer.asar_label(node)
+    }
+
+    fn assigned_name(&self, lowerer: &mut Lowerer, text: &str) -> String {
+        lowerer.asar_define_label(text, false, false)
+    }
+
+    fn reference(&self, lowerer: &mut Lowerer, text: &str) -> Option<String> {
+        Some(lowerer.asar_ref(text))
+    }
+
+    fn function_text(&self, lowerer: &Lowerer, name: &str, args: &[String]) -> Option<String> {
+        lowerer.asar_function_text(name, args)
+    }
+
+    fn struct_sizes(&self, lowerer: &Lowerer, key: &str) -> Option<(i64, i64)> {
+        lowerer.asar_struct_sizes(key)
     }
 }
 

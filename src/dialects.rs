@@ -55,16 +55,6 @@ impl Dialect {
         self != Dialect::Asar
     }
 
-    /// asar's `!defines` exist from the start (`!assembler`, `-D name=text`).
-    pub fn has_text_defines(self) -> bool {
-        self == Dialect::Asar
-    }
-
-    /// Names follow asar's rules: `.sub` labels, `?macro` labels, namespaces, `a.b.c` members.
-    pub fn has_namespaced_names(self) -> bool {
-        self == Dialect::Asar
-    }
-
     /// ca65's macros: a call may leave out its last arguments, `@local` in an argument is the
     /// caller's, `.paramcount`, and `.define`d names and ca65's functions expand inside bodies.
     pub fn has_native_macro_rules(self) -> bool {

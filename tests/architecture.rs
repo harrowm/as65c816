@@ -61,7 +61,7 @@ fn the_back_end_asks_the_profile_not_the_dialect() {
 fn the_common_lowerer_does_not_use_asar_state() {
     let text = source("src/lower.rs");
     assert!(
-        !text.contains("self.asar."),
-        "src/lower.rs uses asar's state: put the directive in `lower/asar.rs` (or the state in `lower/shared.rs`)"
+        !text.contains("self.asar.") && !text.contains("asar_"),
+        "src/lower.rs names asar: add a `Frontend` hook (lower/frontend.rs) and put the code in `lower/asar.rs`"
     );
 }
