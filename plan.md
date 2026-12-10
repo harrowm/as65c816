@@ -16,7 +16,7 @@ server cover the 65816; SPC700 and Super FX are assembled as well.
 
 1. **Merlin 32 source reader** (a fifth dialect), the usual assembler for Apple IIgs 65816 work.
    Check each construct against the real Merlin 32, as was done for asar and WLA-DX.
-2. **Small asar items:** `table` files, `print pc`, `print freespaceuse`.
+2. ~~Small asar items~~ done: `print pc`, strict `table` file checks (`freespaceuse` and `table` already existed).
 3. **Mutation sweep** on GitHub Actions only (never locally: it overloads the machine). The first
    partial sweep missed 556 mutants; the later code (front-end hooks, asar conditions, fixpoint,
    fuzz) has not been swept.

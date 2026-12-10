@@ -1062,37 +1062,40 @@ impl Lowerer<'_> {
         };
         let text = String::from_utf8_lossy(&loaded.bytes).into_owned();
         let mut table = HashMap::new();
-        for line in text.lines() {
+        for (number, line) in text.split('\n').enumerate() {
             let line = line.trim_end_matches('\r');
-            if line.trim().is_empty() {
+            if line.is_empty() {
                 continue;
             }
-            let (hex, ch) = if order == "rtl" {
-                match line.split_once('=') {
-                    Some((h, c)) => (h.trim(), c.chars().next()),
-                    None => ("", None),
-                }
-            } else {
-                let mut cs = line.chars();
-                let c = cs.next();
-                match (c, cs.as_str().strip_prefix('=')) {
-                    (Some(c), Some(h)) => (h.trim(), Some(c)),
-                    _ => ("", None),
-                }
+            // asar's rules for a line: an even length of 4 to 10 bytes; `c=HEX` (or `HEX=c` for
+            // `rtl`), the hex all digits with no `0x`.
+            let bytes = line.as_bytes();
+            let entry = (bytes.len() % 2 == 0 && (4..=10).contains(&bytes.len()))
+                .then(|| {
+                    let all_hex = |t: &[u8]| t.iter().all(u8::is_ascii_hexdigit);
+                    if order == "rtl" {
+                        let eq = bytes.len().checked_sub(2)?;
+                        (bytes[eq] == b'=' && all_hex(&bytes[..eq]))
+                            .then(|| (bytes[eq + 1], &bytes[..eq]))
+                    } else {
+                        (bytes[1] == b'=' && all_hex(&bytes[2..])).then(|| (bytes[0], &bytes[2..]))
+                    }
+                })
+                .flatten();
+            let value = entry.and_then(|(c, hex)| {
+                i64::from_str_radix(std::str::from_utf8(hex).ok()?, 16)
+                    .ok()
+                    .map(|v| (char::from(c), v))
+            });
+            let Some((c, v)) = value else {
+                self.error(
+                    "E0003",
+                    format!("Invalid table file. Invalid entry on line: {}", number + 1),
+                    Some(loc),
+                );
+                return;
             };
-            match (ch, i64::from_str_radix(hex, 16)) {
-                (Some(c), Ok(v)) => {
-                    table.insert(c, v);
-                }
-                _ => {
-                    self.error(
-                        "E0003",
-                        format!("bad line in the table file: `{line}`"),
-                        Some(loc),
-                    );
-                    return;
-                }
-            }
+            table.insert(c, v);
         }
         self.shared.char_table = table;
     }
@@ -1149,6 +1152,19 @@ impl Lowerer<'_> {
                 continue;
             }
             let lower = arg.to_ascii_lowercase();
+            if lower == "pc" {
+                // The address being assembled at, as six hex digits (asar masks it to 24 bits).
+                let masked = Expr::Binary(
+                    crate::expr::BinOp::And,
+                    Box::new(Expr::Pc),
+                    Box::new(Expr::Num {
+                        value: 0xFF_FFFF,
+                        digits: None,
+                    }),
+                );
+                pieces.push(MessagePiece::Number(masked, 16, 6));
+                continue;
+            }
             if matches!(lower.as_str(), "bytes" | "freespaceuse") {
                 pieces.push(MessagePiece::Counter(lower == "freespaceuse"));
                 continue;

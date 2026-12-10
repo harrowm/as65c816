@@ -287,10 +287,13 @@ fn table_file_mistakes_are_errors() {
         "{missing:?}"
     );
     let bad = with_files(source, &[("t.txt", b"A=zz\n")]).unwrap_err();
-    assert!(bad.iter().any(|e| e.contains("bad line")), "{bad:?}");
+    assert!(
+        bad.iter().any(|e| e.contains("Invalid table file")),
+        "{bad:?}"
+    );
     let no_equals = with_files(source, &[("t.txt", b"AB\n")]).unwrap_err();
     assert!(
-        no_equals.iter().any(|e| e.contains("bad line")),
+        no_equals.iter().any(|e| e.contains("Invalid table file")),
         "{no_equals:?}"
     );
 }
@@ -550,4 +553,43 @@ fn a_condition_that_mixes_operators_or_chains_a_comparison_is_an_error() {
     // The real asar refuses both (`Invalid condition`, `Broken if command`).
     assert!(condition("1 == 1 && 1 == 0 || 1 == 1").is_err());
     assert!(condition("2 > 1 == 1").is_err());
+}
+
+/// What `db "ab"` gives (or the error) after `table "t.tbl"<flags>` with this file.
+fn with_table(file: &str, flags: &str) -> Result<Vec<u8>, Vec<String>> {
+    with_files(
+        &format!("lorom\norg $008000\ntable \"t.tbl\"{flags}\ndb \"ab\"\n"),
+        &[("t.tbl", file.as_bytes())],
+    )
+    .map(|rom| rom[..2].to_vec())
+}
+
+#[test]
+fn table_files_are_read_as_asar_reads_them() {
+    // All from the real asar. `char=hex` by default, `hex=char` with `,rtl`.
+    assert_eq!(with_table("a=01\nb=02\n", ""), Ok(vec![1, 2]));
+    assert_eq!(with_table("a=01\nb=02", ""), Ok(vec![1, 2]));
+    assert_eq!(with_table("a=01\r\nb=02\r\n", ""), Ok(vec![1, 2]));
+    assert_eq!(with_table("\na=01\n\nb=02\n", ""), Ok(vec![1, 2]));
+    assert_eq!(with_table("a=0001\nb=02\n", ""), Ok(vec![1, 2]));
+    assert_eq!(with_table("01=a\n02=b\n", ",rtl"), Ok(vec![1, 2]));
+}
+
+#[test]
+fn a_bad_table_line_is_refused_and_named_by_its_number() {
+    // asar: an even length of 4 to 10, all hex digits, no `0x`; blank lines count in the number.
+    let bad = |file: &str, flags: &str, line: usize| {
+        let errors = with_table(file, flags).unwrap_err();
+        let want = format!("Invalid table file. Invalid entry on line: {line}");
+        assert!(
+            errors.iter().any(|e| e.contains(&want)),
+            "{file:?}: {errors:?}"
+        );
+    };
+    bad("a=1\nb=02\n", "", 1);
+    bad("a=01\nb=0x2\n", "", 2);
+    bad("a=01\nb=zz\n", "", 2);
+    bad("a=01\n\nb=0\n", "", 3);
+    bad("1=a\n02=b\n", ",rtl", 1);
+    bad("01=ab\n02=b\n", ",rtl", 1);
 }
