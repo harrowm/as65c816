@@ -1,0 +1,414 @@
+//! Expressions: names, calls and the arithmetic that is worked out while reading.
+
+use super::*;
+
+impl Lowerer<'_> {
+    /// asar's `name(args)`: the functions that work at read time, or one the program defined.
+    pub(super) fn call(&mut self, node: &SyntaxNode, loc: Loc) -> Option<Expr> {
+        let name = first_significant(node)?.text().to_ascii_lowercase();
+        let args: Vec<SyntaxNode> = node.children().collect();
+        let number = |value: i64| {
+            Some(Expr::Num {
+                value,
+                digits: None,
+            })
+        };
+        let text_of = |this: &mut Self, n: &SyntaxNode| match n.kind() {
+            SyntaxKind::StringLit => this.string(n),
+            _ => Some(n.text().to_string()),
+        };
+        match (name.as_str(), args.len()) {
+            // The cycles from one label to another, in the order the code is written: the fewest
+            // (`cycles`) or the most (`cycles_max`). The assembler keeps a running total at every
+            // label, in a symbol of its own.
+            // With one label it runs to the first `rts`, `rtl` or `rti` after it, return included.
+            ("cycles" | "cycles_max", 1) => {
+                let (from, to) = if name == "cycles" {
+                    ("cyc", "cycr")
+                } else {
+                    ("cycx", "cycrx")
+                };
+                let Expr::Name(label) = self.expr(&args[0], loc)? else {
+                    self.error(
+                        "E0003",
+                        format!("`{name}` takes a label: `{name}(routine)`"),
+                        Some(loc),
+                    );
+                    return None;
+                };
+                let hide = |prefix: &str| {
+                    Expr::Name(
+                        label
+                            .split('\u{2}')
+                            .map(|c| format!("\u{4}{prefix}:{c}"))
+                            .collect::<Vec<_>>()
+                            .join("\u{2}"),
+                    )
+                };
+                Some(Expr::Binary(
+                    BinOp::Sub,
+                    Box::new(hide(to)),
+                    Box::new(hide(from)),
+                ))
+            }
+            ("cycles" | "cycles_max", 2) => {
+                let prefix = if name == "cycles" { "cyc" } else { "cycx" };
+                let mut ends = Vec::new();
+                for a in &args {
+                    let Expr::Name(label) = self.expr(a, loc)? else {
+                        self.error(
+                            "E0003",
+                            format!("`{name}` takes two labels: `{name}(from, to)`"),
+                            Some(loc),
+                        );
+                        return None;
+                    };
+                    let hidden: Vec<String> = label
+                        .split('\u{2}')
+                        .map(|c| format!("\u{4}{prefix}:{c}"))
+                        .collect();
+                    ends.push(Expr::Name(hidden.join("\u{2}")));
+                }
+                let to = ends.pop()?;
+                let from = ends.pop()?;
+                Some(Expr::Binary(BinOp::Sub, Box::new(to), Box::new(from)))
+            }
+            ("defined", 1) => {
+                let wanted = text_of(self, &args[0])?;
+                let truth = self.known.contains(&self.scoped(&wanted))
+                    || frontend::for_dialect(self.cache.dialect).is_text_defined(self, &wanted);
+                number(i64::from(truth))
+            }
+            ("stringsequal" | "stringsequalnocase", 2) => {
+                let (a, b) = (text_of(self, &args[0])?, text_of(self, &args[1])?);
+                let equal = if name == "stringsequal" {
+                    a == b
+                } else {
+                    a.eq_ignore_ascii_case(&b)
+                };
+                number(i64::from(equal))
+            }
+            (
+                "readfile1" | "readfile2" | "readfile3" | "readfile4" | "canreadfile1"
+                | "canreadfile2" | "canreadfile3" | "canreadfile4" | "canreadfile" | "filesize"
+                | "getfilestatus",
+                1..=3,
+            ) if frontend::for_dialect(self.cache.dialect).reads_files() => {
+                let file = text_of(self, &args[0])?;
+                let mut numbers = Vec::new();
+                for a in &args[1..] {
+                    let e = self.expr(a, loc)?;
+                    numbers.push(self.known_value(&e, loc)?);
+                }
+                let current = self.files[loc.file.0 as usize].name.clone();
+                let bytes = self
+                    .loader
+                    .load(&file, Some(&current))
+                    .ok()
+                    .map(|l| l.bytes);
+                let read = |width: usize, at: i64| -> Option<i64> {
+                    let at = usize::try_from(at).ok()?;
+                    let b = bytes.as_ref()?.get(at..at.checked_add(width)?)?;
+                    Some(b.iter().rev().fold(0i64, |sum, b| sum << 8 | i64::from(*b)))
+                };
+                let width = name
+                    .as_bytes()
+                    .last()
+                    .filter(|b| b.is_ascii_digit())
+                    .map(|b| usize::from(b - b'0'));
+                let value = match (name.as_str(), numbers.as_slice()) {
+                    ("filesize", []) => bytes.as_ref().map_or(0, |b| b.len() as i64),
+                    ("getfilestatus", []) => i64::from(bytes.is_none()),
+                    ("canreadfile", [at, len]) => i64::from(bytes.as_ref().is_some_and(|b| {
+                        usize::try_from(*at)
+                            .ok()
+                            .zip(usize::try_from(*len).ok())
+                            .is_some_and(|(a, l)| a.saturating_add(l) <= b.len())
+                    })),
+                    (n, [at]) if n.starts_with("canreadfile") => {
+                        i64::from(read(width?, *at).is_some())
+                    }
+                    (n, [at]) if n.starts_with("readfile") => match read(width?, *at) {
+                        Some(v) => v,
+                        None => {
+                            self.error(
+                                "E0004",
+                                format!("cannot read from `{file}` at {at}"),
+                                Some(loc),
+                            );
+                            return None;
+                        }
+                    },
+                    (n, [at, default]) if n.starts_with("readfile") => {
+                        read(width?, *at).unwrap_or(*default)
+                    }
+                    _ => {
+                        self.error("E0003", format!("`{name}` is used wrongly"), Some(loc));
+                        return None;
+                    }
+                };
+                number(value)
+            }
+            ("bank", 1) => Some(Expr::Unary(UnOp::Bank, Box::new(self.expr(&args[0], loc)?))),
+            ("pc", 0) => Some(Expr::Pc),
+            ("sizeof" | "objectsize", 1) => {
+                let key = text_of(self, &args[0])?;
+                let key = key.trim();
+                let Some((size, object)) =
+                    frontend::for_dialect(self.cache.dialect).struct_sizes(self, key)
+                else {
+                    self.error("E0003", format!("there is no struct `{key}`"), Some(loc));
+                    return None;
+                };
+                number(if name == "sizeof" { size } else { object })
+            }
+            _ => {
+                let texts: Vec<String> = args.iter().map(|a| a.text().to_string()).collect();
+                let Some(body) =
+                    frontend::for_dialect(self.cache.dialect).function_text(self, &name, &texts)
+                else {
+                    // Something the evaluator knows, or a mistake it will report.
+                    let args = args
+                        .iter()
+                        .map(|a| self.expr(a, loc))
+                        .collect::<Option<Vec<_>>>()?;
+                    return Some(Expr::Func(name, args));
+                };
+                let parsed = self.cache.parse(&format!("db {body}"));
+                let syntax = parsed.syntax();
+                let expr = syntax
+                    .descendants()
+                    .find(|n| n.kind() == SyntaxKind::Directive)?
+                    .children()
+                    .next()?;
+                self.expr(&expr, loc)
+            }
+        }
+    }
+
+    pub(super) fn string(&mut self, node: &SyntaxNode) -> Option<String> {
+        let token = first_significant(node)?;
+        Some(unescape(strip_quotes(token.text())))
+    }
+
+    pub(super) fn string_arg(&mut self, node: &SyntaxNode, loc: Loc, what: &str) -> Option<String> {
+        if node.kind() == SyntaxKind::StringLit {
+            self.string(node)
+        } else {
+            self.error("E0003", format!("expected {what}"), Some(loc));
+            None
+        }
+    }
+
+    // --- expressions ---
+
+    /// How asar is doing its math now: `math pri` and `math round`, as set or as the `asar 1.90`
+    /// line made them the default.
+    pub(super) fn math_mode(&self) -> crate::expr::MathMode {
+        crate::expr::MathMode {
+            pri: self.shared.math_pri || self.shared.default_math_pri,
+            truncate: self.shared.math_round && !self.shared.default_math_round_off,
+        }
+    }
+
+    /// The value of math that has to be worked out in floating point (a decimal, a function such as
+    /// `sin`, or in asar a division with `math round` off); `None` for anything else. In the
+    /// native syntax the operators have their usual priority, and a name that is a constant known
+    /// by now (a `.repeat` counter, an `=` equate) has its value.
+    pub(super) fn float_math(&self, text: &str) -> Option<f64> {
+        if self.rules.native_float_math {
+            if !(has_decimal_point(text) || crate::expr::calls_native_math(text)) {
+                return None;
+            }
+            let mode = crate::expr::MathMode {
+                pri: true,
+                truncate: false,
+            };
+            let lookup = |name: &str| {
+                let name = self.scoped(name);
+                let name = self.alias.get(&name).cloned().unwrap_or(name);
+                self.consts.get(&name).map(|v| *v as f64)
+            };
+            return crate::expr::eval_float_with(text, mode, &lookup);
+        }
+        let mode = self.math_mode();
+        let wanted = has_decimal_point(text)
+            || crate::expr::calls_float_function(text)
+            || !mode.pri
+            || (!mode.truncate && text.contains('/'));
+        if !wanted {
+            return None;
+        }
+        crate::expr::eval_float(text, mode)
+    }
+
+    pub(super) fn expr(&mut self, node: &SyntaxNode, loc: Loc) -> Option<Expr> {
+        use SyntaxKind::*;
+        // asar does its math in floating point: a sum of decimals is worked out as one (and so is
+        // a division, once `math round` is off: `7/2*2` is 7 there, and 6 with whole numbers).
+        if matches!(node.kind(), Binary | Call | Paren | Unary) {
+            let text = node.text().to_string();
+            if let Some(f) = self.float_math(&text) {
+                // A whole number (give or take rounding) is that; anything else is at least one
+                // away from zero, so that it still counts as "not zero". (What a trig or log
+                // function, or a division of whole numbers, gives is cut off like a C cast,
+                // which is what a table of them wants.)
+                let value = if self.rules.native_float_math {
+                    // A result that is a whole number give or take rounding (`sin(pi/2) * 256`) is
+                    // that number; any other is cut off toward zero (`round()` is there for more).
+                    crate::numeric::cut_toward_zero(f)
+                } else {
+                    crate::numeric::cut_asar(
+                        f,
+                        crate::expr::calls_float_function(&text),
+                        has_decimal_point(&text),
+                    )
+                };
+                return Some(Expr::Num {
+                    value,
+                    digits: None,
+                });
+            }
+        }
+        match node.kind() {
+            Literal => {
+                let token = first_significant(node)?;
+                if token.kind() == Char {
+                    let body = unescape(strip_quotes(token.text()));
+                    let c = body.chars().next()?;
+                    return Some(Expr::Num {
+                        value: self
+                            .shared
+                            .char_table
+                            .get(&c)
+                            .copied()
+                            .unwrap_or_else(|| i64::from(u32::from(c))),
+                        digits: None,
+                    });
+                }
+                // Where fractions are cut off (not rounded away from zero), `1.9` is 1.
+                let cut = self.rules.native_float_math
+                    && token.text().contains('.')
+                    && token.text().parse::<f64>().is_ok();
+                match parse_number(token.text()) {
+                    Some(_) if cut => Some(Expr::Num {
+                        value: crate::numeric::truncate(token.text().parse::<f64>().unwrap_or(0.0)),
+                        digits: None,
+                    }),
+                    Some((value, digits)) => Some(Expr::Num { value, digits }),
+                    None => {
+                        self.error(
+                            "E0006",
+                            format!("`{}` is not a valid number", token.text()),
+                            Some(loc),
+                        );
+                        None
+                    }
+                }
+            }
+            NameRef
+                if matches!(
+                    first_significant(node)?.kind(),
+                    SyntaxKind::Plus | SyntaxKind::Minus
+                ) =>
+            {
+                // The nearest `-` before, or the next `+` after.
+                let text: String = node
+                    .children_with_tokens()
+                    .filter_map(|e| e.into_token())
+                    .map(|t| t.text().to_string())
+                    .collect();
+                let defined = self.shared.anonymous.get(&text).copied().unwrap_or(0);
+                let n = if text.starts_with('+') {
+                    defined + 1
+                } else {
+                    defined
+                };
+                Some(Expr::Name(format!(
+                    "\u{1}{}{text}{n}",
+                    self.shared.anon_prefix
+                )))
+            }
+            NameRef => {
+                let whole: String = node
+                    .children_with_tokens()
+                    .filter_map(|e| e.into_token())
+                    .filter(|t| !t.kind().is_trivia())
+                    .map(|t| t.text().to_string())
+                    .collect();
+                if let Some(name) =
+                    frontend::for_dialect(self.cache.dialect).reference(self, &whole)
+                {
+                    return Some(Expr::Name(name));
+                }
+                let name = self.scoped(&whole);
+                let name = self.in_scope_ref(&name);
+                let name = self.alias.get(&name).cloned().unwrap_or(name);
+                for part in name.split('\u{2}') {
+                    self.used.insert(part.to_string());
+                }
+                if self.cache.auto_import
+                    && !matches!(name.to_ascii_lowercase().as_str(), "a" | "x" | "y" | "s")
+                    && self.referenced_set.insert(name.clone())
+                {
+                    self.referenced.push(name.clone());
+                }
+                Some(Expr::Name(name))
+            }
+            Call => self.call(node, loc),
+            PcRef => Some(Expr::Pc),
+            Paren => self.expr(&node.children().next()?, loc),
+            Unary if first_significant(node)?.kind() == Bang => {
+                // `!e` is 1 when `e` is 0.
+                Some(Expr::Binary(
+                    BinOp::Eq,
+                    Box::new(self.expr(&node.children().next()?, loc)?),
+                    Box::new(Expr::Num {
+                        value: 0,
+                        digits: None,
+                    }),
+                ))
+            }
+            Unary => {
+                let rules = self.cache.dialect.expr_rules();
+                let op = match rules.prefix_op(first_significant(node)?.kind()) {
+                    Some(crate::dialects::Prefix::Op(op)) => op,
+                    _ => UnOp::Bank,
+                };
+                Some(Expr::Unary(
+                    op,
+                    Box::new(self.expr(&node.children().next()?, loc)?),
+                ))
+            }
+            Binary => {
+                let op = self
+                    .cache
+                    .dialect
+                    .expr_rules()
+                    .binary_op(first_significant(node)?.kind())
+                    .map_or(BinOp::LOr, |b| b.op);
+                let mut operands = node.children();
+                let left = self.expr(&operands.next()?, loc)?;
+                let right = self.expr(&operands.next()?, loc)?;
+                Some(Expr::Binary(op, Box::new(left), Box::new(right)))
+            }
+            OperandImmediate => {
+                self.error(
+                    "E0003",
+                    "`#` is only allowed in an instruction or a macro call",
+                    Some(loc),
+                );
+                None
+            }
+            StringLit => {
+                self.error(
+                    "E0003",
+                    "a string is only allowed in .db, .include and .incbin",
+                    Some(loc),
+                );
+                None
+            }
+            _ => None,
+        }
+    }
+}

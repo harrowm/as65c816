@@ -12,12 +12,31 @@ fn source(path: &str) -> String {
 /// The source with comments and all white space taken out, so that a rule cannot be dodged by
 /// breaking a line (`self\n.asar\n.defines`).
 fn squeezed(path: &str) -> String {
-    source(path)
-        .lines()
+    let text = source(path);
+    // (The unit tests at the end of a file may name anything.)
+    let code = text.split("#[cfg(test)]").next().unwrap_or("");
+    code.lines()
         .map(|l| l.split("//").next().unwrap_or(""))
         .collect::<String>()
         .split_whitespace()
         .collect()
+}
+
+/// The files of the common lowerer: everything that is not one front end's own.
+fn common_lowering() -> Vec<String> {
+    let mut all = vec!["src/lower.rs".to_string()];
+    for name in [
+        "cond",
+        "directives",
+        "expansion",
+        "expressions",
+        "instructions",
+        "shared",
+        "text",
+    ] {
+        all.push(format!("src/lower/{name}.rs"));
+    }
+    all
 }
 
 fn files(dir: &str, prefix: &str) -> Vec<String> {
@@ -70,20 +89,22 @@ fn the_back_end_asks_the_profile_not_the_dialect() {
 
 #[test]
 fn the_common_lowerer_does_not_name_a_front_end() {
-    // (Module declarations and the link phase's `wla_object` are the exceptions: the link phase is
-    // the one place the common code drives WLA-DX's multi-file model.)
-    let text: String = squeezed("src/lower.rs")
-        .split(';')
-        .filter(|s| !s.starts_with("modwla") && !s.starts_with("modasar"))
-        .collect::<Vec<_>>()
-        .join(";")
-        .replace("wla_object::", "");
-    for banned in ["self.asar.", "self.wla.", "asar_", "wla_"] {
-        assert!(
-            !text.contains(banned),
-            "src/lower.rs mentions `{banned}`: add a `Frontend` hook (lower/frontend.rs) and put the \
-             code in the front end's own file"
-        );
+    for file in common_lowering() {
+        // (Module declarations and the link phase's `wla_object` are the exceptions: the link
+        // phase is the one place the common code drives WLA-DX's multi-file model.)
+        let text: String = squeezed(&file)
+            .split(';')
+            .filter(|s| !s.starts_with("modwla") && !s.starts_with("modasar"))
+            .collect::<Vec<_>>()
+            .join(";")
+            .replace("wla_object::", "");
+        for banned in ["self.asar.", "self.wla.", "asar_", "wla_"] {
+            assert!(
+                !text.contains(banned),
+                "{file} mentions `{banned}`: add a `Frontend` hook (lower/frontend.rs) and put the \
+                 code in the front end's own file"
+            );
+        }
     }
 }
 
@@ -91,19 +112,21 @@ fn the_common_lowerer_does_not_name_a_front_end() {
 fn the_common_lowerer_asks_the_dialect_only_for_data() {
     // What lowering needs to know about a language comes from `Frontend::rules()` or a hook; the
     // dialect itself is asked only for tables (not for behaviour).
-    let text = squeezed("src/lower.rs");
     let allowed = ["profile", "directive_groups", "expr_rules", "parser_rules"];
-    let mut rest = text.as_str();
-    while let Some(at) = rest.find("cache.dialect.") {
-        rest = &rest[at + "cache.dialect.".len()..];
-        let name: String = rest
-            .chars()
-            .take_while(|c| c.is_alphanumeric() || *c == '_')
-            .collect();
-        assert!(
-            allowed.contains(&name.as_str()),
-            "src/lower.rs asks the dialect `{name}`: make it a `LowerRules` field or a `Frontend` hook"
-        );
+    for file in common_lowering() {
+        let text = squeezed(&file);
+        let mut rest = text.as_str();
+        while let Some(at) = rest.find("cache.dialect.") {
+            rest = &rest[at + "cache.dialect.".len()..];
+            let name: String = rest
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '_')
+                .collect();
+            assert!(
+                allowed.contains(&name.as_str()),
+                "{file} asks the dialect `{name}`: make it a `LowerRules` field or a `Frontend` hook"
+            );
+        }
     }
 }
 
@@ -130,7 +153,7 @@ fn front_ends_do_not_reach_into_each_other() {
 fn the_common_lowerer_does_not_grow() {
     // A ratchet: lower these when the file shrinks, never raise them. New language-specific code
     // belongs in a front end's file.
-    const LIMIT: usize = 3700;
+    const LIMIT: usize = 2250;
     let lines = source("src/lower.rs").lines().count();
     assert!(
         lines <= LIMIT,
