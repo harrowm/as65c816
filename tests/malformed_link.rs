@@ -86,8 +86,10 @@ fn linking_wrong_objects_says_why() {
 fn omf_refuses_what_it_cannot_make() {
     let none: Vec<Object> = Vec::new();
     let r = link_omf(&none, &OmfOptions::default());
-    // (An empty link makes an empty file; there is nothing to refuse.)
-    assert_eq!(r, Ok(Vec::new()));
+    assert_eq!(
+        r,
+        Err(vec!["there are no object files to link".to_string()])
+    );
     let needs = object(".import missing\n.segment \"CODE\"\n  jmp missing\n");
     let err = link_omf(&[needs], &OmfOptions::default()).unwrap_err();
     assert!(err.iter().any(|e| e.contains("missing")), "{err:?}");
@@ -150,4 +152,21 @@ fn malformed_super_fx_is_refused() {
     ] {
         refused(Arch::SuperFx, body, says);
     }
+}
+
+#[test]
+fn an_spc700_immediate_too_big_for_a_byte_is_a_warning_as_in_asar() {
+    // (Real asar assembles `mov a,#$100` as `E8 00` with a warning, so this is not an error.)
+    let mut loader = MemoryLoader::new();
+    loader.insert("t.s", b"lorom\norg $8000\narch spc700\nmov a,#$100\n");
+    let mut sink = Diagnostics::new();
+    let mut options = Options::default();
+    options.dialect = Dialect::Asar;
+    options.rom = Some(vec![0u8; 0x8000]);
+    let assembly = assemble("t.s", &loader, &mut sink, &options);
+    assert!(assembly.succeeded());
+    assert!(
+        sink.iter()
+            .any(|d| d.severity == Severity::Warning && d.message.contains("does not fit"))
+    );
 }
