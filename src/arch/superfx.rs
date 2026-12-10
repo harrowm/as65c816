@@ -247,6 +247,9 @@ fn double(name: &str, first: &str, second: &str) -> Result<Option<Vec<Template>>
             });
         }
         if let Some(value) = second.strip_prefix('#') {
+            if value.trim().is_empty() {
+                return Err("`#` needs a number after it".to_string());
+            }
             return Ok(match name {
                 "ibt" => one(&[0xA0 + dest], vec![field(value, 1, FieldKind::Value)]),
                 "iwt" => one(&[0xF0 + dest], vec![field(value, 2, FieldKind::Value)]),

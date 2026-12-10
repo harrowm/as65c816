@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- ca65 dialect: a `.proc` or `.scope` that is never closed is an error, as in ca65. asar dialect: a `struct` never closed with `endstruct`, and a bare `namespace`, are errors, as in asar.
+- WLA-DX multi-file builds: a link phase finds what every file exports before the files are read for real, so a file sees what the ones after it export whatever the order. (Replaces the "files that only define go first" ordering.)
+- Super FX: `iwt r0,#` and `ibt r0,#` with no number are errors, as in asar.
+- Internals: `Profile` is grouped (`Sizing`, `Operands`, `Placement`); asar-only directives and state left the common lowerer; `emit` dispatches over `Target`; `tests/architecture.rs` guards the layering; `tests/malformed.rs` and `tests/malformed_link.rs` cover malformed asar, ca65, SPC700, Super FX, object-file and linker input; one conditional stack serves the native and asar front ends.
+
+- WLA-DX dialect: `.DSB`/`.DSW`/`.DSL`/`.DSD` without a value are refused, as `wla-65816` does; a `{...}` that is not part of a name (`.db {1+1}`) is refused too (`var{%.1d{n}}` and `{n}x` still work).
+
 ## 0.4.0
 
 - **`--dialect wla`**: WLA-DX's 65816 language, built to the same ROM as `wla-65816` + `wlalink`: memory maps, every kind of section, `.RAMSECTION`, `.SNESHEADER`, structs/enums, macros, `.DEFINE`/`.FUNCTION`, `.ASCIITABLE`, the state functions (`slot()`, `base()`, `accu()`...), `.ASSERT`/`.FAIL`, and several object files in one build (`build main.s other.s -D NAME=v`, `Options::objects`). All 28 programs of WLA-DX's own test suite that the real tools accept build byte for byte (`tests/wla_corpus.rs`). See `docs/wla.md`.

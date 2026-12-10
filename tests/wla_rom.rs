@@ -712,6 +712,37 @@ fn objects_given_together_share_exports_and_each_starts_with_eight_bit_registers
 }
 
 #[test]
+fn the_link_phase_gives_each_file_what_the_others_export_in_any_order() {
+    // Each file uses a number the other exports, so neither order of reading could do it; and a
+    // fraction exported by the later file is shared as the linker works it out.
+    let mut loader = MemoryLoader::new();
+    loader.insert(
+        "a.s",
+        format!(
+            "{MAP}.DEFINE A 3\n.EXPORT A\n.BANK 0 SLOT 0\n.ORG 0\n.SECTION \"a\" FORCE\n.db B, FR*2\n.ENDS\n"
+        )
+        .as_bytes(),
+    );
+    loader.insert(
+        "b.s",
+        ".DEFINE B 4\n.DEFINE FR = 1.5\n.EXPORT B, FR\n.BANK 0 SLOT 0\n.ORG 8\n.SECTION \"b\" FORCE\n.db A\n.ENDS\n"
+            .as_bytes(),
+    );
+    let mut sink = Diagnostics::new();
+    let mut options = Options::default();
+    options.dialect = Dialect::Wla;
+    options.objects = vec!["b.s".to_string()];
+    let assembly = assemble("a.s", &loader, &mut sink, &options);
+    assert!(
+        sink.iter().all(|d| d.severity != Severity::Error),
+        "{:?}",
+        sink.iter().map(|d| d.message.clone()).collect::<Vec<_>>()
+    );
+    let rom = assembly.rom.expect("a ROM");
+    assert_eq!((rom[0], rom[1], rom[8]), (4, 3, 3));
+}
+
+#[test]
 fn a_base_set_inside_a_section_ends_with_it() {
     let r = rom(
         ".BANK 0 SLOT 0\n.ORG 0\n.SECTION \"s\" FORCE\n.base $11\nin: .db base(in)\n.ENDS\nout: .db base(out)\n",

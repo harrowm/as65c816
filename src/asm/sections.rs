@@ -269,7 +269,7 @@ impl Pass<'_> {
                 (self.sec.bank, self.sec.org, self.sec.base) = (0, 0, 0);
                 self.sec.slot = map.default_slot;
                 self.sec.map = Some(map.clone());
-                if self.profile.loose_code_is_free {
+                if self.profile.placement.loose_code_is_free {
                     // Code before any `.BANK` is at the start of the default slot.
                     self.open_loose(0, map.default_slot, 0);
                 }
@@ -381,7 +381,7 @@ impl Pass<'_> {
                     self.sec.bank = bank;
                     self.open_loose(bank, slot, end);
                 } else if let (true, Some((bank, slot, org)), Some(i)) = (
-                    self.profile.loose_code_is_free,
+                    self.profile.placement.loose_code_is_free,
                     self.sec.free_resume.take(),
                     index,
                 ) {

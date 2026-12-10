@@ -129,8 +129,8 @@ impl Lowerer<'_> {
         // `-` and `+` are counted by the native reader: it is given a set of its own.
         let anon = iso.unnamed.then(|| {
             (
-                std::mem::take(&mut self.asar.anonymous),
-                std::mem::replace(&mut self.asar.anon_prefix, format!("m{fresh}:")),
+                std::mem::take(&mut self.shared.anonymous),
+                std::mem::replace(&mut self.shared.anon_prefix, format!("m{fresh}:")),
             )
         });
         Some(Isolated(labels, keep, anon))
@@ -144,8 +144,8 @@ impl Lowerer<'_> {
         self.wla_flush(plain, current);
         self.wla.labels.restore(labels, keep);
         if let Some((map, prefix)) = anon {
-            self.asar.anonymous = map;
-            self.asar.anon_prefix = prefix;
+            self.shared.anonymous = map;
+            self.shared.anon_prefix = prefix;
         }
     }
 

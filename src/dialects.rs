@@ -51,7 +51,7 @@ impl Dialect {
 
     /// Read as ca65 reads, with the ca65 rules for macros, scopes and expressions (the native
     /// syntax and strict ca65, not asar).
-    pub fn is_ca65_family(self) -> bool {
+    pub fn shares_native_semantics(self) -> bool {
         self != Dialect::Asar
     }
 
@@ -61,14 +61,14 @@ impl Dialect {
     }
 
     /// Names follow asar's rules: `.sub` labels, `?macro` labels, namespaces, `a.b.c` members.
-    pub fn has_asar_name_scoping(self) -> bool {
+    pub fn has_namespaced_names(self) -> bool {
         self == Dialect::Asar
     }
 
     /// ca65's macros: a call may leave out its last arguments, `@local` in an argument is the
     /// caller's, `.paramcount`, and `.define`d names and ca65's functions expand inside bodies.
-    pub fn has_ca65_macro_rules(self) -> bool {
-        self.is_ca65_family()
+    pub fn has_native_macro_rules(self) -> bool {
+        self.shares_native_semantics()
     }
 
     /// The text put in front of a directive when one is written out in source (`.db`): ca65 has a
@@ -96,14 +96,14 @@ impl Dialect {
     }
 
     /// asar's functions that read files and the ROM (`filesize()`, `read1()`, `readfile1()` ...).
-    pub fn has_asar_functions(self) -> bool {
+    pub fn has_rom_functions(self) -> bool {
         self == Dialect::Asar
     }
 
     /// Native rules for floating point in an expression (`sin`, `pi`; results cut toward zero
     /// unless a whole number give or take rounding), in place of asar's.
-    pub fn has_ca65_float_math(self) -> bool {
-        self.is_ca65_family() || self == Dialect::Wla
+    pub fn has_native_float_math(self) -> bool {
+        self.shares_native_semantics()
     }
 
     /// The differences in how a line is read into a syntax tree.
@@ -337,29 +337,46 @@ impl Dialect {
     }
 }
 
-/// What the back end (passes, widths, layout, output) does differently. A dialect supplies one with
-/// [`Dialect::profile`], and `Options::profile` can replace it, so a test or a user can switch one
-/// behaviour without taking on a whole dialect. Nothing below the lowerer sees a `Dialect`.
+/// How the back end sizes operands and values.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Profile {
-    /// The program is patched into an existing ROM file through its memory map, with free space and
-    /// bank checks, rather than laid out as an image or an object.
-    pub patch_rom: bool,
+pub struct Sizing {
     /// The M and X widths are worked out from the flow of the program. (Where they are not, an
     /// immediate is as wide as it is written: see `size_by_spelling`.)
     pub track_widths: bool,
+    /// `rep`, `sep` and the width directives are followed in the order written, as ca65's smart mode
+    /// does, instead of by the flow of the program.
+    pub linear_widths: bool,
     /// How an operand is sized follows how it is written: `$12` is a byte and `$0012` a word, a name
     /// is a word or more, and an immediate is as wide as its digits, whatever M and X say.
     pub size_by_spelling: bool,
-    /// A value too big for its field is an error (otherwise its low bytes are kept, with a warning).
-    pub oversize_is_error: bool,
-    /// `per $1234` takes the number as the operand itself, not as a place to go to.
-    pub per_literal_is_operand: bool,
     /// `.b` and `.w` on an immediate say how wide it is (`adc.w #1` is 16 bits whatever M says).
     pub suffix_sets_immediate: bool,
+    /// A value too big for its field is an error (otherwise its low bytes are kept, with a warning).
+    pub oversize_is_error: bool,
+    /// A data value with a name in it (an address the linker would cut to the width) is cut to
+    /// the width of the data without an error; a bare number that does not fit is still one.
+    pub named_data_wraps: bool,
+}
+
+/// How the back end reads an operand that is a number.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Operands {
+    /// `per $1234` takes the number as the operand itself, not as a place to go to.
+    pub per_literal_is_operand: bool,
     /// A branch (`bra`, `beq`, `brl`, `per`) to a number with no name in it takes the number as the
     /// displacement itself (`bra 5` is `80 05`), not as an address.
     pub literal_branch_is_displacement: bool,
+    /// A negative address as an operand is its two's complement in the width of the operand
+    /// (`lda -2` is `A5 FE`, `lda.w -2` is `AD FE FF`), not an error.
+    pub negative_addresses_wrap: bool,
+}
+
+/// Where code and labels go.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Placement {
+    /// The program is patched into an existing ROM file through its memory map, with free space and
+    /// bank checks, rather than laid out as an image or an object.
+    pub patch_rom: bool,
     /// A label is its 16-bit address in the slot, with its bank kept apart (`:label`): arithmetic on
     /// it never reaches the bank, and a 24-bit field that holds one gets the bank added on.
     pub labels_split_bank: bool,
@@ -369,14 +386,18 @@ pub struct Profile {
     /// An `.if` that depends on an address (not known while reading) is decided by the assembler
     /// on each pass, instead of being an error.
     pub late_conditionals: bool,
-    /// A negative address as an operand is its two's complement in the width of the operand
-    /// (`lda -2` is `A5 FE`, `lda.w -2` is `AD FE FF`), not an error.
-    pub negative_addresses_wrap: bool,
-    /// A data value with a name in it (an address the linker would cut to the width) is cut to
-    /// the width of the data without an error; a bare number that does not fit is still one.
-    pub named_data_wraps: bool,
     /// Where an address counts from before any `org`.
     pub default_origin: u32,
+}
+
+/// What the back end (passes, widths, layout, output) does differently. A dialect supplies one with
+/// [`Dialect::profile`], and `Options::profile` can replace it, so a test or a user can switch one
+/// behaviour without taking on a whole dialect. Nothing below the lowerer sees a `Dialect`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Profile {
+    pub sizing: Sizing,
+    pub operands: Operands,
+    pub placement: Placement,
 }
 
 impl Dialect {
@@ -384,49 +405,70 @@ impl Dialect {
     pub fn profile(self) -> Profile {
         match self {
             Dialect::Native | Dialect::Ca65 => Profile {
-                patch_rom: false,
-                track_widths: true,
-                size_by_spelling: false,
-                oversize_is_error: true,
-                per_literal_is_operand: false,
-                suffix_sets_immediate: false,
-                literal_branch_is_displacement: false,
-                labels_split_bank: false,
-                loose_code_is_free: false,
-                late_conditionals: false,
-                negative_addresses_wrap: false,
-                named_data_wraps: false,
-                default_origin: 0,
+                sizing: Sizing {
+                    track_widths: true,
+                    linear_widths: false,
+                    size_by_spelling: false,
+                    suffix_sets_immediate: false,
+                    oversize_is_error: true,
+                    named_data_wraps: false,
+                },
+                operands: Operands {
+                    per_literal_is_operand: false,
+                    literal_branch_is_displacement: false,
+                    negative_addresses_wrap: false,
+                },
+                placement: Placement {
+                    patch_rom: false,
+                    labels_split_bank: false,
+                    loose_code_is_free: false,
+                    late_conditionals: false,
+                    default_origin: 0,
+                },
             },
             Dialect::Wla => Profile {
-                patch_rom: false,
-                track_widths: true,
-                size_by_spelling: false,
-                oversize_is_error: true,
-                per_literal_is_operand: false,
-                suffix_sets_immediate: true,
-                literal_branch_is_displacement: true,
-                labels_split_bank: true,
-                loose_code_is_free: true,
-                late_conditionals: true,
-                negative_addresses_wrap: true,
-                named_data_wraps: true,
-                default_origin: 0,
+                sizing: Sizing {
+                    track_widths: true,
+                    linear_widths: true,
+                    size_by_spelling: false,
+                    suffix_sets_immediate: true,
+                    oversize_is_error: true,
+                    named_data_wraps: true,
+                },
+                operands: Operands {
+                    per_literal_is_operand: false,
+                    literal_branch_is_displacement: true,
+                    negative_addresses_wrap: true,
+                },
+                placement: Placement {
+                    patch_rom: false,
+                    labels_split_bank: true,
+                    loose_code_is_free: true,
+                    late_conditionals: true,
+                    default_origin: 0,
+                },
             },
             Dialect::Asar => Profile {
-                patch_rom: true,
-                track_widths: false,
-                size_by_spelling: true,
-                oversize_is_error: false,
-                per_literal_is_operand: true,
-                suffix_sets_immediate: false,
-                literal_branch_is_displacement: false,
-                labels_split_bank: false,
-                loose_code_is_free: false,
-                late_conditionals: false,
-                negative_addresses_wrap: false,
-                named_data_wraps: false,
-                default_origin: 0x8000,
+                sizing: Sizing {
+                    track_widths: false,
+                    linear_widths: false,
+                    size_by_spelling: true,
+                    suffix_sets_immediate: false,
+                    oversize_is_error: false,
+                    named_data_wraps: false,
+                },
+                operands: Operands {
+                    per_literal_is_operand: true,
+                    literal_branch_is_displacement: false,
+                    negative_addresses_wrap: false,
+                },
+                placement: Placement {
+                    patch_rom: true,
+                    labels_split_bank: false,
+                    loose_code_is_free: false,
+                    late_conditionals: false,
+                    default_origin: 0x8000,
+                },
             },
         }
     }

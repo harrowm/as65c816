@@ -565,7 +565,7 @@ Goal: every WLA-DX corpus program builds to the real ROM. Left: `operand_hint_te
     name that was already a symbol is a global symbol made once (`wla_global`).
   * `Profile::negative_addresses_wrap` (Wla): a negative operand is two's complement in the width
     of the operand, as the real tool does. `ParserRules::size_prefixes` is off for Wla (`<`/`>` are
-    low/high byte operators there). `has_ca65_float_math` is true for Wla (usual priority).
+    low/high byte operators there). `has_native_float_math` is true for Wla (usual priority).
   * New text-level helpers: statements with open parentheses continue on the next line (a
     directive ending in an operator too); `{expr}` and `{%.2d{expr}}` are worked out anywhere;
     `substring("lit",a,b)`, `lobyte/hibyte`, `exists()`, `orga()`; `abs min max sign clamp atan2
@@ -582,6 +582,6 @@ Goal: every WLA-DX corpus program builds to the real ROM. Left: `operand_hint_te
 * **Rounding (follow-up, `function_test` matches; 28 of 28).** Probed each case against the real
   tools: a fraction is cut toward zero everywhere (`1.9` is 1, `-1.9` is -1, `255.9` is 255,
   `lobyte($2118+1.2)` is `$19`), never rounded away from zero. Causes fixed: a bare decimal literal
-  was rounded away (now cut where `has_ca65_float_math`); a `:=` constant under an alias was not found
+  was rounded away (now cut where `has_native_float_math`); a `:=` constant under an alias was not found
   by the float evaluator; a macro argument with a fraction was turned into an integer before being
   put into the line (it stays text now, so `\1*2.51` is worked out in floating point). `EXPECTED_FAILURES` is empty.

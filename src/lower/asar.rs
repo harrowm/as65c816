@@ -8,11 +8,6 @@ use super::*;
 /// The state of asar's dialect while reading: its `!defines`, macros, functions, namespaces,
 /// structs, tables and so on. (Native syntax leaves all of it as it starts.)
 pub(super) struct AsarState {
-    /// asar's anonymous labels: how many of each (`+`, `--`, ...) have been defined so far.
-    pub(super) anonymous: HashMap<String, usize>,
-    /// A prefix for the names of anonymous labels: a WLA-DX macro that keeps its own sets them
-    /// apart from the caller's.
-    pub(super) anon_prefix: String,
     /// asar's `spcblock`s that are open: the CPU to go back to, and the label at the end.
     pub(super) spc_blocks: Vec<SpcBlock>,
     /// asar's `arch spc700-inline`, if that is the arch: the label at the end of the block now
@@ -26,11 +21,6 @@ pub(super) struct AsarState {
     /// asar's `fillbyte`/`fillword`/... and `padbyte`/...: the bytes `fill` and `pad` repeat.
     pub(super) fill_pattern: Vec<u8>,
     pub(super) pad_pattern: Vec<u8>,
-    /// asar's `math pri` and `math round` (and what `asar 1.90` makes the default).
-    pub(super) math_pri: bool,
-    pub(super) math_round: bool,
-    pub(super) default_math_pri: bool,
-    pub(super) default_math_round_off: bool,
     /// asar's namespaces (`namespace a`, nested or not), those `pushns` saved, and the last label
     /// at each depth of `.sub` labels.
     pub(super) ns_list: Vec<String>,
@@ -42,9 +32,6 @@ pub(super) struct AsarState {
     /// asar's structs: name -> (where the next one extends from, size, size with the extensions).
     pub(super) structs: HashMap<String, (i64, i64, i64)>,
     pub(super) cur_struct: Option<asar::AsarStruct>,
-    /// asar's character table (`'a' = $01`), and the ones `pushtable` saved.
-    pub(super) char_table: HashMap<char, i64>,
-    pub(super) table_stack: Vec<HashMap<char, i64>>,
     /// asar's `;@xkas` mode, and a `rep N` waiting for the statement it repeats.
     pub(super) xkas: bool,
     /// How many macros asar has run (each one's `?labels` are its own).
@@ -53,13 +40,6 @@ pub(super) struct AsarState {
     /// asar: where the last `org` or `base` put the program counter (a struct without an
     /// address starts there).
     pub(super) struct_pos: i64,
-}
-
-/// How an `if` stands.
-struct Cond {
-    parent_active: bool,
-    taken: bool,
-    active: bool,
 }
 
 /// A macro, as asar has it: parameters named in `<angle brackets>` in the body.
@@ -187,6 +167,8 @@ const SYNTAX: TextSyntax = TextSyntax {
 
 /// The struct being defined.
 pub(super) struct AsarStruct {
+    /// Where it was opened (for the error when it never closes).
+    opened: Loc,
     key: String,
     parent: Option<String>,
     base: i64,
@@ -203,12 +185,12 @@ struct Ctx {
     buf: String,
     start: usize,
     cur: usize,
-    conds: Vec<Cond>,
+    conds: super::cond::CondStack,
 }
 
 impl Ctx {
     fn active(&self) -> bool {
-        self.conds.last().is_none_or(|c| c.active)
+        self.conds.active()
     }
 }
 
@@ -460,7 +442,9 @@ impl Lowerer<'_> {
                 (name, None, base)
             };
             self.struct_label(ctx, line, &key, pos, current);
+            let opened = self.line_loc(ctx.id, line);
             self.asar.cur_struct = Some(AsarStruct {
+                opened,
                 key,
                 parent,
                 base: pos,
@@ -539,7 +523,7 @@ impl Lowerer<'_> {
             buf: String::new(),
             start: 0,
             cur: 0,
-            conds: Vec::new(),
+            conds: super::cond::CondStack::default(),
         };
         self.exec(&mut ctx, &stmts, current, 0);
         self.flush(&mut ctx, current);
@@ -729,11 +713,7 @@ impl Lowerer<'_> {
                     let text = self.expand_defines(rest, 0);
                     self.asar_eval(ctx.id, line, &text).is_some_and(|v| v != 0)
                 };
-                ctx.conds.push(Cond {
-                    parent_active,
-                    taken: truth,
-                    active: parent_active && truth,
-                });
+                ctx.conds.open(parent_active, truth);
             }
             "elseif" | "else" => {
                 let Some(frame) = ctx.conds.last() else {
@@ -754,12 +734,10 @@ impl Lowerer<'_> {
                         self.asar_eval(ctx.id, line, &text).is_some_and(|v| v != 0)
                     }
                 };
-                let frame = ctx.conds.last_mut().expect("checked");
-                frame.active = truth;
-                frame.taken |= truth;
+                ctx.conds.next_branch(|| truth, word == "else");
             }
             _ => {
-                if ctx.conds.pop().is_none() {
+                if ctx.conds.close().is_none() {
                     self.error("E0003", "`endif` without a matching `if`", Some(loc));
                 }
             }
@@ -933,7 +911,7 @@ impl Lowerer<'_> {
                 self.flush(ctx, current);
                 let text = self.expand_defines(value.trim(), 0);
                 if let Some(v) = self.asar_eval(ctx.id, line, &text) {
-                    self.asar.char_table.insert(c, v);
+                    self.shared.char_table.insert(c, v);
                 }
                 return;
             }
@@ -1097,8 +1075,8 @@ impl Lowerer<'_> {
                     }
                 };
                 match words.first().map(String::as_str) {
-                    Some("pri") if words.len() == 2 => self.asar.math_pri = on,
-                    Some("round") if words.len() == 2 => self.asar.math_round = on,
+                    Some("pri") if words.len() == 2 => self.shared.math_pri = on,
+                    Some("round") if words.len() == 2 => self.shared.math_round = on,
                     _ => self.error(
                         "E0003",
                         "`math` takes `pri` or `round`, then `on` or `off`",
@@ -1129,13 +1107,13 @@ impl Lowerer<'_> {
                     self.flush(ctx, current); // what came before used the old table
                 }
                 match word.as_str() {
-                    "pushtable" => self.asar.table_stack.push(self.asar.char_table.clone()),
+                    "pushtable" => self.shared.table_stack.push(self.shared.char_table.clone()),
                     "pulltable" => {
-                        if let Some(table) = self.asar.table_stack.pop() {
-                            self.asar.char_table = table;
+                        if let Some(table) = self.shared.table_stack.pop() {
+                            self.shared.char_table = table;
                         }
                     }
-                    "cleartable" => self.asar.char_table.clear(),
+                    "cleartable" => self.shared.char_table.clear(),
                     _ => {}
                 }
                 let words: Vec<String> = rest
@@ -1154,8 +1132,8 @@ impl Lowerer<'_> {
                     };
                     if major == Some(1) && new {
                         self.flush(ctx, current);
-                        self.asar.default_math_pri = true;
-                        self.asar.default_math_round_off = true;
+                        self.shared.default_math_pri = true;
+                        self.shared.default_math_round_off = true;
                     }
                 } else if word == "warnings" {
                     self.asar_warnings(&words, ctx, current, loc);
@@ -1657,7 +1635,7 @@ impl Lowerer<'_> {
                 }
             }
         }
-        self.asar.char_table = table;
+        self.shared.char_table = table;
     }
 
     fn asar_warnings(&mut self, words: &[String], ctx: &mut Ctx, current: &str, loc: Loc) {
@@ -1909,6 +1887,141 @@ impl Lowerer<'_> {
         self.asar_spc_leave_inline();
         if let Some(&(_, _, loc, _)) = self.asar.spc_blocks.last() {
             self.error("E0003", "`spcblock` without an `endspcblock`", Some(loc));
+        }
+    }
+}
+
+impl Lowerer<'_> {
+    /// Where a `struct` that has been opened and not closed was opened.
+    pub(super) fn asar_open_struct(&self) -> Option<Loc> {
+        self.asar.cur_struct.as_ref().map(|s| s.opened)
+    }
+
+    /// The memory map as far as reading has got.
+    pub(super) fn asar_mapper(&self) -> crate::rom::Mapper {
+        self.asar.mapper
+    }
+
+    /// `(size, size with extensions)` of the struct `key`.
+    pub(super) fn asar_struct_sizes(&self, key: &str) -> Option<(i64, i64)> {
+        self.asar
+            .structs
+            .get(key)
+            .map(|&(_, size, object)| (size, object))
+    }
+
+    /// The directives that only asar has: namespaces, the `fill` and `pad` patterns, and the
+    /// memory map. (`node` and `args` are the directive's syntax; `name` is its canonical spelling.)
+    pub(super) fn asar_directive(
+        &mut self,
+        name: &str,
+        node: &SyntaxNode,
+        args: &[SyntaxNode],
+        loc: Loc,
+    ) -> Option<Item> {
+        match name {
+            ".pushns" => {
+                let saved = (std::mem::take(&mut self.asar.ns_list), self.asar.ns_nested);
+                self.asar.ns_saved.push(saved);
+                self.asar.ns_nested = false;
+                None
+            }
+            ".pullns" => {
+                match self.asar.ns_saved.pop() {
+                    Some((list, nested)) => {
+                        (self.asar.ns_list, self.asar.ns_nested) = (list, nested)
+                    }
+                    None => self.error("E0003", "`pullns` without a `pushns`", Some(loc)),
+                }
+                None
+            }
+            ".namespace" => {
+                let words: Vec<String> = node
+                    .children_with_tokens()
+                    .filter_map(|e| e.into_token())
+                    .filter(|t| !t.kind().is_trivia() && t.kind() != SyntaxKind::Newline)
+                    .skip(1)
+                    .map(|t| t.text().trim_matches('"').to_string())
+                    .collect();
+                match words.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+                    [] => {
+                        self.error(
+                            "E0003",
+                            "a `namespace` is `namespace name`, `namespace off` or `namespace nested on|off`",
+                            Some(loc),
+                        );
+                    }
+                    ["off"] => {
+                        if self.asar.ns_nested {
+                            self.asar.ns_list.pop();
+                        } else {
+                            self.asar.ns_list.clear();
+                        }
+                    }
+                    ["nested", flag] => self.asar.ns_nested = flag.eq_ignore_ascii_case("on"),
+                    [name] => {
+                        if !self.asar.ns_nested {
+                            self.asar.ns_list.clear();
+                        }
+                        self.asar.ns_list.push((*name).to_string());
+                    }
+                    _ => self.error("E0003", "a `namespace` is `namespace name`, `namespace off` or `namespace nested on|off`", Some(loc)),
+                }
+                None
+            }
+            ".fillbyte" | ".fillword" | ".filllong" | ".filldword" | ".padbyte" | ".padword"
+            | ".padlong" | ".paddword" => {
+                let value = self.expr(&args[0], loc)?;
+                let value = self.known_value(&value, loc)?;
+                let width = match name.trim_start_matches(".fill").trim_start_matches(".pad") {
+                    "byte" => 1,
+                    "word" => 2,
+                    "long" => 3,
+                    _ => 4,
+                };
+                let bytes: Vec<u8> = (0..width).map(|i| (value >> (8 * i)) as u8).collect();
+                if name.starts_with(".fill") {
+                    self.asar.fill_pattern = bytes;
+                } else {
+                    self.asar.pad_pattern = bytes;
+                }
+                None
+            }
+            ".fill" => {
+                let count = self.expr(&args[0], loc)?;
+                let count = self.known_value(&count, loc)?;
+                let pattern = self.asar.fill_pattern.clone();
+                let bytes = (0..count.max(0) as usize)
+                    .map(|i| pattern[i % pattern.len()])
+                    .collect();
+                Some(Item::Bytes(bytes))
+            }
+            ".pad" => {
+                let target = self.expr(&args[0], loc)?;
+                Some(Item::Rom(RomItem::Pad(
+                    target,
+                    self.asar.pad_pattern.clone(),
+                )))
+            }
+            ".sa1rom" if !args.is_empty() => {
+                let mut banks = [0u8, 1, 2, 3];
+                for (slot, arg) in banks.iter_mut().zip(args) {
+                    let e = self.expr(arg, loc)?;
+                    *slot = u8::try_from(self.known_value(&e, loc)?).unwrap_or(0);
+                }
+                self.asar.mapper = crate::rom::Mapper::Sa1Rom(banks);
+                Some(Item::Rom(RomItem::Mapper(self.asar.mapper)))
+            }
+            ".lorom" | ".hirom" | ".exlorom" | ".exhirom" | ".sa1rom" | ".sfxrom" | ".norom" => {
+                crate::rom::Mapper::from_directive(&name[1..])
+                    .inspect(|m| self.asar.mapper = *m)
+                    .map(|m| Item::Rom(RomItem::Mapper(m)))
+            }
+            ".fullsa1rom" => {
+                self.asar.mapper = crate::rom::Mapper::BigSa1Rom;
+                Some(Item::Rom(RomItem::Mapper(self.asar.mapper)))
+            }
+            _ => None,
         }
     }
 }

@@ -64,6 +64,8 @@ fn sections_need_a_quoted_name() {
 #[test]
 fn data_directives_check_their_arguments() {
     refused(".DSB 1 2 3", "takes a count and a value");
+    refused(".DSB 3", "takes a count and a value");
+    refused(".DSW 2", "takes a count and a value");
     refused(".DSW 1 2 3", "takes a count and a value");
     refused(".DATA 1", "needs a `.table` first");
     refused(".TABLE", "table");
@@ -321,4 +323,13 @@ fn struct_and_enum_sizes_of_every_kind() {
             0x1F, 3, 9, 0x12, 0x1E, 0x0F, 0x0D, 0x20, 0x23, 0x27, 0x29, 0x28
         ]
     );
+}
+
+#[test]
+fn braces_are_only_read_as_part_of_a_name() {
+    // The real tools refuse a brace group that is not attached to a name.
+    refused(".db {1+1}", "only read as part of a name");
+    refused(".db 5+{1}", "only read as part of a name");
+    let r = built(".DEFINE N 3\n.DEFINE V3 9\n.SECTION \"x\" FORCE\n.db V{N}, 1+V{N}\n.ENDS\n");
+    assert_eq!(&r[..2], [9, 10]);
 }

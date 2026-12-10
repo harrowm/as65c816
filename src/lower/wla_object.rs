@@ -22,18 +22,67 @@ impl WlaState {
     }
 }
 
+/// What one object file exports: numbers, and fractions (kept as text, as the linker keeps them).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct FileLink {
+    pub(super) values: HashMap<String, i64>,
+    pub(super) texts: HashMap<String, String>,
+}
+
+/// What every file exports, by file: the link phase's result, which the next reading is given so
+/// that a file sees what the files after it export, as the linker lets it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct LinkSeed {
+    pub(super) files: Vec<FileLink>,
+}
+
+impl LinkSeed {
+    /// Nothing is exported by any file: there is nothing to share, so nothing to read again for.
+    pub(super) fn exports_nothing(&self) -> bool {
+        self.files
+            .iter()
+            .all(|f| f.values.is_empty() && f.texts.is_empty())
+    }
+
+    /// Reading again with `found` would give the same result as with `self`.
+    pub(super) fn settled_by(&self, found: &LinkSeed) -> bool {
+        self == found || (self.files.is_empty() && found.exports_nothing())
+    }
+}
+
 impl Lowerer<'_> {
-    /// Start reading another object file.
-    pub(super) fn next_object(&mut self, defines: &[(String, i64)]) {
-        // An export that named things defined further down the file is a number now.
+    /// The object file is read: an export that named things defined further down the file is a
+    /// number now. The result is everything the file exports.
+    pub(super) fn finish_object(&mut self) -> FileLink {
         for name in std::mem::take(&mut self.wla.pending_exports) {
             if let Some(text) = self.wla.text_defines.get(&name).cloned()
                 && !text.contains('.')
                 && let Some(value) = self.wla_quiet_value(FileId(0), 0, &text)
             {
-                self.wla.exports.insert(name, value);
+                self.wla.exports.insert(name.clone(), value);
+                self.wla.own.values.insert(name, value);
             }
         }
+        self.wla.own.clone()
+    }
+
+    /// Make known to file `index` what the other files export (from the link phase).
+    pub(super) fn apply_link_seed(&mut self, index: usize, seed: &LinkSeed) {
+        for (j, file) in seed.files.iter().enumerate().filter(|(j, _)| *j != index) {
+            let _ = j;
+            for (name, value) in &file.values {
+                self.wla.exports.entry(name.clone()).or_insert(*value);
+                self.consts.entry(name.clone()).or_insert(*value);
+            }
+            for (name, text) in &file.texts {
+                self.wla.linked.insert(name.clone(), text.clone());
+                self.wla.text_defines.insert(name.clone(), text.clone());
+            }
+        }
+    }
+
+    /// Start reading object file `index` (not the first).
+    pub(super) fn next_object(&mut self, defines: &[(String, i64)], index: usize, seed: &LinkSeed) {
         let linked = std::mem::take(&mut self.wla.linked);
         self.wla.next_object();
         self.wla.text_defines.extend(linked.clone());
@@ -48,6 +97,7 @@ impl Lowerer<'_> {
         for (name, value) in &self.wla.exports {
             self.consts.insert(name.clone(), *value);
         }
+        self.apply_link_seed(index, seed);
         self.once.clear();
         // Each object starts with the registers 8 bits wide.
         for change in [WidthChange::A8, WidthChange::I8] {
@@ -75,12 +125,16 @@ impl Lowerer<'_> {
             let name = name.split_whitespace().next().unwrap_or(name);
             if let Some(value) = self.wla_constant(name) {
                 self.wla.exports.insert(name.to_string(), value);
+                self.wla.own.values.insert(name.to_string(), value);
                 self.wla_global(plain, line, name, &value.to_string());
             } else if let Some(text) = self.wla.text_defines.get(name).cloned()
                 && !text.starts_with('"')
             {
                 // A define that is not a number yet (it names what the other files define): the
                 // program's symbol is that expression.
+                if text.contains('.') {
+                    self.wla.own.texts.insert(name.to_string(), text.clone());
+                }
                 self.wla.pending_exports.push(name.to_string());
                 self.wla_global(plain, line, name, &text);
             }
@@ -88,53 +142,20 @@ impl Lowerer<'_> {
     }
 }
 
-/// The numbers with a fraction that a file defines and exports (`.DEFINE X = 5.51` and
-/// `.EXPORT X`): the linker works them out, so every file sees them as that number.
-pub(super) fn exported_fractions(source: &str) -> Vec<(String, String)> {
-    let mut exported: Vec<String> = Vec::new();
-    let mut defined: Vec<(String, String)> = Vec::new();
-    for line in source.lines() {
-        let line = line.split(';').next().unwrap_or("").trim();
-        let lower = line.to_ascii_lowercase();
-        if let Some(rest) = lower.strip_prefix(".export") {
-            exported.extend(
-                rest.split(',')
-                    .map(|n| n.trim().to_string())
-                    .filter(|n| !n.is_empty()),
-            );
-        } else if lower.starts_with(".define ") {
-            let rest = line[".define ".len()..].trim();
-            let (name, value) = rest
-                .split_once(|c: char| c == '=' || c.is_whitespace())
-                .unwrap_or((rest, ""));
-            let value = value.trim().trim_start_matches('=').trim();
-            let fraction = value.contains('.')
-                && value
-                    .chars()
-                    .all(|c| c.is_ascii_digit() || c == '.' || c == '-')
-                && value.chars().any(|c| c.is_ascii_digit());
-            if fraction {
-                defined.push((name.to_string(), value.to_string()));
-            }
-        }
-    }
-    defined
-        .into_iter()
-        .filter(|(name, _)| exported.iter().any(|e| e.eq_ignore_ascii_case(name)))
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn exported_numbers_with_a_fraction_are_found() {
-        let source = ".define A = 5.51\n.define B 2\n.define C = 0.5 ; x\n.export A, B\n";
-        assert_eq!(
-            exported_fractions(source),
-            vec![("A".to_string(), "5.51".to_string())]
-        );
-        assert!(exported_fractions(".define A = 1.5\n").is_empty());
+    fn a_link_with_nothing_exported_settles_at_once() {
+        let none = LinkSeed {
+            files: vec![FileLink::default(), FileLink::default()],
+        };
+        assert!(LinkSeed::default().settled_by(&none));
+        let mut some = none.clone();
+        some.files[1].values.insert("A".into(), 1);
+        assert!(!LinkSeed::default().settled_by(&some));
+        assert!(!none.settled_by(&some));
+        assert!(some.settled_by(&some.clone()));
     }
 }

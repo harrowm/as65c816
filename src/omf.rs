@@ -505,6 +505,9 @@ fn default_kind(name: &str) -> Kind {
 
 /// Join `objects` into an OMF load file. The errors are messages naming the file (and line).
 pub fn link_omf(objects: &[Object], options: &OmfOptions) -> Result<Vec<u8>, Vec<String>> {
+    if objects.is_empty() {
+        return Err(vec!["there are no object files to link".to_string()]);
+    }
     let mut errors: Vec<String> = Vec::new();
     if options.load_name.len() > 10 || !options.load_name.is_ascii() {
         errors.push("the load name is at most 10 ASCII characters".into());

@@ -230,9 +230,9 @@ independent of each other and are done only if wanted.
   done as part of phase 2, where the groups are defined, because it needs the group table to
   check against (decision: not worth a throwaway version first).
 * **Phase 1 done.** No `is_asar()` is left outside `dialects.rs`. Decisions: lower.rs checks became
-  named methods by *feature* (`has_text_defines`, `has_asar_name_scoping`, `has_ca65_macro_rules`,
+  named methods by *feature* (`has_text_defines`, `has_namespaced_names`, `has_native_macro_rules`,
   `has_pseudo_opcodes`, `strings_have_widths_and_tables`, `ifdef_sees_text_defines`,
-  `has_asar_functions`, `has_ca65_float_math`, `directive_prefix`), not by dialect, so a future
+  `has_rom_functions`, `has_native_float_math`, `directive_prefix`), not by dialect, so a future
   dialect can pick features independently. The parser's 14 checks became one `ParserRules` struct
   (`Dialect::parser_rules()`), built once per parse instead of asking per token. The surviving
   `is_asar()`/`==` tests live only inside `dialects.rs`.
@@ -265,7 +265,7 @@ independent of each other and are done only if wanted.
   is gone. `lower.rs` has no `Dialect::` or `is_asar` left; the shared statement path asks only
   feature questions. **Deviation 1:** the ca65-only branches (macro argument checks,
   `.paramcount`, `.rept` collection) were *not* moved into a `Ca65Rules` helper: they are answered
-  by `Dialect::has_ca65_macro_rules()` and sit inside the shared macro code that native and any
+  by `Dialect::has_native_macro_rules()` and sit inside the shared macro code that native and any
   future ca65-like dialect both use; extracting them would need the macro machinery split in two.
   **Deviation 2:** `AsarState` is still a field of `Lowerer` (not owned by `AsarFrontend`), because
   asar's directive handlers and function calls reach it from shared methods (`asar_eval`,
@@ -287,7 +287,7 @@ independent of each other and are done only if wanted.
 * **Phase 6 done (strict ca65, scoped to what is certain).** `Dialect::Ca65`: Base directives only
   (our `Ours` family `.arch`/`.assume`/`.test`/`.endtest`/`.expect` refused with a message), dotted
   spelling only (`has_dotless_spelling` is native-only), no ROM directives, the ca65 macro/float
-  rules (`is_ca65_family()`), the native front end and profile; `--dialect native|ca65|asar`
+  rules (`shares_native_semantics()`), the native front end and profile; `--dialect native|ca65|asar`
   (`FromStr`), `--asar` kept and a clash is exit 2. **Decision on owner question 3:** build it, but
   only refuse what is certainly ours. I did *not* chase "constructs ca65 rejects that native
   accepts" beyond that (no `ca65` oracle was available here and guessing would refuse valid

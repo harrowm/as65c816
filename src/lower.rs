@@ -25,7 +25,9 @@ use m65c816_isa::opcodes::{Mnemonic, Mode};
 
 mod asar;
 pub(crate) mod ca65;
+mod cond;
 mod frontend;
+mod shared;
 mod text;
 mod wla;
 mod wla_ascii;
@@ -64,6 +66,9 @@ pub(crate) struct ParseCache {
     pub auto_import: bool,
     /// The ROM-patching directives are on for native syntax too (`Options::rom_directives`).
     pub rom_directives: bool,
+    /// What the files of a WLA-DX program export, as the last round found it: the next round
+    /// starts from it, and usually reads the files once to confirm it.
+    link: wla_object::LinkSeed,
 }
 
 impl ParseCache {
@@ -492,6 +497,11 @@ pub(crate) struct Lowered {
 }
 
 /// Read `entry` and everything it includes. `defines` are `-D NAME=VALUE` constants.
+///
+/// With several files (WLA-DX's object files) there is a link phase first: every file is read, its
+/// diagnostics thrown away, to find what each exports; that is repeated, giving each file what
+/// the others exported, until it stops changing. The reading that counts then starts from it, so
+/// a file sees what the files after it export, whatever the order they are given in.
 pub(crate) fn lower(
     entry: &str,
     objects: &[String],
@@ -501,6 +511,38 @@ pub(crate) fn lower(
     probes: &HashMap<usize, i64>,
     cache: &mut ParseCache,
 ) -> Lowered {
+    let mut seed = std::mem::take(&mut cache.link);
+    if !objects.is_empty() {
+        for _ in 0..=objects.len() + 1 {
+            let mut quiet = crate::diag::Diagnostics::new();
+            let (_, found) = lower_files(
+                entry, objects, loader, &mut quiet, defines, probes, cache, &seed,
+            );
+            let settled = seed.settled_by(&found);
+            seed = found;
+            if settled {
+                break;
+            }
+        }
+    }
+    let lowered = lower_files(entry, objects, loader, sink, defines, probes, cache, &seed).0;
+    cache.link = seed;
+    lowered
+}
+
+/// One reading of the files, given what the link phase knows. The second result is what each
+/// file exported.
+#[allow(clippy::too_many_arguments)]
+fn lower_files(
+    entry: &str,
+    objects: &[String],
+    loader: &dyn SourceLoader,
+    sink: &mut dyn DiagnosticSink,
+    defines: &[(String, i64)],
+    probes: &HashMap<usize, i64>,
+    cache: &mut ParseCache,
+    seed: &wla_object::LinkSeed,
+) -> (Lowered, wla_object::LinkSeed) {
     cache.raw = cache.arch != Arch::W65816;
     let mut lowerer = Lowerer {
         arch: cache.arch,
@@ -513,9 +555,10 @@ pub(crate) fn lower(
         consts: HashMap::new(),
         known: HashSet::new(),
         macros: HashMap::new(),
-        conds: Vec::new(),
+        conds: cond::CondStack::default(),
         scope: String::new(),
         scope_path: Vec::new(),
+        scope_opened: Vec::new(),
         anon_scopes: 0,
         probes,
         cache,
@@ -547,30 +590,23 @@ pub(crate) fn lower(
         anon_count: 0,
         mute: 0,
         wla: wla::WlaState::default(),
+        shared: shared::SharedState::default(),
         asar: asar::AsarState {
-            anonymous: HashMap::new(),
-            anon_prefix: String::new(),
             defines: HashMap::new(),
             macros: HashMap::new(),
             functions: HashMap::new(),
             fill_pattern: vec![0],
             pad_pattern: vec![0],
-            math_pri: false,
-            math_round: false,
-            default_math_pri: false,
-            default_math_round_off: false,
             ns_list: Vec::new(),
             ns_nested: false,
             ns_saved: Vec::new(),
             mapper: crate::rom::Mapper::default(),
             sublabels: Vec::new(),
             structs: HashMap::new(),
-            char_table: HashMap::new(),
             xkas: false,
             macro_calls: 0,
             repeat_next: None,
             struct_pos: 0x8000,
-            table_stack: Vec::new(),
             cur_struct: None,
             spc_blocks: Vec::new(),
             spc_inline: None,
@@ -608,42 +644,19 @@ pub(crate) fn lower(
         );
         lowerer.stmts.push(Stmt { loc, item });
     }
-    if !objects.is_empty() {
-        for name in std::iter::once(entry).chain(objects.iter().map(String::as_str)) {
-            if let Ok(loaded) = loader.load(name, None)
-                && let Ok(text) = String::from_utf8(loaded.bytes)
-            {
-                lowerer
-                    .wla
-                    .linked
-                    .extend(wla_object::exported_fractions(&text));
-            }
-        }
-        let linked = lowerer.wla.linked.clone();
-        lowerer.wla.text_defines.extend(linked);
-    }
-    // Files that only define things go first: what they export is known to the files that use it
-    // (the linker works those out before it places anything).
-    let mut order: Vec<&str> = std::iter::once(entry)
+    let names: Vec<&str> = std::iter::once(entry)
         .chain(objects.iter().map(String::as_str))
         .collect();
-    if !objects.is_empty() {
-        let places = |name: &str| {
-            loader.load(name, None).is_ok_and(|l| {
-                let text = String::from_utf8_lossy(&l.bytes).to_ascii_lowercase();
-                [".section", ".ramsection", ".db", ".dw", ".dl"]
-                    .iter()
-                    .any(|d| text.contains(d))
-            })
-        };
-        order.sort_by_key(|name| places(name));
-    }
-    for (i, name) in order.into_iter().enumerate() {
+    let mut found = wla_object::LinkSeed::default();
+    lowerer.apply_link_seed(0, seed);
+    for (i, name) in names.into_iter().enumerate() {
         if i > 0 {
-            lowerer.next_object(defines);
+            found.files.push(lowerer.finish_object());
+            lowerer.next_object(defines, i, seed);
         }
         lowerer.file(name, None, None);
     }
+    found.files.push(lowerer.finish_object());
     lowerer.asar_spc_finish();
     if lowerer.cache.auto_import {
         let names: Vec<(String, AddrSize)> = lowerer
@@ -666,14 +679,31 @@ pub(crate) fn lower(
             });
         }
     }
+    if let Some(&opened) = lowerer.scope_opened.last() {
+        lowerer.error(
+            "E0003",
+            "a `.proc` or `.scope` is never closed with `.endproc` or `.endscope`",
+            Some(opened),
+        );
+    }
+    if let Some(opened) = lowerer.asar_open_struct() {
+        lowerer.error(
+            "E0003",
+            "a `struct` is never closed with `endstruct`",
+            Some(opened),
+        );
+    }
     if !lowerer.warn_stack.is_empty() {
         lowerer.error("E0003", "`warnings push` without a `warnings pull`", None);
     }
-    Lowered {
-        files: lowerer.files,
-        stmts: lowerer.stmts,
-        errors: lowerer.errors,
-    }
+    (
+        Lowered {
+            files: lowerer.files,
+            stmts: lowerer.stmts,
+            errors: lowerer.errors,
+        },
+        found,
+    )
 }
 
 /// A macro, with its body cut up once, so that calling it is just putting the pieces together.
@@ -767,22 +797,12 @@ struct Collect {
     counter: Option<String>,
 }
 
-/// One `.if` level.
-struct Cond {
-    /// Is the enclosing code being assembled?
-    parent_active: bool,
-    /// Has a branch of this `.if` already been taken?
-    taken: bool,
-    active: bool,
-    seen_else: bool,
-    /// Decided by the assembler (see [`LateIf`]): every branch is read.
-    late: bool,
-}
-
 /// Macro expansions nested deeper than this are an error.
 const MAX_EXPANSION_DEPTH: usize = 32;
 
 struct Lowerer<'a> {
+    /// What more than one front end keeps (see [`shared::SharedState`]).
+    shared: shared::SharedState,
     /// What only asar's dialect uses (see [`asar::AsarState`]).
     asar: asar::AsarState,
     /// What only WLA-DX's dialect uses (see [`wla::WlaState`]).
@@ -799,12 +819,14 @@ struct Lowerer<'a> {
     /// Every name defined so far (for `.ifdef`).
     known: HashSet<String>,
     macros: HashMap<String, Rc<MacroDef>>,
-    conds: Vec<Cond>,
+    conds: cond::CondStack,
     /// The scope of `@local` names: the last global label, plus a suffix inside macro expansions.
     scope: String,
     /// ca65's `.scope` and `.proc`: the names of the ones that are open, outermost first, and how
     /// many unnamed ones there have been.
     scope_path: Vec<String>,
+    /// Where each of the open ones was opened.
+    scope_opened: Vec<Loc>,
     anon_scopes: usize,
     /// Addresses found by the last round of assembling, for `.if` and friends that ask for `*`.
     probes: &'a HashMap<usize, i64>,
@@ -1025,13 +1047,13 @@ impl Lowerer<'_> {
                     .map(|t| t.text().to_string())
                     .filter(|t| t != ":")
                     .collect();
-                let count = self.asar.anonymous.entry(text.clone()).or_insert(0);
+                let count = self.shared.anonymous.entry(text.clone()).or_insert(0);
                 *count += 1;
-                let name = format!("\u{1}{}{text}{count}", self.asar.anon_prefix);
+                let name = format!("\u{1}{}{text}{count}", self.shared.anon_prefix);
                 self.known.insert(name.clone());
                 Some(Item::Label(name))
             }
-            SyntaxKind::Label if self.cache.dialect.has_asar_name_scoping() => {
+            SyntaxKind::Label if self.cache.dialect.has_namespaced_names() => {
                 let words: Vec<String> = node
                     .children_with_tokens()
                     .filter_map(|e| e.into_token())
@@ -1064,7 +1086,7 @@ impl Lowerer<'_> {
                     .filter_map(|e| e.into_token())
                     .filter(|t| t.kind() != SyntaxKind::Whitespace);
                 let first = words.next()?;
-                let name = if self.cache.dialect.has_asar_name_scoping() {
+                let name = if self.cache.dialect.has_namespaced_names() {
                     self.asar_define_label(first.text(), false, false)
                 } else {
                     let scoped = self.scoped(first.text());
@@ -1219,7 +1241,7 @@ impl Lowerer<'_> {
     // --- the line-by-line driver: conditionals, macros, repeats ---
 
     fn active(&self) -> bool {
-        !self.ended && self.conds.last().is_none_or(|c| c.active)
+        !self.ended && self.conds.active()
     }
 
     /// Lower every line of a parsed file (or macro expansion).
@@ -1227,7 +1249,7 @@ impl Lowerer<'_> {
     /// not when it is in a skipped `.if` branch. (A macro body is reported where it is written, and
     /// again each time it is called.)
     fn run(&mut self, id: FileId, root: SyntaxNode, errors: Vec<ParseError>, current: &str) {
-        let cond_base = self.conds.len();
+        let cond_base = self.conds.depth();
         let mut collect: Option<Collect> = None;
         for line in root.children() {
             let orig_range = line.text_range();
@@ -1260,7 +1282,7 @@ impl Lowerer<'_> {
                         .conds
                         .last()
                         .is_some_and(|c| c.parent_active && !c.taken));
-            if self.cache.dialect.has_ca65_macro_rules() && collect.is_none() && eligible {
+            if self.cache.dialect.has_native_macro_rules() && collect.is_none() && eligible {
                 let name = directive_name.as_deref();
                 match name {
                     Some(d @ (".define" | ".undef" | ".undefine")) => {
@@ -1307,7 +1329,7 @@ impl Lowerer<'_> {
             let at = |range: TextRange| if rw { orig_range } else { range };
             // (ca65: a macro body is text until it is called, and may use `{}` and the like.)
             let in_body = collect.as_ref().is_some_and(|c| c.block.is_none())
-                && self.cache.dialect.has_ca65_macro_rules()
+                && self.cache.dialect.has_native_macro_rules()
                 && (ca65::is_text_level(&line.text().to_string())
                     || self.ca_uses_define(&line.text().to_string()));
             if self.active() && !in_body {
@@ -1484,7 +1506,7 @@ impl Lowerer<'_> {
                 Some(c.loc),
             );
         }
-        if self.conds.len() > cond_base {
+        if self.conds.depth() > cond_base {
             let loc = Loc {
                 file: id,
                 range: root.text_range(),
@@ -1698,7 +1720,7 @@ impl Lowerer<'_> {
     fn known_value(&mut self, expr: &Expr, loc: Loc) -> Option<i64> {
         let pc = self.read_time_pc(expr, loc);
         let rom = self.cache.rom.clone().unwrap_or_else(|| Vec::new().into());
-        let mapper = self.asar.mapper;
+        let mapper = self.asar_mapper();
         let funcs = move |name: &str, args: &[i64]| crate::rom::function(mapper, &rom, name, args);
         let env = Env {
             symbols: &self.consts,
@@ -1891,7 +1913,7 @@ impl Lowerer<'_> {
     /// The condition of an `.if` that is not known while reading (it names an address): the
     /// expression, to be decided by the assembler, if the dialect allows it.
     fn late_condition(&mut self, node: Option<&SyntaxNode>, loc: Loc) -> Option<Expr> {
-        if !self.cache.dialect.profile().late_conditionals {
+        if !self.cache.dialect.profile().placement.late_conditionals {
             return None;
         }
         let expr = self.expr(node?, loc)?;
@@ -1937,13 +1959,7 @@ impl Lowerer<'_> {
                 } else if name == ".if" {
                     if let Some(expr) = self.late_condition(first_arg.as_ref(), loc) {
                         self.push_late(LateIf::If(expr), loc);
-                        self.conds.push(Cond {
-                            parent_active,
-                            taken: true,
-                            active: true,
-                            seen_else: false,
-                            late: true,
-                        });
+                        self.conds.open_late(parent_active);
                         return;
                     }
                     self.const_eval(first_arg.as_ref(), loc, ".if")
@@ -1970,13 +1986,7 @@ impl Lowerer<'_> {
                         }
                     }
                 };
-                self.conds.push(Cond {
-                    parent_active,
-                    taken: truth,
-                    active: parent_active && truth,
-                    seen_else: false,
-                    late: false,
-                });
+                self.conds.open(parent_active, truth);
             }
             ".elseif" | ".else" => {
                 let Some(frame) = self.conds.last() else {
@@ -2010,20 +2020,20 @@ impl Lowerer<'_> {
                     }
                     return;
                 }
-                let truth = if !parent_active || taken {
-                    false
-                } else if name == ".elseif" {
-                    self.const_eval(first_arg.as_ref(), loc, ".elseif")
-                        .is_some_and(|v| v != 0)
-                } else {
-                    true
+                let elseif = name == ".elseif";
+                let truth = |this: &mut Self| {
+                    if elseif {
+                        this.const_eval(first_arg.as_ref(), loc, ".elseif")
+                            .is_some_and(|v| v != 0)
+                    } else {
+                        true
+                    }
                 };
-                let frame = self.conds.last_mut().expect("checked");
-                frame.active = parent_active && truth;
-                frame.taken |= truth;
-                frame.seen_else = name == ".else";
+                // (The condition is only worked out where the branch could be taken.)
+                let take = parent_active && !taken && truth(self);
+                self.conds.next_branch(|| take, !elseif);
             }
-            _ => match self.conds.pop() {
+            _ => match self.conds.close() {
                 None => self.error("E0003", "`.endif` without a matching `.if`", Some(loc)),
                 Some(frame) if frame.late && frame.parent_active => {
                     self.push_late(LateIf::End, loc);
@@ -2091,7 +2101,7 @@ impl Lowerer<'_> {
         let mut args = args;
         let given = args.len();
         // ca65 lets a call leave out the last arguments.
-        if self.cache.dialect.has_ca65_macro_rules() && args.len() < def.params.len() {
+        if self.cache.dialect.has_native_macro_rules() && args.len() < def.params.len() {
             args.resize(def.params.len(), String::new());
         }
         if args.len() != def.params.len() {
@@ -2107,7 +2117,7 @@ impl Lowerer<'_> {
             return;
         }
         // A `@local` name in an argument means the caller's, not one inside the macro.
-        if self.cache.dialect.has_ca65_macro_rules() && args.iter().any(|a| a.contains('@')) {
+        if self.cache.dialect.has_native_macro_rules() && args.iter().any(|a| a.contains('@')) {
             let k = self.outer_scopes.len();
             self.outer_scopes.push(self.scope.clone());
             for arg in &mut args {
@@ -2140,7 +2150,7 @@ impl Lowerer<'_> {
                 }
             }
         }
-        if self.cache.dialect.has_ca65_macro_rules()
+        if self.cache.dialect.has_native_macro_rules()
             && text.to_ascii_lowercase().contains(".paramcount")
         {
             text = replace_paramcount(&text, given);
@@ -2805,6 +2815,7 @@ impl Lowerer<'_> {
                     format!("__scope{}", self.anon_scopes)
                 });
                 self.scope_path.push(part);
+                self.scope_opened.push(loc);
                 if name == ".proc" {
                     if let Some(label) = &label {
                         self.scope = label.clone(); // `@local` names belong to it
@@ -2814,6 +2825,7 @@ impl Lowerer<'_> {
                 None
             }
             ".endscope" | ".endproc" => {
+                self.scope_opened.pop();
                 if self.scope_path.pop().is_none() {
                     self.error(
                         "E0003",
@@ -2823,82 +2835,10 @@ impl Lowerer<'_> {
                 }
                 None
             }
-            ".pushns" => {
-                let saved = (std::mem::take(&mut self.asar.ns_list), self.asar.ns_nested);
-                self.asar.ns_saved.push(saved);
-                self.asar.ns_nested = false;
-                None
-            }
-            ".pullns" => {
-                match self.asar.ns_saved.pop() {
-                    Some((list, nested)) => {
-                        (self.asar.ns_list, self.asar.ns_nested) = (list, nested)
-                    }
-                    None => self.error("E0003", "`pullns` without a `pushns`", Some(loc)),
-                }
-                None
-            }
-            ".namespace" => {
-                let words: Vec<String> = node
-                    .children_with_tokens()
-                    .filter_map(|e| e.into_token())
-                    .filter(|t| !t.kind().is_trivia() && t.kind() != SyntaxKind::Newline)
-                    .skip(1)
-                    .map(|t| t.text().trim_matches('"').to_string())
-                    .collect();
-                match words.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
-                    [] | ["off"] => {
-                        if self.asar.ns_nested {
-                            self.asar.ns_list.pop();
-                        } else {
-                            self.asar.ns_list.clear();
-                        }
-                    }
-                    ["nested", flag] => self.asar.ns_nested = flag.eq_ignore_ascii_case("on"),
-                    [name] => {
-                        if !self.asar.ns_nested {
-                            self.asar.ns_list.clear();
-                        }
-                        self.asar.ns_list.push((*name).to_string());
-                    }
-                    _ => self.error("E0003", "a `namespace` is `namespace name`, `namespace off` or `namespace nested on|off`", Some(loc)),
-                }
-                None
-            }
-            ".fillbyte" | ".fillword" | ".filllong" | ".filldword" | ".padbyte" | ".padword"
-            | ".padlong" | ".paddword" => {
-                let value = self.expr(&args[0], loc)?;
-                let value = self.known_value(&value, loc)?;
-                let width = match name.trim_start_matches(".fill").trim_start_matches(".pad") {
-                    "byte" => 1,
-                    "word" => 2,
-                    "long" => 3,
-                    _ => 4,
-                };
-                let bytes: Vec<u8> = (0..width).map(|i| (value >> (8 * i)) as u8).collect();
-                if name.starts_with(".fill") {
-                    self.asar.fill_pattern = bytes;
-                } else {
-                    self.asar.pad_pattern = bytes;
-                }
-                None
-            }
-            ".fill" => {
-                let count = self.expr(&args[0], loc)?;
-                let count = self.known_value(&count, loc)?;
-                let pattern = self.asar.fill_pattern.clone();
-                let bytes = (0..count.max(0) as usize)
-                    .map(|i| pattern[i % pattern.len()])
-                    .collect();
-                Some(Item::Bytes(bytes))
-            }
-            ".pad" => {
-                let target = self.expr(&args[0], loc)?;
-                Some(Item::Rom(RomItem::Pad(
-                    target,
-                    self.asar.pad_pattern.clone(),
-                )))
-            }
+            ".pushns" | ".pullns" | ".namespace" | ".fillbyte" | ".fillword" | ".filllong"
+            | ".filldword" | ".padbyte" | ".padword" | ".padlong" | ".paddword" | ".fill"
+            | ".pad" | ".sa1rom" | ".lorom" | ".hirom" | ".exlorom" | ".exhirom" | ".sfxrom"
+            | ".norom" | ".fullsa1rom" => self.asar_directive(&name, node, &args, loc),
             ".assert" => {
                 let cond = self.expr(&args[0], loc)?;
                 // ca65: `.assert cond, action[, "message"]`; asar: `assert cond[, "message"]`.
@@ -3076,7 +3016,7 @@ impl Lowerer<'_> {
                 let (from, to) = (self.known_value(&from, loc)?, self.known_value(&to, loc)?);
                 match u32::try_from(from).ok().and_then(char::from_u32) {
                     Some(c) if (0..256).contains(&to) => {
-                        self.asar.char_table.insert(c, to);
+                        self.shared.char_table.insert(c, to);
                     }
                     _ => self.error(
                         "E0003",
@@ -3087,12 +3027,12 @@ impl Lowerer<'_> {
                 None
             }
             ".pushcharmap" => {
-                self.asar.table_stack.push(self.asar.char_table.clone());
+                self.shared.table_stack.push(self.shared.char_table.clone());
                 None
             }
             ".popcharmap" => {
-                match self.asar.table_stack.pop() {
-                    Some(table) => self.asar.char_table = table,
+                match self.shared.table_stack.pop() {
+                    Some(table) => self.shared.char_table = table,
                     None => {
                         self.error("E0003", "`.popcharmap` without a `.pushcharmap`", Some(loc))
                     }
@@ -3227,24 +3167,6 @@ impl Lowerer<'_> {
                 Some(Item::Space { count, fill })
             }
             ".fastrom" => None,
-            ".sa1rom" if !args.is_empty() => {
-                let mut banks = [0u8, 1, 2, 3];
-                for (slot, arg) in banks.iter_mut().zip(&args) {
-                    let e = self.expr(arg, loc)?;
-                    *slot = u8::try_from(self.known_value(&e, loc)?).unwrap_or(0);
-                }
-                self.asar.mapper = crate::rom::Mapper::Sa1Rom(banks);
-                Some(Item::Rom(RomItem::Mapper(self.asar.mapper)))
-            }
-            ".lorom" | ".hirom" | ".exlorom" | ".exhirom" | ".sa1rom" | ".sfxrom" | ".norom" => {
-                crate::rom::Mapper::from_directive(&name[1..])
-                    .inspect(|m| self.asar.mapper = *m)
-                    .map(|m| Item::Rom(RomItem::Mapper(m)))
-            }
-            ".fullsa1rom" => {
-                self.asar.mapper = crate::rom::Mapper::BigSa1Rom;
-                Some(Item::Rom(RomItem::Mapper(self.asar.mapper)))
-            }
             ".db" | ".byte" | ".dw" | ".word" | ".dl" | ".long" | ".dd" | ".faraddr" => {
                 let width = match name.as_str() {
                     ".db" | ".byte" => 1,
@@ -3256,12 +3178,12 @@ impl Lowerer<'_> {
                 for arg in &args {
                     if arg.kind() == SyntaxKind::StringLit
                         && ((self.cache.dialect.strings_have_widths_and_tables() && width != 1)
-                            || !self.asar.char_table.is_empty())
+                            || !self.shared.char_table.is_empty())
                     {
                         // Each character is a value (through the table), as wide as the data.
                         for c in self.string(arg)?.chars() {
                             let value = self
-                                .asar
+                                .shared
                                 .char_table
                                 .get(&c)
                                 .copied()
@@ -3436,7 +3358,7 @@ impl Lowerer<'_> {
                 | "canreadfile2" | "canreadfile3" | "canreadfile4" | "canreadfile" | "filesize"
                 | "getfilestatus",
                 1..=3,
-            ) if self.cache.dialect.has_asar_functions() => {
+            ) if self.cache.dialect.has_rom_functions() => {
                 let file = text_of(self, &args[0])?;
                 let mut numbers = Vec::new();
                 for a in &args[1..] {
@@ -3497,7 +3419,7 @@ impl Lowerer<'_> {
             ("sizeof" | "objectsize", 1) => {
                 let key = text_of(self, &args[0])?;
                 let key = key.trim();
-                let Some(&(_, size, object)) = self.asar.structs.get(key) else {
+                let Some((size, object)) = self.asar_struct_sizes(key) else {
                     self.error("E0003", format!("there is no struct `{key}`"), Some(loc));
                     return None;
                 };
@@ -3545,8 +3467,8 @@ impl Lowerer<'_> {
     /// line made them the default.
     pub(super) fn math_mode(&self) -> crate::expr::MathMode {
         crate::expr::MathMode {
-            pri: self.asar.math_pri || self.asar.default_math_pri,
-            truncate: self.asar.math_round && !self.asar.default_math_round_off,
+            pri: self.shared.math_pri || self.shared.default_math_pri,
+            truncate: self.shared.math_round && !self.shared.default_math_round_off,
         }
     }
 
@@ -3555,7 +3477,7 @@ impl Lowerer<'_> {
     /// native syntax the operators have their usual priority, and a name that is a constant known
     /// by now (a `.repeat` counter, an `=` equate) has its value.
     pub(super) fn float_math(&self, text: &str) -> Option<f64> {
-        if self.cache.dialect.has_ca65_float_math() {
+        if self.cache.dialect.has_native_float_math() {
             if !(has_decimal_point(text) || crate::expr::calls_native_math(text)) {
                 return None;
             }
@@ -3593,7 +3515,7 @@ impl Lowerer<'_> {
                 // function, or a division of whole numbers, gives is cut off like a C cast,
                 // which is what a table of them wants.)
                 let near = f.round();
-                let value = if self.cache.dialect.has_ca65_float_math() {
+                let value = if self.cache.dialect.has_native_float_math() {
                     // A result that is a whole number give or take rounding (`sin(pi/2) * 256`) is
                     // that number; any other is cut off toward zero (`round()` is there for more).
                     if (f - near).abs() < 1e-9 {
@@ -3622,7 +3544,7 @@ impl Lowerer<'_> {
                     let c = body.chars().next()?;
                     return Some(Expr::Num {
                         value: self
-                            .asar
+                            .shared
                             .char_table
                             .get(&c)
                             .copied()
@@ -3631,7 +3553,7 @@ impl Lowerer<'_> {
                     });
                 }
                 // Where fractions are cut off (not rounded away from zero), `1.9` is 1.
-                let cut = self.cache.dialect.has_ca65_float_math()
+                let cut = self.cache.dialect.has_native_float_math()
                     && token.text().contains('.')
                     && token.text().parse::<f64>().is_ok();
                 match parse_number(token.text()) {
@@ -3662,7 +3584,7 @@ impl Lowerer<'_> {
                     .filter_map(|e| e.into_token())
                     .map(|t| t.text().to_string())
                     .collect();
-                let defined = self.asar.anonymous.get(&text).copied().unwrap_or(0);
+                let defined = self.shared.anonymous.get(&text).copied().unwrap_or(0);
                 let n = if text.starts_with('+') {
                     defined + 1
                 } else {
@@ -3670,10 +3592,10 @@ impl Lowerer<'_> {
                 };
                 Some(Expr::Name(format!(
                     "\u{1}{}{text}{n}",
-                    self.asar.anon_prefix
+                    self.shared.anon_prefix
                 )))
             }
-            NameRef if self.cache.dialect.has_asar_name_scoping() => {
+            NameRef if self.cache.dialect.has_namespaced_names() => {
                 let text: String = node
                     .children_with_tokens()
                     .filter_map(|e| e.into_token())
