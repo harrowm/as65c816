@@ -916,6 +916,11 @@ fn strip_quotes(text: &str) -> &str {
 }
 
 impl Lowerer<'_> {
+    /// Is the `dotless` spelling of directives in use? (Asked for, and the language has it.)
+    pub(super) fn dotless(&self) -> bool {
+        self.cache.dotless && self.rules.dotless_spelling
+    }
+
     fn error(&mut self, code: &'static str, message: impl Into<String>, loc: Option<Loc>) {
         if self.mute > 0 {
             return;

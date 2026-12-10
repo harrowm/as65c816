@@ -260,7 +260,7 @@ pub fn assemble(
     let mut cache = ParseCache::new(options.language.dialect);
     cache.arch = options.language.arch;
     cache.rom_directives = options.language.rom_directives;
-    cache.dotless = options.language.dotless && options.language.dialect.has_dotless_spelling();
+    cache.dotless = options.language.dotless;
     cache.rom = options.inputs.rom.as_deref().map(Into::into);
     cache.text_defines = options.inputs.text_defines.clone();
     cache.auto_import = options.linking.auto_import && options.linking.object;

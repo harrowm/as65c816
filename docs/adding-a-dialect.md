@@ -30,7 +30,7 @@ The current dialects (`src/dialects/`):
    widths, size operands by how they are written, ...). A single switch can be changed for one run
    with `Options::language.profile`. A new behaviour of the back end is a new field of `Profile`, never a
    test of the dialect in `asm.rs`.
-4. **Answer the feature questions** in `src/dialects/mod.rs` (`shares_native_semantics`, ...) and, in your `Frontend`, `rules()` (macro rules, float math, string widths, directive prefix) and the hooks the lowerer calls (`label`, `reference`, `pseudo_opcode`, ...) and fill in `parser_rules()` for how a line is read into a syntax
+4. **Answer the feature questions** in your `Frontend`: `rules()` (macro rules, float math, string widths, directive prefix) and the hooks the lowerer calls (`label`, `reference`, `pseudo_opcode`, ...) and fill in `parser_rules()` for how a line is read into a syntax
    tree (anonymous labels, bare directives, operator levels). Add a question rather than comparing
    with a variant: other dialects may want the same feature.
 5. **Write the front end** in `src/lower/frontend.rs`: implement `Frontend::read` (text in, statements

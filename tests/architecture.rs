@@ -263,3 +263,22 @@ fn rounds_until_nothing_changes_are_written_once() {
         );
     }
 }
+
+#[test]
+fn the_dialect_answers_with_tables_not_questions() {
+    // `Dialect` gives the tables the parser, the lowerer and the back end read; what a language
+    // *does* is the front end's (`LowerRules`, `Frontend` hooks). A new `is_x` / `has_x` method on
+    // it is a switch in the wrong place.
+    let text = source("src/dialects/mod.rs");
+    for line in text.lines().filter(|l| l.starts_with("    pub fn ")) {
+        let name = line
+            .trim_start_matches("    pub fn ")
+            .split('(')
+            .next()
+            .unwrap();
+        assert!(
+            !name.starts_with("is_") && !name.starts_with("has_") && !name.starts_with("shares_"),
+            "Dialect::{name} is a question about behaviour: make it a `LowerRules` field or a `Frontend` hook"
+        );
+    }
+}

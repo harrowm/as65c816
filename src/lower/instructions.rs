@@ -123,8 +123,7 @@ impl Lowerer<'_> {
         }
         let Some(resolved) = names::lookup(name.text()) else {
             let word = name.text().to_ascii_lowercase();
-            let hint = if crate::dialect::DIRECTIVES.contains(&word.as_str()) && !self.cache.dotless
-            {
+            let hint = if crate::dialect::DIRECTIVES.contains(&word.as_str()) && !self.dotless() {
                 format!(
                     " (`{word}` is a directive: write `.{word}`, or drop `--no-dotless` / `dotless = false` to write it without the dot)"
                 )

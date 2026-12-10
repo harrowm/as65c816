@@ -36,22 +36,6 @@ impl std::str::FromStr for Dialect {
 }
 
 impl Dialect {
-    /// Read as asar reads (the source is patched into a ROM, with its own text pre-processing).
-    pub fn is_asar(self) -> bool {
-        self == Dialect::Asar
-    }
-
-    /// The `dotless` spelling of directives is on offer (native syntax only).
-    pub fn has_dotless_spelling(self) -> bool {
-        self == Dialect::Native
-    }
-
-    /// Read as ca65 reads, with the ca65 rules for macros, scopes and expressions (the native
-    /// syntax and strict ca65, not asar).
-    pub fn shares_native_semantics(self) -> bool {
-        self != Dialect::Asar
-    }
-
     /// The differences in how a line is read into a syntax tree.
     pub fn parser_rules(self) -> ParserRules {
         let asar = self == Dialect::Asar;

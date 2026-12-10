@@ -23,6 +23,8 @@ pub(super) struct LowerRules {
     /// The text put in front of a directive when one is written out in source (`.db`): ca65 has a
     /// dot, asar none.
     pub directive_prefix: &'static str,
+    /// The `dotless` spelling of directives (`Options::dotless`) can be on: native syntax only.
+    pub dotless_spelling: bool,
 }
 
 /// The rules of the native syntax (ca65's), which WLA-DX's front end shares.
@@ -31,6 +33,7 @@ const NATIVE_RULES: LowerRules = LowerRules {
     native_float_math: true,
     string_widths_and_tables: false,
     directive_prefix: ".",
+    dotless_spelling: false,
 };
 
 /// What a dialect makes of an instruction it has its own meaning for.
@@ -112,7 +115,8 @@ pub(super) trait Frontend {
 /// The front end for a dialect.
 pub(super) fn for_dialect(dialect: Dialect) -> &'static dyn Frontend {
     match dialect {
-        Dialect::Native | Dialect::Ca65 => &NativeFrontend,
+        Dialect::Native => &NativeFrontend { dotless: true },
+        Dialect::Ca65 => &NativeFrontend { dotless: false },
         Dialect::Wla => &WlaFrontend,
         Dialect::Asar => &AsarFrontend,
     }
@@ -120,11 +124,21 @@ pub(super) fn for_dialect(dialect: Dialect) -> &'static dyn Frontend {
 
 /// Native (ca65-style) syntax: the dotless spelling and C comments are put right as text, and the
 /// file is parsed whole.
-struct NativeFrontend;
+struct NativeFrontend {
+    /// Native syntax proper, not strict ca65: the dotless spelling is on offer.
+    dotless: bool,
+}
 
 impl Frontend for NativeFrontend {
+    fn rules(&self) -> LowerRules {
+        LowerRules {
+            dotless_spelling: self.dotless,
+            ..NATIVE_RULES
+        }
+    }
+
     fn read(&self, lowerer: &mut Lowerer, id: FileId, mut text: String, name: &str) {
-        if lowerer.cache.dotless {
+        if lowerer.dotless() {
             text = crate::dialect::dotless_to_dotted(&text);
         }
         if text.contains("/*") {
@@ -151,6 +165,7 @@ impl Frontend for AsarFrontend {
             native_float_math: false,
             string_widths_and_tables: true,
             directive_prefix: "",
+            dotless_spelling: false,
         }
     }
 

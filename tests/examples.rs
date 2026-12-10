@@ -45,7 +45,7 @@ fn build_with(
         .map(|d| d.message.clone())
         .collect();
     assert!(assembly.succeeded(), "{name}: {messages:?}");
-    if options.language.dialect.is_asar() {
+    if options.language.dialect == as65c816::Dialect::Asar {
         return (assembly.rom.unwrap()[0x2000..].to_vec(), messages);
     }
     let mut out = Vec::new();

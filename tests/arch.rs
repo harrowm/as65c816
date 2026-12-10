@@ -22,7 +22,7 @@ fn build(files: &[(&str, &str)], options: &Options) -> Result<Vec<u8>, Vec<Strin
     }
     let mut sink = Diagnostics::new();
     let assembly = assemble(files[0].0, &loader, &mut sink, options);
-    if options.language.dialect.is_asar() {
+    if options.language.dialect == as65c816::Dialect::Asar {
         return match assembly.rom {
             Some(rom) if assembly.succeeded() => Ok(rom),
             _ => Err(sink
