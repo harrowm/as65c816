@@ -755,11 +755,13 @@ impl Convert {
                 Some(e) if self.omf && !e.starts_with('(') => {
                     // An OMF file needs the plain address, which the loader works out.
                     let value = match prefix {
-                        Some('<') if immediate => e,
-                        Some('<') => format!("{e}&$FF"),
+                        Some('<') | None => e,
                         Some('>') => format!("{e}>>8"),
-                        Some(_) => format!("{e}>>16"),
-                        None => e,
+                        Some(_) => {
+                            // The bank byte alone is what is relocated: Merlin writes the
+                            // opcode, that byte and a zero.
+                            return format!(".byte $F4\n .byte ({e}>>16)&$FF\n .byte 0");
+                        }
                     };
                     format!("{lower} {value}")
                 }

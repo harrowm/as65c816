@@ -42,7 +42,7 @@ bytes.
   after another. Labels are private to their file except those named in `ENT`, which another file
   sees through `EXT`.
 * **Accepted and ignored:** `XC LST EXP PAG SKP TR AST CYC DAT USR LNK SAV DSK REL OBJ EXD ERR
-  END AUX XPL KND ALI LNA SNA`.
+  END AUX XPL`, and `KND ALI LNA SNA DS` outside an OMF link script.
 
 Every macro of the 46 toolbox libraries that ships with Merlin was called with several argument
 shapes in both tools: 47,214 calls give the same bytes, and the 7,038 the real tool refuses are
@@ -52,7 +52,8 @@ not compared.
 
 A link script whose `TYP` is an OMF type (`$B3`, `$B5`...) makes each `ASM` file one segment, named
 by the `SNA` line after it (ten characters are padded; a longer name gets a length byte; with no
-`SNA` the name is blank). `ORG` and `REL` mean nothing there, since the loader places the segment.
+`SNA` the name is blank). `KND` (the whole kind word), `ALI` (`NONE`, `PAGE`, `BANK`) and `LNA` (the
+load name) set the segment's header; `DS` is read and ignored, as Merlin does. `ORG` and `REL` mean nothing there, since the loader places the segment.
 `ENT` and `EXT` become the references between segments that the loader fixes up.
 
 Build it with the OMF options, adding `--omf-merlin` so the file is written as Merlin writes it
@@ -63,14 +64,11 @@ as65c816 build link --dialect merlin --omf --omf-merlin -o prog.s16
 ```
 
 Checked byte for byte against the real tool: a `JSR`, `JSL`, `JMP`, `LDA label,X`, `DW`, `ADRL`,
-`DB <label`, `LDA #label`, `PEA label` and `PEA >label` that go into another segment; two or three
+`DB <label`, `LDA #label`, and `PEA` with no prefix or `<`, `>`, `^` that go into another segment; two or three
 files; same-named and unnamed segments; long names.
 
 ## Not done
 
-* **`KND`, `ALI`, `LNA` and `DS` in a link script** are read and ignored. Give the same things on the
-  command line with `--omf-segment NAME=kind,attribute,align=page,load-name=X`; a segment that
-  names attributes there does not get Merlin's default `$1000`.
 * **Where the real tool differs from what it should do**, and here we do the right thing: in a
   `DW` list, the items after one that refers to another segment are marked as references to that
   segment too (`DW FAR,START`), and `LDA #FAR+2` loses the `+2` in the relocation record. A branch

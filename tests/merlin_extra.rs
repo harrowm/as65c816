@@ -151,6 +151,51 @@ fn omf_segments_without_a_name_or_with_a_long_one() {
 }
 
 #[test]
+fn a_link_script_gives_a_segment_its_kind_alignment_and_load_name() {
+    // Hex from the real merlin32: `KND` is the whole kind word, `LNA` the load name, `ALI` writes
+    // 1 for a page and 2 for a bank, and `DS` changes nothing.
+    let hex = omf_of(&[
+        (
+            "t.s",
+            " TYP $B3\n ASM a.s\n SNA seg1\n LNA lib\n KND $4000\n ALI PAGE\n DS 9\n ASM b.s\n SNA seg2\n ALI BANK\n",
+        ),
+        ("a.s", " REL\n EXT FAR\n JSR FAR\n RTS\n"),
+        ("b.s", " REL\n ENT FAR\nFAR NOP\n RTL\n"),
+    ]);
+    assert_eq!(
+        hex,
+        "520000000000000004000000000a04020000010000400000000000000100000000000100000000002c004000\
+         6c69622020202020202073656731202020202020f20400000020000060f7030000000f000100480000000000\
+         000002000000000a04020000010000100000000000000200000000000200000000002c004000202020202020\
+         2020202073656732202020202020f202000000ea6b00"
+    );
+}
+
+#[test]
+fn a_bad_kind_or_alignment_in_a_link_script_is_an_error() {
+    for line in [" KND $0003", " ALI SIDEWAYS"] {
+        let text = format!(" TYP $B3\n ASM a.s\n{line}\n");
+        let (_, errors) = build(&[("t.s", &text), ("a.s", " NOP\n")]);
+        assert!(errors.iter().any(|e| e.contains(line.trim())), "{errors:?}");
+    }
+}
+
+#[test]
+fn pea_of_another_segments_bank_or_low_byte_is_written_as_merlin_writes_it() {
+    let pea = |operand: &str| {
+        let text = format!(" REL\n EXT FAR\n PEA {operand}\n RTS\n");
+        omf_of(&[
+            ("t.s", " TYP $B3\n ASM a.s\n SNA a\n ASM b.s\n SNA b\n"),
+            ("a.s", text.as_str()),
+            ("b.s", " REL\n ENT FAR\nFAR NOP\n RTL\n"),
+        ])
+    };
+    // (Real merlin32: the bank is a one byte relocation; the low byte is the whole address.)
+    assert!(pea("^FAR").contains("f4000060f601f00100020000"));
+    assert!(pea("<FAR").contains("f4000060f7030000000f0001"));
+}
+
+#[test]
 fn a_link_script_naming_a_missing_file_is_an_error() {
     let (_, errors) = build(&[("t.s", " TYP $06\n ASM nope.s\n")]);
     assert!(errors.iter().any(|e| e.contains("nope")), "{errors:?}");

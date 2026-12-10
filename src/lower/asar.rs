@@ -981,12 +981,14 @@ impl Lowerer<'_> {
         }
         self.flush(ctx, current); // `defined()` in what came before
         let quoted = value.trim();
-        if quoted.len() >= 2
-            && quoted.starts_with('"')
-            && quoted.ends_with('"')
-            && quoted[1..quoted.len() - 1]
-                .replace("\\\"", "")
-                .contains('"')
+        let unclosed = quoted.starts_with('"') && (quoted.len() < 2 || !quoted.ends_with('"'));
+        if unclosed
+            || (quoted.len() >= 2
+                && quoted.starts_with('"')
+                && quoted.ends_with('"')
+                && quoted[1..quoted.len() - 1]
+                    .replace("\\\"", "")
+                    .contains('"'))
         {
             let loc = self.line_loc(ctx.id, line);
             self.error("E0003", "the quotes in this value do not match", Some(loc));

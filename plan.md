@@ -14,8 +14,7 @@ server cover the 65816; SPC700 and Super FX are assembled as well.
 
 ## Open
 
-1. ~~Merlin 32~~ done, including link scripts and OMF (`docs/merlin.md`). Open there: `KND`/`ALI`/`LNA`/`DS`
-   from the script (they are given with `--omf-segment` for now).
+1. ~~Merlin 32~~ done, including link scripts and OMF (`docs/merlin.md`).
 2. ~~Small asar items~~ done: `print pc`, strict `table` file checks (`freespaceuse` and `table` already existed).
 3. **Mutation sweep** on GitHub Actions only (never locally: it overloads the machine). The first
    partial sweep missed 556 mutants; the later code (front-end hooks, asar conditions, fixpoint,

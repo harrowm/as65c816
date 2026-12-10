@@ -1735,7 +1735,12 @@ impl<'a> Pass<'a> {
                         continue;
                     }
                     let wraps = self.profile.sizing.named_data_wraps && expr.any_name(&|_| true);
-                    if !unresolved && !wraps && !(min..=max).contains(&value) {
+                    // (asar, and Merlin, keep the low bytes of a data value that is too big.)
+                    if !unresolved
+                        && !wraps
+                        && self.profile.sizing.oversize_is_error
+                        && !(min..=max).contains(&value)
+                    {
                         self.error(
                             "E0012",
                             format!("{value} does not fit in {width} byte(s)"),

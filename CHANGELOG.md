@@ -12,6 +12,8 @@
   is not done.
 * **OMF:** `--omf-merlin` writes the file the way Merlin 32 does (fixed 10-character names, `SUPER`
   relocations, attribute `$1000`).
+* **asar:** data too big for its field (`db $100`, `dw $123456`) is cut to the field without an
+  error, as the real asar does (it was an error here).
 * **asar:** `print pc`; table files (`table "file"`) are checked as asar checks them, with its
   error text and line numbers.
 * `plan.md` now lists only what is left; the decisions moved to `docs/decisions.md`.

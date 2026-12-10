@@ -3,11 +3,12 @@
 //! does them, so the arguments (`#5`, `$12,X`) mean what they say. Every line that comes out knows
 //! the file and line it came from; a line of a macro or loop is the line that called it.
 
-use super::{Convert, fields, is_builtin, unreadable};
+use super::{Convert, fields, is_builtin, number, unreadable};
 use crate::lower::FileId;
 use std::collections::{HashMap, VecDeque};
 
 /// A line of source, and where it is.
+#[derive(Clone)]
 struct Src {
     text: String,
     file: FileId,
@@ -44,6 +45,8 @@ struct Expander<'a> {
     emitted: usize,
     /// The macro libraries `USE` has read (a second `USE` of one does nothing).
     used: std::collections::HashSet<String>,
+    /// A link script has started (an `ASM` line was read).
+    linking: bool,
     /// The segment names a link script has given so far.
     segments: std::collections::HashSet<String>,
     load: &'a mut dyn FnMut(&str) -> Option<(FileId, String)>,
@@ -67,6 +70,7 @@ pub(in crate::lower) fn convert(
         calls: 0,
         emitted: 0,
         used: std::collections::HashSet::new(),
+        linking: false,
         segments: std::collections::HashSet::new(),
         load,
     };
@@ -178,7 +182,13 @@ impl Expander<'_> {
             }
             "LUP" => self.lup(&src, &operand),
             "PUT" | "USE" => self.include(&src, &label, &operand),
-            "ASM" => self.assemble_file(&src, &operand),
+            "ASM" => {
+                self.linking = true;
+                self.assemble_file(&src, &operand);
+            }
+            // (In a link script `DS` is the number of zeros to add to a segment, which Merlin
+            // reads and does nothing with.)
+            "DS" if self.linking && src.depth == 0 => {}
             "TYP" => self.conv.omf = is_omf_type(&operand, &self.conv),
             "PMC" | ">>>" => {
                 let end = operand.find(['.', ',', ' ']).unwrap_or(operand.len());
@@ -244,20 +254,7 @@ impl Expander<'_> {
         };
         self.calls += 1;
         if self.conv.omf {
-            // One segment to a file, named by the `SNA` line that follows (no name if there is none).
-            let name = self
-                .queue
-                .iter()
-                .take_while(|l| !fields(&l.text).opcode.eq_ignore_ascii_case("ASM"))
-                .map(|l| fields(&l.text))
-                .find(|f| f.opcode.eq_ignore_ascii_case("SNA"))
-                .map_or_else(String::new, |f| f.operand.trim().to_string());
-            let mut name = name.trim_matches(['"', '\'']).to_string();
-            // (Two files may share a name, or have none: they are still two segments.)
-            if self.segments.contains(&name) {
-                name = format!("{name}\u{1}{}", self.segments.len());
-            }
-            self.segments.insert(name.clone());
+            let name = self.segment_name(src);
             self.emit(format!(".segment \"{name}\""), src);
         }
         let lines: Vec<Src> = lines_of(&text, file, src.depth + 1).into_iter().collect();
@@ -266,6 +263,55 @@ impl Expander<'_> {
             l.text = rename(&l.text, &private);
             self.queue.push_front(l);
         }
+    }
+
+    /// The name of the segment an `ASM` file becomes in an OMF link script, from the lines that
+    /// follow it up to the next `ASM`: `SNA` names it (blank if there is none), `KND` is its kind
+    /// word, `ALI` its alignment and `LNA` its load name. A name used before, or the options, are
+    /// put after a `\u{1}` for the OMF writer to read (`name\u{1}number\u{1}options`).
+    fn segment_name(&mut self, at: &Src) -> String {
+        let (mut name, mut options) = (String::new(), Vec::new());
+        let mut bad = None;
+        let follows: Vec<Src> = self
+            .queue
+            .iter()
+            .take_while(|l| !fields(&l.text).opcode.eq_ignore_ascii_case("ASM"))
+            .cloned()
+            .collect();
+        for l in follows.iter().filter(|l| !is_comment(&l.text)) {
+            let f = fields(&l.text);
+            let value = f.operand.trim().trim_matches(['"', '\'']).to_string();
+            match f.opcode.to_ascii_uppercase().as_str() {
+                "SNA" => name = value,
+                "LNA" => options.push(format!("load-name={value}")),
+                "ALI" => match value.to_ascii_uppercase().as_str() {
+                    "BANK" | "PAGE" | "NONE" => {
+                        options.push(format!("align={}", value.to_ascii_lowercase()));
+                    }
+                    _ => bad = Some(format!("ALI {value}")),
+                },
+                "KND" => match number(&value) {
+                    Some(v) if matches!(v & 0xFF, 0 | 1 | 2 | 4 | 8 | 0x10 | 0x12) => {
+                        options.push(format!("word=${:04X}", v & 0xFFFF));
+                    }
+                    _ => bad = Some(format!("KND {value}")),
+                },
+                _ => {}
+            }
+        }
+        if let Some(line) = bad {
+            self.error(&line, at);
+        }
+        let repeated = self.segments.contains(&name);
+        self.segments.insert(name.clone());
+        if repeated || !options.is_empty() {
+            let number = self.segments.len();
+            name = format!("{name}\u{1}{number}");
+            if !options.is_empty() {
+                name = format!("{name}\u{1}{}", options.join(","));
+            }
+        }
+        name
     }
 
     /// `LUP n` ... `--^`: the lines in between, `n` times; an `@` in a label is a letter, A for the

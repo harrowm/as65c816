@@ -305,6 +305,25 @@ fn character_tests_in_conditions() {
 }
 
 #[test]
+fn expression_operators() {
+    let source =
+        " ORG $8000\n DB 6*7,100/7,$F0&$3C,$F0.$0F,$FF!$0F,-1,2-3,<-1\n DW 5=5,5=4,3<4,3>4,2+3*4\n";
+    assert_eq!(hex(&bytes(source)), "2a0e30fff0ffffff01000000010000001400");
+}
+
+#[test]
+fn macro_text_with_quotes_comments_and_own_labels() {
+    let source = " ORG $8000\nM MAC\nLOOP ASC \"a;b\" ; keep ; this\n BRA LOOP\n ASC 'x;y' ; note\n <<<\n M\n M\n";
+    assert_eq!(hex(&bytes(source)), "e1bbe280fb783b79e1bbe280fb783b79");
+}
+
+#[test]
+fn immediate_prefix_forms() {
+    let source = " ORG $8000\n LDA #<$1234\n LDA #>$1234\n LDA #^$123456\n LDA #$12+1\n LDA #-1\n";
+    assert_eq!(hex(&bytes(source)), "a934a912a912a913a9ff");
+}
+
+#[test]
 fn pea_and_block_moves() {
     let source = " ORG $8000\nB2 EQU $020000\nB3 EQU $030000\nS NOP\n MVN B2,B3\n MVP B3,B2\n MVN $010000,$02\n PEA ^S\n PEA S\n PEA #$12345\n PEA <$12345\n PEA >$12345\n PEA #<$12345\n PEA #^$123456\n";
     assert_eq!(

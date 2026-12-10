@@ -84,6 +84,8 @@ pub struct SegmentSpec {
     pub load_name: Option<String>,
     /// A fixed address (ORG), for a segment that is not placed by the loader.
     pub org: u32,
+    /// The whole KIND word as given (Merlin's `KND`), instead of the kind and attributes above.
+    pub word: Option<u16>,
 }
 
 impl SegmentSpec {
@@ -125,6 +127,13 @@ impl SegmentSpec {
                     .map_err(|_| format!("`{item}`: not an address"))?;
                 }
                 ("load-name", v) if !v.is_empty() => spec.load_name = Some(v.to_string()),
+                ("word", v) => {
+                    let digits = v.strip_prefix('$').unwrap_or(v);
+                    spec.word = Some(
+                        u16::from_str_radix(digits, 16)
+                            .map_err(|_| format!("`{item}`: not a 16-bit hex value"))?,
+                    );
+                }
                 _ => return Err(format!("`{item}`: not a segment option")),
             }
         }
@@ -494,9 +503,18 @@ fn write_segment(
     } else {
         spec.attrs
     };
-    put16(&mut out, u32::from(kind as u16 | attrs));
+    put16(
+        &mut out,
+        u32::from(spec.word.unwrap_or(kind as u16 | attrs)),
+    );
     put16(&mut out, 0); // undefined
     put32(&mut out, spec.org); // ORG
+    // (Merlin writes 1 for a page and 2 for a bank, not the sizes.)
+    let align = match (options.merlin, align) {
+        (true, 0x100) => 1,
+        (true, 0x1_0000) => 2,
+        _ => align,
+    };
     put32(&mut out, align); // ALIGN
     out.push(0); // NUMSEX
     out.push(0); // LCBANK
@@ -781,8 +799,22 @@ pub fn link_omf(objects: &[Object], options: &OmfOptions) -> Result<Vec<u8>, Vec
     let default = SegmentSpec::default();
     let count = segs.len();
     for (index, seg) in segs.iter_mut().enumerate() {
-        let spec = options.segments.get(&seg.name).unwrap_or(&default);
-        let kind = spec.kind.unwrap_or_else(|| default_kind(&seg.name));
+        // A description given on the command line wins over one a front end put in the name
+        // (`name\u{1}number\u{1}options`, as a Merlin link script does).
+        let shown = seg.name.split('\u{1}').next().unwrap_or_default();
+        let embedded = seg
+            .name
+            .splitn(3, '\u{1}')
+            .nth(2)
+            .and_then(|text| SegmentSpec::parse(&format!("x={text}")).ok())
+            .map(|(_, spec)| spec);
+        let spec = options
+            .segments
+            .get(&seg.name)
+            .or_else(|| options.segments.get(shown))
+            .or(embedded.as_ref())
+            .unwrap_or(&default);
+        let kind = spec.kind.unwrap_or_else(|| default_kind(shown));
         out.extend(write_segment(seg, index + 1, index, spec, kind, options));
     }
     if let Some(size) = options.stack {

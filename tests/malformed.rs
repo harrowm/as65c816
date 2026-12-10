@@ -49,7 +49,6 @@ fn malformed_asar_is_refused_with_a_message() {
         ("lda $1000000", "24-bit"),
         ("lda.q $10", "unknown size suffix"),
         ("bne nowhere", "undefined symbol"),
-        ("db $100", "does not fit"),
         ("pad", "takes 1 argument"),
         ("assert 1 == 2", "assertion failed"),
         ("struct s $100\n", "never closed"),
