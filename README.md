@@ -280,8 +280,22 @@ the other ROM functions, and free space (`freecode`, `freedata`, `autoclean`, `p
 `warn` and `print` (with `dec`, `hex` and `bin`), `warnings push`/`pull`/`disable`/`enable`,
 `table "file"[,ltr|rtl]` (a character the file does not mention keeps its ASCII value) and the
 floating point functions (`sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `log`, `log2`, `log10`, `sqrt`;
-a result is cut off to a whole number like a C cast). (`spcblock ... custom` is checked and refused as asar does, which has not
+a result that comes from a function is cut off to a whole number like a C cast; see below for decimals). (`spcblock ... custom` is checked and refused as asar does, which has not
 built it yet.)
+
+**Which math you get.** As in asar itself, a patch with no version line gets the legacy math: operators
+go left to right with no priority (`1+2*3` is 9), and `math round` is on (each step is cut to a whole
+number). asar warns that both are deprecated. A patch moves to the modern rules in either of two ways:
+
+```
+asar 1.90          ; priorities (* / % before + -), and no rounding of intermediate results
+math pri on        ; or switch just the priorities on (and `math round off` for the rounding)
+```
+
+Put `asar 1.90` at the top of a new patch, or use parentheses and it does not matter. Even with
+priorities on, `&`, `|` and `^` are one level, left to right (`6|1&3` is 3), as in asar. One known
+difference: a written decimal that is not whole (`db 4.5`) is rounded away from zero here, where asar
+cuts it toward zero; see the ignored test in `tests/asar_dialect.rs`.
 
 asar's own test suite is the check (`tests/asar_corpus.rs`, run with `ASAR_TESTS_DIR` pointing at a
 checkout of asar): every test passes (94 of 94). Twenty-two of them are tests that expect an error
