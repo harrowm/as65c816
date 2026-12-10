@@ -35,8 +35,6 @@ pub(super) struct WlaState {
     pub(super) in_ascii: bool,
     /// `.TABLE`: the columns now in force, where `.DATA` and `.ROW` write.
     pub(super) table: Option<super::wla_table::Table>,
-    /// How many sections have been opened: a `_label` is local to its section.
-    pub(super) sections_opened: usize,
     /// Scopes handed out so far (sections and isolated macros each get their own).
     pub(super) scopes_made: usize,
     /// The kinds of label WLA-DX has, and which scope each is in.
@@ -1068,7 +1066,6 @@ impl Lowerer<'_> {
             current,
         );
         // The `_labels` of a section are its own: a new section starts a new scope for them.
-        self.wla.sections_opened += 1;
         self.wla.scopes_made += 1;
         self.wla.labels.new_local_scope(self.wla.scopes_made);
     }

@@ -47,3 +47,22 @@ fn a_message_that_cannot_be_read_is_an_error() {
     assemble("t.s", &loader, &mut sink, &options);
     assert!(sink.iter().any(|d| d.severity == Severity::Error));
 }
+
+/// The errors an assembly gives, as text.
+fn errors(source: &str) -> Vec<String> {
+    let mut loader = MemoryLoader::new();
+    loader.insert("t.s", source.as_bytes());
+    let mut sink = Diagnostics::new();
+    assemble("t.s", &loader, &mut sink, &Options::default());
+    sink.iter()
+        .filter(|d| d.severity == Severity::Error)
+        .map(|d| d.message.clone())
+        .collect()
+}
+
+#[test]
+fn a_name_that_is_not_defined_is_not_defined_in_native_syntax() {
+    // (Only asar has text defines, so `defined()` of an unknown name is false.)
+    let found = errors(" .if defined(nothing)\n .error \"wrong\"\n .endif\n");
+    assert!(found.is_empty(), "{found:?}");
+}

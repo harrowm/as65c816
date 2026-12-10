@@ -475,6 +475,17 @@ mod tests {
     }
 
     #[test]
+    fn alignment_with_an_offset_past_the_offset_goes_to_the_next_multiple() {
+        let mut b = sec("B", 1, Kind::Free);
+        b.align = 256;
+        b.offset = 32;
+        let filler = sec("F", 40, Kind::Free);
+        let placed = place(&map(), &[b, filler]).unwrap();
+        assert_eq!(at(&placed, 1), (0, 0));
+        assert_eq!(at(&placed, 0), (0, 256 + 32));
+    }
+
+    #[test]
     fn alignment_with_an_offset_is_by_the_offset_in_the_bank() {
         let mut a = sec("A", 1, Kind::Free);
         a.align = 16;

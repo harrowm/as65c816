@@ -12,7 +12,6 @@ impl WlaState {
     pub(super) fn next_object(&mut self) {
         let mut fresh = WlaState {
             scopes_made: self.scopes_made + 1,
-            sections_opened: self.sections_opened,
             fresh_defines: self.fresh_defines,
             exports: std::mem::take(&mut self.exports),
             ..WlaState::default()
