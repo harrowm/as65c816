@@ -215,22 +215,21 @@ impl Lowerer<'_> {
     /// `sin`, or in asar a division with `math round` off); `None` for anything else. In the
     /// native syntax the operators have their usual priority, and a name that is a constant known
     /// by now (a `.repeat` counter, an `=` equate) has its value.
-    pub(super) fn float_math(&self, text: &str) -> Option<f64> {
+    pub(super) fn float_math(&self, node: &SyntaxNode) -> Option<f64> {
+        let text = node.text().to_string();
+        let text = text.as_str();
         if self.rules.native_float_math {
             if !(has_decimal_point(text) || crate::expr::calls_native_math(text)) {
                 return None;
             }
-            let mode = crate::expr::MathMode {
-                pri: true,
-                truncate: false,
-            };
-            let lookup = |name: &str| {
-                let name = self.scoped(name);
-                let name = self.alias.get(&name).cloned().unwrap_or(name);
-                self.consts.get(&name).map(|v| *v as f64)
-            };
-            return crate::expr::eval_float_with(text, mode, &lookup);
+            return self.float_tree(node);
         }
+        self.float_math_text(text)
+    }
+
+    /// The same for asar, which does its arithmetic on the text of the expression, in its own
+    /// order and with its own rounding (`math pri`, `math round`).
+    pub(super) fn float_math_text(&self, text: &str) -> Option<f64> {
         let mode = self.math_mode();
         let wanted = has_decimal_point(text)
             || crate::expr::calls_float_function(text)
@@ -242,13 +241,88 @@ impl Lowerer<'_> {
         crate::expr::eval_float(text, mode)
     }
 
+    /// A number worked out in floating point from the syntax tree, so that the operators bind as
+    /// the language's own table says (`None` for anything that is not a number by now: a label, a
+    /// string, an operator it does not know). The functions and operators are
+    /// [`crate::expr::float_function`] and [`crate::expr::float_operator`], the same as asar's.
+    fn float_tree(&self, node: &SyntaxNode) -> Option<f64> {
+        use SyntaxKind::*;
+        match node.kind() {
+            Literal => {
+                let token = first_significant(node)?;
+                let text = token.text();
+                if token.kind() == Char {
+                    return None;
+                }
+                if text.contains('.') {
+                    text.parse::<f64>().ok()
+                } else {
+                    parse_number(text).map(|(v, _)| v as f64)
+                }
+            }
+            NameRef => {
+                let whole: String = node
+                    .children_with_tokens()
+                    .filter_map(|e| e.into_token())
+                    .filter(|t| !t.kind().is_trivia())
+                    .map(|t| t.text().to_string())
+                    .collect();
+                let name = self.scoped(&whole);
+                let name = self.alias.get(&name).cloned().unwrap_or(name);
+                self.consts.get(&name).map(|v| *v as f64)
+            }
+            Paren => self.float_tree(&node.children().next()?),
+            Unary => {
+                let rules = self.cache.dialect.expr_rules();
+                let value = self.float_tree(&node.children().next()?)?;
+                match rules.prefix_op(first_significant(node)?.kind())? {
+                    crate::dialects::Prefix::Op(UnOp::Neg) => Some(-value),
+                    crate::dialects::Prefix::Op(UnOp::Plus) => Some(value),
+                    crate::dialects::Prefix::Op(UnOp::Not) => Some(!(value as i64) as f64),
+                    _ => None,
+                }
+            }
+            Binary => {
+                let rules = self.cache.dialect.expr_rules();
+                let op = rules.binary_op(first_significant(node)?.kind())?.op;
+                let name = match op {
+                    BinOp::Add => "+",
+                    BinOp::Sub => "-",
+                    BinOp::Mul => "*",
+                    BinOp::Div => "/",
+                    BinOp::Mod => "%",
+                    BinOp::Pow => "**",
+                    BinOp::And => "&",
+                    BinOp::Or => "|",
+                    BinOp::Xor => "^",
+                    BinOp::Shl => "<<",
+                    BinOp::Shr => ">>",
+                    _ => return None,
+                };
+                let mut operands = node.children();
+                let left = self.float_tree(&operands.next()?)?;
+                let right = self.float_tree(&operands.next()?)?;
+                crate::expr::float_operator(name, left, right)
+            }
+            Call => {
+                let name = first_significant(node)?.text().to_ascii_lowercase();
+                let args = node
+                    .children()
+                    .map(|a| self.float_tree(&a))
+                    .collect::<Option<Vec<_>>>()?;
+                crate::expr::float_function(&name, &args)
+            }
+            _ => None,
+        }
+    }
+
     pub(super) fn expr(&mut self, node: &SyntaxNode, loc: Loc) -> Option<Expr> {
         use SyntaxKind::*;
         // asar does its math in floating point: a sum of decimals is worked out as one (and so is
         // a division, once `math round` is off: `7/2*2` is 7 there, and 6 with whole numbers).
         if matches!(node.kind(), Binary | Call | Paren | Unary) {
             let text = node.text().to_string();
-            if let Some(f) = self.float_math(&text) {
+            if let Some(f) = self.float_math(node) {
                 // A whole number (give or take rounding) is that; anything else is at least one
                 // away from zero, so that it still counts as "not zero". (What a trig or log
                 // function, or a division of whole numbers, gives is cut off like a C cast,

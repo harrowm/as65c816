@@ -382,7 +382,7 @@ pub fn eval_float(text: &str, mode: MathMode) -> Option<f64> {
 }
 
 /// As [`eval_float`], with the value of a name (a constant the caller knows) when there is one.
-pub fn eval_float_with(
+fn eval_float_with(
     text: &str,
     mode: MathMode,
     lookup: &dyn Fn(&str) -> Option<f64>,
@@ -425,21 +425,7 @@ pub fn eval_float_with(
                     self.i += name.len();
                     self.operand()?
                 };
-                let (l, r) = (left as i64, right as i64);
-                left = match name {
-                    "**" => left.powf(right),
-                    "*" => left * right,
-                    "/" if right != 0.0 => left / right,
-                    "%" if right != 0.0 => left % right,
-                    "+" => left + right,
-                    "-" => left - right,
-                    "<<" if right >= 0.0 => l.wrapping_shl(r.min(63) as u32) as f64,
-                    ">>" if right >= 0.0 => l.wrapping_shr(r.min(63) as u32) as f64,
-                    "&" => (l & r) as f64,
-                    "|" => (l | r) as f64,
-                    "^" => (l ^ r) as f64,
-                    _ => return None, // a division by zero or a negative shift: reported elsewhere
-                };
+                left = float_operator(name, left, right)?;
                 if !left.is_finite() {
                     return None;
                 }
@@ -526,42 +512,7 @@ pub fn eval_float_with(
                             _ => return None,
                         }
                     }
-                    match (name, args.as_slice()) {
-                        ("round", [x]) => Some(x.round()),
-                        ("round", [x, n]) => {
-                            let scale = 10f64.powi(*n as i32);
-                            Some((x * scale).round() / scale)
-                        }
-                        ("floor", [x]) => Some(x.floor()),
-                        ("ceil", [x]) => Some(x.ceil()),
-                        ("sqrt", [x]) => Some(x.sqrt()),
-                        ("abs", [x]) => Some(x.abs()),
-                        ("sign", [x]) => Some(if *x > 0.0 {
-                            1.0
-                        } else if *x < 0.0 {
-                            -1.0
-                        } else {
-                            0.0
-                        }),
-                        ("clamp", [x, lo, hi]) => Some(x.max(lo.min(*hi)).min(lo.max(*hi))),
-                        ("min", [x, y]) => Some(x.min(*y)),
-                        ("max", [x, y]) => Some(x.max(*y)),
-                        ("atan2", [y, x]) => Some(y.atan2(*x)),
-                        ("sinh", [x]) => Some(x.sinh()),
-                        ("cosh", [x]) => Some(x.cosh()),
-                        ("tanh", [x]) => Some(x.tanh()),
-                        ("pow", [x, y]) => Some(x.powf(*y)),
-                        ("sin", [x]) => Some(x.sin()),
-                        ("cos", [x]) => Some(x.cos()),
-                        ("tan", [x]) => Some(x.tan()),
-                        ("asin" | "arcsin", [x]) => Some(x.asin()),
-                        ("acos" | "arccos", [x]) => Some(x.acos()),
-                        ("atan" | "arctan", [x]) => Some(x.atan()),
-                        ("log", [x]) => Some(x.ln()),
-                        ("log2", [x]) => Some(x.log2()),
-                        ("log10", [x]) => Some(x.log10()),
-                        _ => None,
-                    }
+                    float_function(name, &args)
                 }
                 _ => None,
             }
@@ -576,6 +527,69 @@ pub fn eval_float_with(
     let v = p.eval(0)?;
     p.ws();
     (p.i == text.len()).then_some(v)
+}
+
+/// What a function of the floating point math gives for its arguments (`None` if it is not one, or
+/// has the wrong number of arguments). The one place these are worked out, whatever read the call.
+pub fn float_function(name: &str, args: &[f64]) -> Option<f64> {
+    match (name, args) {
+        ("round", [x]) => Some(x.round()),
+        ("round", [x, n]) => {
+            let scale = 10f64.powi(*n as i32);
+            Some((x * scale).round() / scale)
+        }
+        ("floor", [x]) => Some(x.floor()),
+        ("ceil", [x]) => Some(x.ceil()),
+        ("sqrt", [x]) => Some(x.sqrt()),
+        ("abs", [x]) => Some(x.abs()),
+        ("sign", [x]) => Some(if *x > 0.0 {
+            1.0
+        } else if *x < 0.0 {
+            -1.0
+        } else {
+            0.0
+        }),
+        ("clamp", [x, lo, hi]) => Some(x.max(lo.min(*hi)).min(lo.max(*hi))),
+        ("min", [x, y]) => Some(x.min(*y)),
+        ("max", [x, y]) => Some(x.max(*y)),
+        ("atan2", [y, x]) => Some(y.atan2(*x)),
+        ("sinh", [x]) => Some(x.sinh()),
+        ("cosh", [x]) => Some(x.cosh()),
+        ("tanh", [x]) => Some(x.tanh()),
+        ("pow", [x, y]) => Some(x.powf(*y)),
+        ("sin", [x]) => Some(x.sin()),
+        ("cos", [x]) => Some(x.cos()),
+        ("tan", [x]) => Some(x.tan()),
+        ("asin" | "arcsin", [x]) => Some(x.asin()),
+        ("acos" | "arccos", [x]) => Some(x.acos()),
+        ("atan" | "arctan", [x]) => Some(x.atan()),
+        ("log", [x]) => Some(x.ln()),
+        ("log2", [x]) => Some(x.log2()),
+        ("log10", [x]) => Some(x.log10()),
+        _ => None,
+    }
+}
+
+/// What an operator gives for two operands in floating point: `**`, `*`, `/`, `%`, `+`, `-`,
+/// `<<`, `>>`, `&`, `|`, `^` (the bit operators work on the whole parts). `None` for a division by
+/// zero, a negative shift, a result that is not finite, or an operator it does not know.
+pub fn float_operator(name: &str, left: f64, right: f64) -> Option<f64> {
+    let (l, r) = (left as i64, right as i64);
+    let value = match name {
+        "**" => left.powf(right),
+        "*" => left * right,
+        "/" if right != 0.0 => left / right,
+        "%" if right != 0.0 => left % right,
+        "+" => left + right,
+        "-" => left - right,
+        "<<" if right >= 0.0 => l.wrapping_shl(r.min(63) as u32) as f64,
+        ">>" if right >= 0.0 => l.wrapping_shr(r.min(63) as u32) as f64,
+        "&" => (l & r) as f64,
+        "|" => (l | r) as f64,
+        "^" => (l ^ r) as f64,
+        _ => return None,
+    };
+    value.is_finite().then_some(value)
 }
 
 /// Resolve the escapes of a string or character body (`\n \t \r \0 \\ \' \"`).

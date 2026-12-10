@@ -174,3 +174,26 @@ fn fractions_are_cut_in_one_place() {
         );
     }
 }
+
+#[test]
+fn floating_point_is_worked_out_from_the_tree_except_where_the_text_is_all_there_is() {
+    // The native and WLA-DX math reads the parse tree, so operators bind as the dialect says. Only
+    // asar (its own order and rounding) and WLA-DX's macro text (before it is parsed) work on text.
+    let allowed = [
+        "src/expr.rs",
+        "src/lower/expressions.rs",
+        "src/lower/wla_macro.rs",
+    ];
+    let mut all = files("src", "");
+    all.extend(files("src/lower", ""));
+    for file in all {
+        if allowed.contains(&file.as_str()) {
+            continue;
+        }
+        let text = squeezed(&file);
+        assert!(
+            !text.contains("eval_float("),
+            "{file} works floating point out from text: use the tree (`float_tree`) or `float_math_text`"
+        );
+    }
+}

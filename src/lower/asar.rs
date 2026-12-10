@@ -1315,7 +1315,7 @@ impl Lowerer<'_> {
                 // `#=`: the value of an expression, now.
                 self.flush(ctx, current);
                 let text = self.expand_defines(value, 0);
-                if let Some(f) = self.float_math(&text) {
+                if let Some(f) = self.float_math_text(&text) {
                     self.asar.defines.insert(name.to_string(), f.to_string());
                 } else if let Some(n) = self.asar_eval(ctx.id, line, &text) {
                     self.asar.defines.insert(name.to_string(), n.to_string());
