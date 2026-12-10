@@ -116,6 +116,18 @@ a language is a new front end rather than a new assembler: see
 
 ## Reference
 
+Contents: [the source language](#the-source-language) · [project file](#the-project-file) ·
+[language server](#the-language-server) · [separate compilation](#separate-compilation) ·
+[Apple IIgs load files](#apple-iigs-load-files-omf) ·
+[running ca65, asar and WLA-DX source](#running-ca65-asar-and-wla-dx-source) ·
+[output](#output) · [asar and WLA-DX in detail](#asar-and-wla-dx-in-detail) ·
+[SPC700 and Super FX](#other-cpus-spc700-and-super-fx) · [math](#math-in-expressions) ·
+[hardware packages](#hardware-packages) · [assumed registers](#assumed-registers) ·
+[unit tests](#unit-tests) · [formatter](#the-formatter) · [cycle counts](#cycle-counts) ·
+[unused names](#unused-names) · [dotless directives](#dotless-directives) ·
+[examples](#examples) · [differences](#differences-from-other-assemblers) ·
+[as a library](#as-a-library) · [developing](#developing)
+
 ## The source language
 
 Case does not matter for instructions, directives and registers; names are case-sensitive.
@@ -307,8 +319,9 @@ library files, or a symbol file from `link` (`--symbols` is ignored with `--omf`
 
 ## Running ca65, asar and WLA-DX source
 
-`--dialect` chooses the language of the source; each one builds with a single command, and the
-language sections below say what is supported.
+`--dialect native|ca65|asar|wla` chooses the language of the source (native is the default and
+`--asar` is `--dialect asar`); each one builds with a single command, and *asar and WLA-DX in detail*
+says what is supported.
 
 ```sh
 # ca65: strictly ca65's language (dotted directives, no additions of ours)
@@ -339,12 +352,11 @@ address, bytes and source.
 constant, `-I dir` adds an include directory, `--error-format short` prints one line per error.
 `skip n` moves on without writing (the ROM keeps what it had there).
 
-## asar dialect
+## asar and WLA-DX in detail
 
-`--dialect native|ca65|asar|wla` chooses the language (native is the default; `ca65` is strictly ca65's: dotted
-directives, none of this assembler's additions; `--asar` is `--dialect asar`). The ROM-patching directives
-(`.freespace`, `.pushpc`, `.lorom`, ...) belong to asar: native and ca65 refuse them unless `--rom-directives`
-is given (native only). To add a dialect, see `docs/adding-a-dialect.md`.
+The ROM-patching directives (`.freespace`, `.pushpc`, `.lorom`, ...) belong to asar: native and ca65
+refuse them unless `--rom-directives` is given (native only). `ca65` is strictly ca65's language
+(dotted directives, none of this assembler's additions).
 
 `--dialect wla` reads WLA-DX's 65816 language and writes the linked ROM, as `wla-65816` plus `wlalink` do:
 `.MEMORYMAP`/`.ROMBANKMAP`, `.BANK/.SLOT/.ORG`, sections of every kind (FREE, SEMIFREE, FORCE, ...,
