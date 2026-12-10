@@ -56,6 +56,15 @@ jobs:
         run: |
           git clone https://github.com/RPGHacker/asar.git "$RUNNER_TEMP/asar"
           git -C "$RUNNER_TEMP/asar" checkout 5fd539c
+      - name: Build WLA-DX (tests/wla_corpus.rs compares with wla-65816 and wlalink; pinned, with its tests)
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          sudo apt-get install -y cmake
+          git clone https://github.com/vhelin/wla-dx.git "$RUNNER_TEMP/wla-dx"
+          git -C "$RUNNER_TEMP/wla-dx" checkout cfbdc1ff952660b2a64b4ec3126cb89f4e58317c
+          cmake -S "$RUNNER_TEMP/wla-dx" -B "$RUNNER_TEMP/wla-build" -DCMAKE_BUILD_TYPE=Release
+          cmake --build "$RUNNER_TEMP/wla-build" -j4
+          echo "$RUNNER_TEMP/wla-build/binaries" >> "$GITHUB_PATH"
       - run: cargo test --all-features --no-fail-fast
         env:
           # On Linux the differential and corpus tests must run, not skip.
@@ -64,6 +73,7 @@ jobs:
           DORMANN_DIR: ${{ runner.temp }}/dormann/ca65
           SNES_TESTS_DIR: ${{ runner.temp }}/snes-tests
           ASAR_TESTS_DIR: ${{ runner.temp }}/asar
+          WLA_TESTS_DIR: ${{ runner.temp }}/wla-dx/tests/65816
 
   msrv:
     name: Minimum supported Rust (1.96)
@@ -97,11 +107,18 @@ jobs:
           git clone --depth 1 https://github.com/gilyon/snes-tests.git "$RUNNER_TEMP/snes-tests"
           git clone https://github.com/RPGHacker/asar.git "$RUNNER_TEMP/asar"
           git -C "$RUNNER_TEMP/asar" checkout 5fd539c
+          sudo apt-get install -y cmake
+          git clone https://github.com/vhelin/wla-dx.git "$RUNNER_TEMP/wla-dx"
+          git -C "$RUNNER_TEMP/wla-dx" checkout cfbdc1ff952660b2a64b4ec3126cb89f4e58317c
+          cmake -S "$RUNNER_TEMP/wla-dx" -B "$RUNNER_TEMP/wla-build" -DCMAKE_BUILD_TYPE=Release
+          cmake --build "$RUNNER_TEMP/wla-build" -j4
+          echo "$RUNNER_TEMP/wla-build/binaries" >> "$GITHUB_PATH"
       - run: cargo llvm-cov --all-features --no-report --no-fail-fast
         env:
           DORMANN_DIR: ${{ runner.temp }}/dormann/ca65
           SNES_TESTS_DIR: ${{ runner.temp }}/snes-tests
           ASAR_TESTS_DIR: ${{ runner.temp }}/asar
+          WLA_TESTS_DIR: ${{ runner.temp }}/wla-dx/tests/65816
       - name: Check each module against its floor
         run: ./scripts/check_coverage.sh | tee coverage.txt
       - name: Summarise

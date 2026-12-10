@@ -1225,7 +1225,7 @@ fn count_and_value(args: &str) -> Vec<String> {
     let parts = split_arguments(args);
     if parts.len() == 1 {
         let words: Vec<&str> = parts[0].split_whitespace().collect();
-        if words.len() == 2 {
+        if words.len() >= 2 {
             return words.into_iter().map(str::to_string).collect();
         }
     }
