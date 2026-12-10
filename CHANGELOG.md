@@ -5,6 +5,7 @@
 - **Library API change:** `Options` is grouped by concern: `options.language` (`dialect`, `arch`, `cpu`, `dotless`, `rom_directives`, `profile`), `options.inputs` (`defines`, `text_defines`, `objects`, `rom`), `options.linking` (`layout`, `object`, `auto_import`, `bank_relative_labels`) and `options.checks` (`width_hints`, `linear_widths`, `warn_unused`). The command line is unchanged.
 - Disassembler: an instruction across the end of a bank (`mvp` at `$00FFFE`) read its operand from the wrong place; and with width tracking off (`--no-track`), a `rep`/`sep` in the code made the text assemble to different bytes (the widths are now said again after it).
 - WLA-DX: a negative or absurd `BANKS` count is an error (it tried to allocate without limit); a non-ASCII character before `),x` no longer panics (both found by the new front-end fuzz tests).
+- asar: with `math pri on`, `&`, `|` and `^` are one level, left to right, as in asar (`6|1&3` is 3; it was 7). Fractions under `math pri on` are worked out from the syntax tree.
 - WLA-DX: numbers with a fraction are worked out with WLA-DX's own operators (`.DB 2.0^3` is 8: `^` is a power there; it was read as an exclusive or).
 - Internals: the common lowerer asks the front end (`Frontend` hooks) instead of naming asar; `numeric.rs` owns how fractions become whole numbers; `lower/expansion.rs` shares argument splitting and the macro nesting limit (WLA-DX's "calls itself too deeply" is now "is nested more than 32 deep"); `dialects.rs` is a module directory.
 

@@ -222,7 +222,15 @@ impl Lowerer<'_> {
             if !(has_decimal_point(text) || crate::expr::calls_native_math(text)) {
                 return None;
             }
-            return self.float_tree(node);
+            return self.float_tree(node, false);
+        }
+        let mode = self.math_mode();
+        // With priorities on, asar's operators bind as the dialect's table says: the tree gives
+        // the same answer. Left to right (its default, as xkas did it) is the text's order.
+        if mode.pri && has_decimal_point(text)
+            || mode.pri && crate::expr::calls_float_function(text)
+        {
+            return self.float_tree(node, mode.truncate);
         }
         self.float_math_text(text)
     }
@@ -245,7 +253,7 @@ impl Lowerer<'_> {
     /// the language's own table says (`None` for anything that is not a number by now: a label, a
     /// string, an operator it does not know). The functions and operators are
     /// [`crate::expr::float_function`] and [`crate::expr::float_operator`], the same as asar's.
-    fn float_tree(&self, node: &SyntaxNode) -> Option<f64> {
+    fn float_tree(&self, node: &SyntaxNode, truncate: bool) -> Option<f64> {
         use SyntaxKind::*;
         match node.kind() {
             Literal => {
@@ -254,11 +262,12 @@ impl Lowerer<'_> {
                 if token.kind() == Char {
                     return None;
                 }
-                if text.contains('.') {
+                let value = if text.contains('.') {
                     text.parse::<f64>().ok()
                 } else {
                     parse_number(text).map(|(v, _)| v as f64)
-                }
+                }?;
+                Some(if truncate { value.trunc() } else { value })
             }
             NameRef => {
                 let whole: String = node
@@ -271,10 +280,10 @@ impl Lowerer<'_> {
                 let name = self.names.alias.get(&name).cloned().unwrap_or(name);
                 self.names.consts.get(&name).map(|v| *v as f64)
             }
-            Paren => self.float_tree(&node.children().next()?),
+            Paren => self.float_tree(&node.children().next()?, truncate),
             Unary => {
                 let rules = self.cache.dialect.expr_rules();
-                let value = self.float_tree(&node.children().next()?)?;
+                let value = self.float_tree(&node.children().next()?, truncate)?;
                 match rules.prefix_op(first_significant(node)?.kind())? {
                     crate::dialects::Prefix::Op(UnOp::Neg) => Some(-value),
                     crate::dialects::Prefix::Op(UnOp::Plus) => Some(value),
@@ -300,15 +309,19 @@ impl Lowerer<'_> {
                     _ => return None,
                 };
                 let mut operands = node.children();
-                let left = self.float_tree(&operands.next()?)?;
-                let right = self.float_tree(&operands.next()?)?;
+                let mut left = self.float_tree(&operands.next()?, truncate)?;
+                if truncate {
+                    // (`math round`: the running result is cut to a whole number before each operator.)
+                    left = left.trunc();
+                }
+                let right = self.float_tree(&operands.next()?, truncate)?;
                 crate::expr::float_operator(name, left, right)
             }
             Call => {
                 let name = first_significant(node)?.text().to_ascii_lowercase();
                 let args = node
                     .children()
-                    .map(|a| self.float_tree(&a))
+                    .map(|a| self.float_tree(&a, truncate))
                     .collect::<Option<Vec<_>>>()?;
                 crate::expr::float_function(&name, &args)
             }

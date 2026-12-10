@@ -84,9 +84,10 @@ static ASAR_BINARY: &[BinaryOp] = &[
     bin(SyntaxKind::Gt, BinOp::Gt, 3),
     bin(SyntaxKind::LtEq, BinOp::Le, 3),
     bin(SyntaxKind::GtEq, BinOp::Ge, 3),
+    // (`| ^ &` are one level, left to right: `6|1&3` is 3. Checked against asar itself.)
     bin(SyntaxKind::Pipe, BinOp::Or, 4),
-    bin(SyntaxKind::Caret, BinOp::Xor, 5),
-    bin(SyntaxKind::Amp, BinOp::And, 6),
+    bin(SyntaxKind::Caret, BinOp::Xor, 4),
+    bin(SyntaxKind::Amp, BinOp::And, 4),
     bin(SyntaxKind::Shl, BinOp::Shl, 7),
     bin(SyntaxKind::Shr, BinOp::Shr, 7),
     bin(SyntaxKind::Plus, BinOp::Add, 8),

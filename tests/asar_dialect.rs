@@ -446,3 +446,51 @@ fn division_is_done_in_floating_point_unless_math_round_is_on() {
     // Without a division there is nothing to work out in floating point.
     assert_eq!(bytes("db 7*3-1", 1), [20]);
 }
+
+#[test]
+fn the_bit_operators_share_one_level_and_go_left_to_right() {
+    // From the real asar: `6|1&3` is 3 ((6|1)&3), not 7; `&`, `|` and `^` are one level.
+    assert_eq!(bytes("db 6|1&3, 6&3|1, 7^2&3", 3), [3, 3, 1]);
+}
+
+#[test]
+fn the_bit_operators_share_one_level_in_an_operand_too() {
+    assert_eq!(bytes("lda #6|1&3\n lda #7^2&3", 4), [0xa9, 3, 0xa9, 1]);
+}
+
+#[test]
+fn with_math_pri_on_the_bit_operators_are_still_one_level() {
+    // From the real asar: `math pri on` gives `* / %` priority over `+ -`, and over shifts, but
+    // `& | ^` stay together, lowest.
+    assert_eq!(
+        bytes("math pri on\ndb 6|1&3, 6&3|1, 7^2&3, 1|2<<1, 2*3+1<<1", 5),
+        [3, 3, 1, 5, 14]
+    );
+}
+
+#[test]
+fn with_math_pri_on_fractions_follow_the_priorities_and_math_round() {
+    // The numbers are from the real asar (`math round` on: each step is cut to a whole number).
+    assert_eq!(
+        bytes(
+            "math pri on\nmath round on\ndb 7/2*2, 10/4*4, 1.5+1.5*2, sqrt(16)+1*2, 2**3**2/64",
+            5
+        ),
+        [6, 8, 3, 6, 1]
+    );
+}
+
+#[test]
+#[ignore = "known deviation: asar cuts a fraction toward zero in data (`db 4.5` is 4, `db 2.5*2.5` is 4 with \
+            `math round` on); we round a written decimal away from zero, which the asar corpus needs \
+            in some other context. Find that context, then make this pass."]
+fn a_fraction_is_cut_off_in_data_as_asar_does() {
+    // From the real asar: `db 4.5` is 4, in each mode.
+    assert_eq!(
+        bytes(
+            "db 4.5, 2.5*2.5, 1.5+1.5*2\nmath round off\ndb 4.5, 2.5*2.5, 1.5+1.5",
+            6
+        ),
+        [4, 4, 4, 4, 6, 3]
+    );
+}
