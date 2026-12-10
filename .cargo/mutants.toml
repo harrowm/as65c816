@@ -27,6 +27,37 @@ exclude_re = [
     # Planning free space when there are no free-space events returns the original ROM, which is
     # what not planning gives, so `&&`/`||` and `>`/`>=` on that test cannot change the output.
     'src/asm\.rs:\d+:\d+: replace (&& with \|\||> with >=) in assemble_once',
+    # `warnpc` and `autoclear` call the statement reader again with `depth + 1`; with `depth * 1` the
+    # depth stays 0, which only matters for a depth limit that these two (they turn into `assert` and
+    # `autoclean`, which never turn back) cannot reach.
+    'src/lower/asar\.rs:11(44|52):77: replace \+ with \* in Lowerer<[^>]+>::asar_statement',
+    # Floating point `/` and `%` by zero: the guard `right != 0.0` made always true still gives
+    # `None`, because the quotient (infinity or NaN) is not finite, and that is checked just after.
+    'src/expr\.rs:42[345]:28: replace match guard right != 0\.0 with true in eval_float_with::P',
+    # Putting bit fields together with `|` or `^`: the fields never share a bit (the bank number, the
+    # shifted bits of the address and its low 15 bits are side by side), so `^` gives the same
+    # number. Likewise the bytes of a number read from the ROM, each in a byte of its own.
+    'src/rom\.rs:212:(24|45): replace \| with \^ in Mapper::to_snes',
+    'src/rom\.rs:14:22: replace \| with \^ in',
+    # The same for the SPC700 bit address: 13 bits of address and a 3-bit number above them.
+    'src/asm\.rs:\d+:38: replace \| with \^ in Pass<[^>]+>::fields',
+    # A branch displacement wrapped round within its bank: `+ 32768` and `- 32768` are the same
+    # modulo 65536, and an empty `-32768..=32767` range (the `-` deleted) wraps a displacement that
+    # is already in range to itself.
+    'src/asm\.rs:\d+:\d+: (replace \+ with - in|delete - in) wrap_in_bank',
+    # Cutting the statements into blocks: a start at the very end (after a final `rts`) would be a
+    # block of nothing that nothing flows into, and a block is never empty, so `end > start` and
+    # `end >= start` say the same.
+    'src/widths\.rs:(273|299):\d+: replace (<|>) with (<=|>=) in Analysis<[^>]+>::split',
+    # An empty span is drawn as one caret, so the end of the underline at `start + 1` or at
+    # `start * 1` (the start itself) shows the same.
+    'src/report\.rs:40:26: replace \+ with \* in render_snippet',
+    # After skipping 8 bytes (`i = 8`), `i < 8` and `i <= 8` do the same.
+    'src/freespace\.rs:155:57: replace < with <= in Rom::try_pc',
+    # Collecting a macro body that holds a `.rept`: whether the nesting depth counts it or not, the
+    # collection ends at the `.endmacro`, and the depth is thrown away with it.
+    'src/lower\.rs:1209:50: replace && with \|\| in Lowerer<[^>]+>::run',
+    'src/lower\.rs:1216:38: replace match guard rept with true in Lowerer<[^>]+>::run',
 ]
 # Do not mutate test code.
 exclude_globs = ["**/tests/**"]

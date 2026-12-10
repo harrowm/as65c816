@@ -20,7 +20,10 @@ pub mod arch;
 pub mod asm;
 #[cfg(feature = "config")]
 pub mod config;
+pub mod cycles;
 pub mod diag;
+pub mod dialect;
+pub mod dialects;
 pub mod disasm;
 pub mod encode;
 pub mod expr;
@@ -29,6 +32,7 @@ pub mod freespace;
 pub mod ihex;
 pub mod layout;
 pub mod lexer;
+pub mod linediff;
 pub mod link;
 pub mod listing;
 pub mod lower;
@@ -39,6 +43,7 @@ pub mod omf;
 pub mod opcodes_ext;
 pub mod output;
 pub mod parser;
+pub mod placement;
 #[cfg(feature = "config")]
 pub mod project;
 pub mod report;
@@ -46,6 +51,9 @@ pub mod rom;
 pub mod snes;
 pub mod source;
 pub mod syntax;
+pub mod testrun;
+mod unused;
 pub(crate) mod widths;
 
 pub use asm::{Assembly, Options, assemble};
+pub use dialects::Dialect;

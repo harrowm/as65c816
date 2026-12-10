@@ -11,7 +11,7 @@ fn patch(source: &str, rom: Vec<u8>) -> Result<Vec<u8>, Vec<String>> {
     loader.insert("p.asm", source.as_bytes());
     let mut sink = Diagnostics::new();
     let mut options = Options::default();
-    options.asar = true;
+    options.dialect = as65c816::Dialect::Asar;
     options.rom = Some(rom);
     let assembly = assemble("p.asm", &loader, &mut sink, &options);
     let errors: Vec<String> = sink
@@ -219,4 +219,62 @@ fn freespacebyte_is_what_a_freed_block_is_filled_with() {
     )
     .unwrap();
     assert_eq!(tags(&placed).len(), 1);
+}
+
+/// As `patch`, with files for `incbin`, and the notes (`print`) that came out.
+fn patch_with_files(
+    source: &str,
+    rom: Vec<u8>,
+    files: &[(&str, &[u8])],
+) -> (Result<Vec<u8>, Vec<String>>, Vec<String>) {
+    let mut loader = MemoryLoader::new();
+    loader.insert("p.asm", source.as_bytes());
+    for (name, bytes) in files {
+        loader.insert(*name, *bytes);
+    }
+    let mut sink = Diagnostics::new();
+    let mut options = Options::default();
+    options.dialect = as65c816::Dialect::Asar;
+    options.rom = Some(rom);
+    let assembly = assemble("p.asm", &loader, &mut sink, &options);
+    let errors: Vec<String> = sink
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .map(|d| d.message.clone())
+        .collect();
+    let notes = sink
+        .iter()
+        .filter(|d| d.severity == Severity::Note)
+        .map(|d| d.message.clone())
+        .collect();
+    let rom = if errors.is_empty() {
+        Ok(assembly.rom.expect("a rom"))
+    } else {
+        Err(errors)
+    };
+    (rom, notes)
+}
+
+#[test]
+fn a_file_included_into_free_space_counts_its_tag_and_its_length() {
+    // The blob, with its 8-byte tag, is what the free space counters add up; a file bigger than
+    // a bank is not refused, since `incbin -> label` is not tied to a bank.
+    let data = [7u8; 5];
+    let (rom, notes) = patch_with_files(
+        "lorom\norg $008000\nincbin \"d.bin\" -> blob\nprint \"free=\", freespaceuse\nprint \"bytes=\", bytes\n",
+        rom_of(0x10_0000),
+        &[("d.bin", &data)],
+    );
+    let rom = rom.unwrap();
+    assert_eq!(notes, ["free=13", "bytes=13"], "{notes:?}");
+    let at = rom.windows(5).position(|w| w == data).expect("the blob");
+    assert!(at >= 0x8000, "{at:X}");
+    let big = vec![9u8; 0x9000];
+    let (rom, _) = patch_with_files(
+        "lorom\norg $008000\nincbin \"big.bin\" -> blob\n",
+        rom_of(0x10_0000),
+        &[("big.bin", &big)],
+    );
+    let rom = rom.unwrap();
+    assert!(rom.windows(0x9000).any(|w| w.iter().all(|&b| b == 9)));
 }

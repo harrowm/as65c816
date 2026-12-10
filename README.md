@@ -15,6 +15,8 @@ An assembler for the WDC 65C816 (and the 65C02 and NMOS 6502 it descends from), 
   same bytes; the encoded programs are run on the [`m65c816`](https://crates.io/crates/m65c816)
   emulator. gilyon's 256 KiB SNES CPU test ROM (68,000 lines) is byte-identical to `ca65` + `ld65`'s, with the
   project's own `lorom.cfg` as the memory layout.
+* **Reads ca65's and asar's languages as well as its own**, so existing code can move over: libSFX's
+  Template builds to a ROM byte-identical to `ca65` + `ld65`, and asar's own test suite passes.
 * A disassembler, a formatter and a language server come with it.
 
 ```sh
@@ -96,11 +98,12 @@ shifts, `+ -`, `* /`, unary.
 | `.macro name a, b` … `.endm` | textual macros: `name 1, 2` or `.name 1, 2`; `@labels` inside are private to each call |
 | `.rept n` … `.endr` | repeat |
 | `.struct S` … `.endstruct` | `x: .word`, `y: .byte`, `.ds 4`; defines `S::x` and `S::size` |
-| `.enum E` … `.endenum` | `a`, `b = 5`; defines `E::a` and `E::count` |
+| `.enum E` … `.endenum` | `a`, `b = 5`, one to a line, indented or not; defines `E::a` and `E::count` |
+| `.scope NAME` … `.endscope`, `.proc NAME` … `.endproc` | ca65's scopes: names defined inside are `NAME::x` from outside, and an inner name is found from within, then the scope around it, out to the top (`::x` is the top one). A scope may nest, may have no name, and cannot be opened twice. A `.proc` is a scope whose name is also a label at its start |
 | `.segment "NAME"`, `.code`, `.data`, `.rodata`, `.zeropage`, `.bss` | switch segment: placed by `--config`, or without one by its own `.org` |
 | `name .set expr`, `name := expr` | a symbol that can be set again (its value must be known while reading) |
 | `.define NAME text`, `.define NAME(a, b) text`, `.undef NAME` | ca65's token macros: the name is replaced by the text (arguments in parentheses, or separated by commas to the end of the line); `.define NAME =` makes a word mean `=` (`carry equ 1`) |
-| `.ident`, `.concat`, `.string`, `.sprintf`, `.strlen`, `.left`, `.right`, `.mid`, `.tcount`, `.blank`, `.xmatch`, `.match`, `.defined`, `.const`, `.lobyte`..`.hiword` | ca65's pseudo-functions, done on the tokens of a line before it is read (`{...}` keeps a list together); `.and .or .not .bitand .bitor .bitxor .bitnot .mod .shl .shr` are the keyword operators |
+| `.ident`, `.concat`, `.string`, `.sprintf`, `.strlen`, `.strat`, `.left`, `.right`, `.mid`, `.tcount`, `.blank`, `.xmatch`, `.match`, `.defined`, `.const`, `.lobyte`..`.hiword` | ca65's pseudo-functions, done on the tokens of a line before it is read (`{...}` keeps a list together); `.and .or .not .bitand .bitor .bitxor .bitnot .mod .shl .shr` are the keyword operators |
 | `.ifblank`, `.ifnblank`, `.ifconst`, `.exitmacro`, `.repeat n, i` | as in ca65; a macro call may leave out its last arguments |
 | `:` and `:+`, `:-`, `:++`... | ca65's unnamed labels |
 | `.res n[, fill]`, `.error "text"`, `.local a, b` | as in ca65 (`.local` names are private to each macro call) |
@@ -159,7 +162,10 @@ that the `entry` includes is assembled from the entry, so its symbols resolve an
 `as65c816 lsp`: diagnostics as you type, formatting, outline, go to definition, **find references**,
 **rename** (labels, `@locals`, constants, macros; refuses instructions and names already taken), **hover**
 (a symbol's definition; an instruction's forms with opcodes and sizes; what a directive does) and completion.
-Names are resolved within the open file (not across files).
+Names are resolved within the open file (not across files). Formatting follows the file's dialect:
+a file with dotted directives (`.proc`) is formatted like `fmt`, any other is native and formatted like
+`fmt --dotless`. To try it without an editor: `python3 scripts/lsp_format.py FILE [--diff]` starts the
+server, asks it to format `FILE` and prints the result.
 
 ## Separate compilation
 
@@ -212,6 +218,29 @@ segments, the rest code. The file is plain OMF: the ProDOS file type (`$B3` for 
 application) is for you to set when you copy it to a disk image. Not written: symbol records,
 library files, or a symbol file from `link` (`--symbols` is ignored with `--omf`).
 
+## Running ca65, asar and WLA-DX source
+
+`--dialect` chooses the language of the source; each one builds with a single command, and the
+language sections below say what is supported.
+
+```sh
+# ca65: strictly ca65's language (dotted directives, no additions of ours)
+as65c816 build game.s --dialect ca65 --format snes --map lorom -o game.sfc   # .org places the code
+as65c816 build game.s --dialect ca65 --config layout.toml -o game.bin        # .segment, TOML layout
+
+# asar: directives without a dot; `lorom`/`hirom`... choose the map. (--asar is --dialect asar.)
+as65c816 build patch.asm --asar -o game.sfc
+#   to patch an existing ROM, use the library: Options::rom is the ROM, Assembly::rom the result
+
+# WLA-DX: .MEMORYMAP, sections, .SNESHEADER; the linked ROM, as wla-65816 + wlalink make it
+as65c816 build main.s --dialect wla -o game.sfc
+as65c816 build main.s other.s --dialect wla -D NAME=value -o game.sfc   # several object files
+```
+
+For a WLA-DX project that uses a `linkfile`, give every source of its `[objects]` in order and
+each `[definitions]` entry as `-D NAME=value`. Add `--no-project` to ignore an `as65c816.toml`
+in the directory. `as65c816 build --help` lists everything.
+
 ## Output
 
 `--format bin` (default; gaps filled with `--fill`), `snes` (LoROM or HiROM, header and checksum
@@ -221,10 +250,23 @@ address, bytes and source.
 
 `--cpu 6502|65c02|65c816` refuses instructions the CPU does not have. `-D NAME[=value]` defines a
 constant, `-I dir` adds an include directory, `--error-format short` prints one line per error.
+`skip n` moves on without writing (the ROM keeps what it had there).
 
 ## asar dialect
 
-`skip n` moves on without writing (the ROM keeps what it had there). `examples/rotozoom/` is a rotating, zooming texture with colour cycling, in native syntax and in asar's (the two build to the same bytes; `tests/examples.rs` runs it on the CPU model and checks every pixel against a model). `examples/build-disk.sh` builds every example and puts the programs on a ProDOS disk image for an Apple IIgs emulator (`examples/prodos.py` writes the volume; `-i disk.po` adds them to a copy of a bootable disk). `examples/3dcube/` holds one program, a 3D wireframe cube for the Apple IIgs, in ca65's syntax and in asar's. The real `ca65`/`ld65` and `asar` build them to the same bytes as this assembler does (`tests/examples.rs` keeps ours the same).
+`--dialect native|ca65|asar|wla` chooses the language (native is the default; `ca65` is strictly ca65's: dotted
+directives, none of this assembler's additions; `--asar` is `--dialect asar`). The ROM-patching directives
+(`.freespace`, `.pushpc`, `.lorom`, ...) belong to asar: native and ca65 refuse them unless `--rom-directives`
+is given (native only). To add a dialect, see `docs/adding-a-dialect.md`.
+
+`--dialect wla` reads WLA-DX's 65816 language and writes the linked ROM, as `wla-65816` plus `wlalink` do:
+`.MEMORYMAP`/`.ROMBANKMAP`, `.BANK/.SLOT/.ORG`, sections of every kind (FREE, SEMIFREE, FORCE, ...,
+`AFTER`, `APPENDTO`), `.RAMSECTION`, `.SNESHEADER` with its checksum and vectors, `.STRUCT/.ENUM/.DSTRUCT`,
+textual macros, `.DEFINE/.FUNCTION`, `.ASCIITABLE`, the state functions (`accu()`, `slot()`, `base()`...)
+and several object files in one build (`build --dialect wla main.s other.s -D NAME=value`, the
+linkfile's `[definitions]` being the `-D`s). Checked against the real tools on the WLA-DX test programs
+(all 28 that the real tools accept build byte for byte; `tests/wla_corpus.rs` lists none as failing). See
+`docs/wla.md` and `examples/wla-snes/main.s`.
 
 `--asar` reads asar's language and patches a ROM the way asar does (`Options::rom` is the ROM to
 patch; `Assembly::rom` is the result, and `build` writes it). Supported: directives without a dot,
@@ -235,8 +277,10 @@ labels, `struct`/`extends`/`sizeof`, character tables (`'a' = $01`), the memory 
 crossing checks, the optimizer settings (`optimize dp`/`address`, `dpbase`, `bank`), `read1()` and
 the other ROM functions, and free space (`freecode`, `freedata`, `autoclean`, `prot`, RATS tags,
 `incbin file -> label`), `arch spc700`/`superfx`/`65816`, `spcblock` and `arch spc700-inline`,
-`warn` and `print` (with `dec`, `hex` and `bin`), and `warnings push`/`pull`/`disable`/`enable`. Not
-supported: `table` files. (`spcblock ... custom` is checked and refused as asar does, which has not
+`warn` and `print` (with `dec`, `hex` and `bin`), `warnings push`/`pull`/`disable`/`enable`,
+`table "file"[,ltr|rtl]` (a character the file does not mention keeps its ASCII value) and the
+floating point functions (`sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `log`, `log2`, `log10`, `sqrt`;
+a result is cut off to a whole number like a C cast). (`spcblock ... custom` is checked and refused as asar does, which has not
 built it yet.)
 
 asar's own test suite is the check (`tests/asar_corpus.rs`, run with `ASAR_TESTS_DIR` pointing at a
@@ -272,6 +316,171 @@ is read as asar, which goes by how the number is written (`$12` is short, `$0012
 long); `.b` and `.w` after the mnemonic force either. A Super FX `move` picks `ibt` or `iwt`, `lms` or
 `lm` the same way. In an asar patch, `spcblock` writes the SPC upload blocks (a length and an address, then
 code that runs at that address). The disassembler, formatter and language server know the 65816 only.
+
+## Math in expressions
+
+Native expressions have floating point functions, worked out while assembling: `sin`, `cos`, `tan`,
+`asin`, `acos`, `atan`, `log`, `log2`, `log10`, `sqrt`, `pow(x, y)`, `round`, `floor` and `ceil`,
+and decimal numbers (`1.5`). A name that is a constant by then (a `.repeat` counter, an equate) has
+its value. A result that is a whole number give or take rounding is that number; any other is cut
+off toward zero, so use `round()` when you want it rounded:
+`.repeat 64, i` `.word round(sin(i * 2 * 3.14159265 / 64) * 256)` `.endrepeat`.
+
+## Hardware packages
+
+`.macpack snes` names the PPU, CPU and DMA registers (`INIDISP`, `VMAIN`, `MDMAEN`, ...) and gives
+`snes_init`, `snes_screen_on`/`_off`, `snes_wait_vblank`, `snes_vram_address` and
+`snes_dma_to_vram`/`_to_cgram`. `.macpack iigs` names the soft switches and super hi-res memory, and
+gives `tool call` (`tool _TLStartUp`), `tool_space`, `push_word`, `push_long` and
+`gsos GS_Open, params` for the Tool Locator and GS/OS. They are macros over the plain language, so
+they are a starting point to read and copy.
+
+## Assumed registers
+
+`.assume dp, $4300` says the direct page register holds `$4300`: `lda $4310` is then the two-byte
+`lda $10`, and an address outside the page (even `$10`) is absolute. `.assume dbr, $80` says the
+data bank is `$80`: `lda $802100` is the three-byte absolute `lda $2100`, other banks stay long.
+Jumps and `pea` are not changed. `.assume off` forgets both. (Assume what the code really sets up,
+with `phd`/`tcd` and `phb`/`plb`.) The assembler follows a constant you load and then set in a straight
+line (`lda #$4200` `tcd`, or `lda #$80` `pha` `plb`) and warns, `W0045`, when it is not the value the
+`.assume` says. It cannot check a value it does not know, and a label forgets what it was following.
+
+## Unit tests
+
+Test code in the same file, on the CPU model: `.test "name"` starts one, `.endtest` ends it, and
+`.expect` checks what the code left (`a x y s d p dbr pbr pc carry zero`, or `.expect mem, addr,
+value` / `mem16`). The test runs from the `.test` until the CPU reaches `.endtest`, in native mode
+with 8-bit registers; `as65c816 test FILE` runs them all and exits 1 if one fails. The test code
+is part of the image, so keep it in a `.if`, or its own file, when it should not be shipped.
+
+## The formatter
+
+`as65c816 fmt` puts a source file in one style. It only changes layout (spaces, indent, blank lines),
+never what the program means, and formatting a formatted file changes nothing.
+
+```sh
+as65c816 fmt FILE                    # print the formatted text
+as65c816 fmt --diff FILE             # show what would change; write nothing (exit 1 if anything would)
+as65c816 fmt --check FILE...         # for CI: exit 1 if a file would change, and say how much
+as65c816 fmt --write FILE...         # rewrite the files in place
+as65c816 fmt --dotless FILE          # a native (dotless) file: format it and keep it dotless
+```
+
+**The layout:**
+
+* Statements are indented 4 spaces, and a label starts in column 0. A label in front of a block
+  (`Table: repeat 8, i`) goes on its own line.
+* The inside of `repeat`, `if`, `while` is indented one more level for each block (`else` is level
+  with its `if`), and so are assignments (`name = value`, `name .set value`) inside them.
+* `macro`, `struct`, `union`, `enum` and their ends are in column 0 with the body 4 in. The members of
+  a struct line up by the longest name.
+* `segment`, `code`, `data`, `rodata`, `bss`, `zeropage`, `define`, `macpack`, `setcpu`, `include`
+  and `assert` are in column 0 (inside a macro they keep the macro's indent).
+* A comment after a statement starts in column 32, however deep the statement is, with at least two
+  spaces before it. Spacing around commas in operands and data is made the same everywhere.
+* A line the formatter cannot read (a call to your own `define`d function, say) keeps its text and
+  gets the indent of the code around it.
+
+To keep a hand-laid table as it is, put it between two comment lines, which can be anywhere in the
+file:
+
+```
+; fmt: off
+Table:  .byte  1,  2,  3
+        .byte 10, 20, 30
+; fmt: on
+```
+
+**Using it safely.** `fmt` never runs by itself (not when you assemble), and keeps no backup copy:
+keep your files in version control. `fmt --write` refuses a file of 20 lines or more when more than
+30% of its lines would change, which is what the first format of an old file does: look at `--diff`,
+then use `--force` (or `--max-change PERCENT`). `--check` says what share of the lines would
+change, so a CI step `fmt --dotless --check examples/*.s` keeps files formatted.
+
+**Spelling.** `--to-dotless` and `--to-dotted` also convert between the native spelling (`if`,
+`strlen(s)`) and ca65's (`.if`, `.strlen(s)`), and with `--spelling-only` change nothing else; see
+[Dotless directives](#dotless-directives).
+
+**In an editor,** the language server formats the open file (format on save, or "Format
+Document"), as `fmt` does: a file with dotted directives as ca65 text, any other as native. To try
+that without an editor, `python3 scripts/lsp_format.py FILE [--diff]` starts the server, asks it to
+format `FILE` and prints the result.
+
+## Cycle counts
+
+`cycles(from, to)` is the fewest cycles the code between two labels takes, and `cycles_max(from, to)`
+the most, in the order the code is written (branches are not followed: bracket the path you mean
+with labels). Each instruction is timed by running it on the CPU model with the register widths the
+flow analysis found; its best and worst case differ for a branch (taken or not), an indexed access
+that crosses a page, and a direct page register that is not page aligned. Use it for budgets:
+`.assert cycles(Start, Done) <= 2000, error, "over the VBlank budget"`. `--listing FILE --cycles`
+adds `[2]` or `[3-4]` after the bytes of each instruction. Timing is that of the 65C816; a 6502 or
+65C02 program is timed in emulation mode, so its extra-cycle cases are approximate.
+
+With one label, `cycles(Routine)` and `cycles_max(Routine)` run from the label to the first `rts`,
+`rtl` or `rti` after it (the return is counted), so a routine needs no end label.
+
+## Unused names
+
+`W0043` says a label is never used, and `W0044` that a variable is stored to (`sta Flag`) but never read.
+Any mention of a name counts as a use: `lda Buf+4`, `lda Table,x`, `ldx #Buf`, `pea Buf`, `.word Ptr`,
+`cycles(Routine)`. Taking an address counts too, since the pointer may be read from anywhere, so
+pointers and address maths do not cause false reports. Only a plain `sta`, `stz`, `stx` or `sty` of the
+name is a write. Labels you export, and the first label of each segment (the entry), are never
+reported, and neither are constants (`name = value`, `define`).
+
+An unused `@local` label is always reported. `--warn-unused` (or `warn_unused = true` in the project
+file) checks every label and the write-only variables as well. A label reached only through its
+neighbour's offset (`lda First+2`) looks unused, so use it as a pair or leave the check off for that
+file.
+
+## Dotless directives
+
+ca65 writes directives with a dot (`.if`, `.proc`, `.strlen(s)`, `.and`). In the native syntax the
+dot is optional, and both spellings work (the examples are written without it; `--no-dotless`, or
+`dotless = false` in `as65c816.toml`, allows only the dotted spelling):
+
+```
+proc Show
+    if msg and not quiet
+        byte strlen("hi")
+    endif
+endproc
+```
+
+A word is only a keyword where a keyword can be: first on a statement (after any `label:`), a
+function name followed by `(`, an operator inside an expression. So `size = 4`, `data:` and
+`lda data` are still ordinary names (as is `out .set 3`). If a reserved word is wanted as a name in a keyword position,
+write `r#name` (`r#fill 4` calls a macro called `fill`). The pseudo-variables (`.cpu`, `.version`,
+`.time`, `.paramcount`, `.asize`, `.isize`) keep their dot. `as65c816 fmt --to-dotless FILE` and
+`--to-dotted` convert a file, adding `r#` where it is needed; the list of reserved words is
+`DIRECTIVES` in `src/dialect.rs`.
+
+## Examples
+
+`examples/` has programs for the Apple IIgs's Super Hi-Res screen, each written in the three
+languages this assembler reads (the real `ca65`/`ld65` and `asar` build the same programs to the same
+bytes, and `tests/examples.rs` keeps ours equal and runs them on a CPU model):
+
+* `3dcube/`: a rotating 3D wireframe cube. The native version has a `.struct` for the direct page,
+  macros for a rotation, the perspective and the wait for the screen, and tables made by `.repeat`;
+  the asar version uses a `struct`, macros, `function`s, `for` loops, a `namespace`, `assert` and
+  `print`, and builds its sine table from `sin()`.
+* `3dsolid/`: the same with filled, back-face-culled faces, written the same ways.
+* `rotozoom/`: a rotating, zooming texture with colour cycling, with the sine table, the rainbow and
+  the font worked out while assembling. The test checks every pixel against a model.
+* `rainbow/` (native only): all 256 colours Super Hi-Res can show at once. The screen is 16 columns
+  of colours 0 to 15, and each band of 13 scanlines is drawn with a different palette (the scanline
+  control bytes pick it): colour c of palette p is hue c at brightness p, so the grid is the whole
+  16 x 16 range, and the hues slide sideways a step every two frames. The test checks the pixels,
+  the palette of every line, the brightness of each palette and that the hues move.
+* `banner/`: a text-mode program that prints three messages. Native and ca65 use `.scope`, `.proc`,
+  `.enum`, `.concat`, `.sprintf` and `.strat`; asar uses a `table` file (so a string is plain text
+  with the Apple II's high bit set), a `namespace`, a `struct` and defines inside strings.
+
+`examples/build-disk.sh` builds every program and puts them on a ProDOS disk image for an emulator
+as system files (`NAME.N.SYSTEM` native, `.A.` asar, `.C.` ca65); `examples/prodos.py` writes the
+volume, and `-i disk.po` adds them to a copy of a bootable disk.
 
 ## Differences from other assemblers
 

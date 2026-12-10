@@ -22,8 +22,21 @@ fn read(dir: &str, name: &str) -> String {
 
 /// Assemble `text`; the bytes from `$2000`, and the messages that were not notes.
 fn build(name: &str, text: &str, options: &Options) -> (Vec<u8>, Vec<String>) {
+    build_with(name, text, &[], options)
+}
+
+/// As [`build`], with other files (an `incsrc`, a `table`) for the source to find.
+fn build_with(
+    name: &str,
+    text: &str,
+    files: &[(&str, String)],
+    options: &Options,
+) -> (Vec<u8>, Vec<String>) {
     let mut loader = MemoryLoader::new();
     loader.insert(name, text.as_bytes());
+    for (file, contents) in files {
+        loader.insert(*file, contents.as_bytes());
+    }
     let mut sink = Diagnostics::new();
     let assembly = assemble(name, &loader, &mut sink, options);
     let messages: Vec<String> = sink
@@ -32,7 +45,7 @@ fn build(name: &str, text: &str, options: &Options) -> (Vec<u8>, Vec<String>) {
         .map(|d| d.message.clone())
         .collect();
     assert!(assembly.succeeded(), "{name}: {messages:?}");
-    if options.asar {
+    if options.dialect.is_asar() {
         return (assembly.rom.unwrap()[0x2000..].to_vec(), messages);
     }
     let mut out = Vec::new();
@@ -84,7 +97,7 @@ fn ca65_options() -> Options {
 
 fn asar_options() -> Options {
     let mut asar = Options::default();
-    asar.asar = true;
+    asar.dialect = as65c816::Dialect::Asar;
     asar.rom = Some(Vec::new());
     asar
 }
@@ -297,7 +310,15 @@ fn strays(name: &str, source: &str, options: &Options) -> (Vec<u32>, usize) {
         .lines()
         .filter_map(|l| u32::from_str_radix(l.split_whitespace().next()?, 16).ok())
         .collect();
-    let (_, fetched) = run_frames(&image[0x2000..], 60);
+    // (The image starts at its lowest address: $00 with direct-page data, $2000 without.)
+    let lowest = assembly
+        .image
+        .segments()
+        .iter()
+        .map(|s| s.address)
+        .min()
+        .unwrap_or(0) as usize;
+    let (_, fetched) = run_frames(&image[0x2000 - lowest..], 60);
     let strays = fetched.iter().filter(|pc| !starts.contains(pc)).copied();
     (strays.collect(), fetched.len())
 }
@@ -365,10 +386,9 @@ fn rotozoom_screens(program: &[u8], frames: u32) -> (Vec<Vec<u8>>, Vec<u8>) {
     (screens, bus.ram.memory[0x4000..0x5000].to_vec())
 }
 
-/// Bhaskara's approximation, as the programs make their sine table: sin(i * 2pi / 256) * 256.
+/// The sine table the programs make: sin(i * 2pi / 256) * 256, to the nearest whole number.
 fn sine(i: i64) -> i64 {
-    let half = |i: i64| 4096 * (i * (128 - i)) / (81920 - 4 * (i * (128 - i)));
-    if i < 128 { half(i) } else { -half(i - 128) }
+    ((i as f64 * std::f64::consts::TAU / 256.0).sin() * 256.0).round() as i64
 }
 
 /// What the program should draw in frame `n` (the angle is `n`, the zoom position `2n`), worked out
@@ -497,5 +517,318 @@ fn the_native_programs_with_their_toml_files_are_the_files_ld65_writes() {
         );
         assert_eq!(actual.len(), asar.len(), "{native}");
         assert_eq!(actual[..], with_bss[..actual.len()], "{native}");
+    }
+}
+
+// ---- the banner ---------------------------------------------------------------------------------
+
+/// The layout of the banner (`banner.toml` and `banner.cfg`): the program at $2000, in three segments.
+fn banner_options() -> Options {
+    let mut options = Options::default();
+    options.width_hints = false;
+    options.layout = Some(Layout {
+        areas: vec![Area {
+            name: "MAIN".into(),
+            start: 0x2000,
+            size: 0x8000,
+            ..Default::default()
+        }],
+        segments: vec![
+            ("CODE".into(), "MAIN".into()),
+            ("TEXT".into(), "MAIN".into()),
+            ("RODATA".into(), "MAIN".into()),
+        ],
+        ..Default::default()
+    });
+    options.bank_relative_labels = true;
+    options
+}
+
+/// What the program sends to COUT before it asks ProDOS to QUIT (after waiting for a key).
+fn banner_output(program: &[u8]) -> Vec<u8> {
+    let mut bus = RamBus::new();
+    bus.memory[0x2000..0x2000 + program.len()].copy_from_slice(program);
+    bus.memory[0xFDED] = 0x60; // COUT: rts
+    bus.memory[0xFD0C] = 0x60; // RDKEY: rts
+    bus.memory[0xFFFC] = 0x00;
+    bus.memory[0xFFFD] = 0x20;
+    let mut cpu = Cpu::new();
+    cpu.reset(&mut bus);
+    let mut printed = Vec::new();
+    let mut waited = false;
+    for _ in 0..100_000 {
+        match cpu.regs.pc {
+            0xFDED => printed.push(cpu.regs.a as u8),
+            0xFD0C => waited = true,
+            0xBF00 => {
+                // the MLI call: QUIT, which must come after the wait for a key
+                assert!(waited, "the banner quit without waiting for a key");
+                return printed;
+            }
+            _ => {}
+        }
+        cpu.step(&mut bus);
+    }
+    panic!("the banner did not quit: printed {printed:02X?}");
+}
+
+#[test]
+fn the_banner_is_the_same_program_in_three_dialects_and_prints_its_messages() {
+    let native = read("banner", "banner-as65c816.s");
+    let (from_native, warnings) = build("banner-as65c816.s", &native, &banner_options());
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let (from_ca65, warnings) = build(
+        "banner-ca65.s",
+        &read("banner", "banner-ca65.s"),
+        &banner_options(),
+    );
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let table = read("banner", "apple2.tbl");
+    let (from_asar, warnings) = build_with(
+        "banner-asar.asm",
+        &read("banner", "banner-asar.asm"),
+        &[("apple2.tbl", table)],
+        &asar_options(),
+    );
+    assert!(warnings.is_empty(), "{warnings:?}");
+    // The native program is written without dots; with them it is the same program.
+    let mut dotted = banner_options();
+    dotted.dotless = false;
+    let (from_dotted, warnings) = build(
+        "banner-dotted.s",
+        &as65c816::dialect::dotless_to_dotted(&native),
+        &dotted,
+    );
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(from_dotted, from_native);
+    assert_eq!(from_native.len(), 104);
+    assert_eq!(from_ca65, from_native);
+    assert_eq!(from_asar[..from_native.len()], from_native[..]);
+    // Each message with the high bit set on every character, and a carriage return after it.
+    let expected: Vec<u8> = ["HELLO FROM AS65C816", "VERSION 0.3", "GOODBYE"]
+        .iter()
+        .flat_map(|m| m.bytes().chain([0x0D]).map(|b| b | 0x80))
+        .collect();
+    assert_eq!(banner_output(&from_native), expected);
+}
+
+// ---- the toolbox skeleton -----------------------------------------------------------------------
+
+#[test]
+fn the_toolbox_example_builds_cleanly_and_its_unit_test_passes() {
+    let text = read("toolbox", "toolbox-as65c816.s");
+    // The program itself: no warnings, and it ends in the GS/OS quit call.
+    let mut loader = MemoryLoader::new();
+    loader.insert("toolbox-as65c816.s", text.as_bytes());
+    let mut sink = Diagnostics::new();
+    let plain = assemble(
+        "toolbox-as65c816.s",
+        &loader,
+        &mut sink,
+        &Options::default(),
+    );
+    assert!(plain.succeeded());
+    assert!(sink.iter().next().is_none(), "the program warns");
+    // With the stand-in toolbox: the test block runs on the CPU model.
+    let mut options = Options::default();
+    options.defines.push(("test_only".into(), 1));
+    let mut sink = Diagnostics::new();
+    let assembly = assemble("toolbox-as65c816.s", &loader, &mut sink, &options);
+    assert!(assembly.succeeded());
+    let outcomes = as65c816::testrun::run(&assembly);
+    assert_eq!(outcomes.len(), 1);
+    assert!(
+        outcomes[0].failures.is_empty(),
+        "{:?}",
+        outcomes[0].failures
+    );
+}
+
+#[test]
+fn the_native_examples_have_no_dotted_keywords_left() {
+    // Native syntax is dotless: giving every keyword its dot and taking the dots off again must
+    // give back the same text. A keyword still written with a dot comes back without it.
+    // (What stays dotted on purpose, such as `name .set value`, comes back dotted.)
+    for (dir, name) in [
+        ("banner", "banner-as65c816.s"),
+        ("rotozoom", "rotozoom-as65c816.s"),
+        ("3dcube", "3dcube-as65c816.s"),
+        ("3dsolid", "3dsolid-as65c816.s"),
+        ("toolbox", "toolbox-as65c816.s"),
+        ("rainbow", "rainbow-as65c816.s"),
+    ] {
+        let text = read(dir, name);
+        let converted =
+            as65c816::dialect::dotted_to_dotless(&as65c816::dialect::dotless_to_dotted(&text));
+        if converted != text {
+            let line = text
+                .lines()
+                .zip(converted.lines())
+                .position(|(a, b)| a != b)
+                .map_or(0, |i| i + 1);
+            panic!("{name}:{line} still has a dotted keyword");
+        }
+    }
+}
+
+#[test]
+fn the_native_solid_cube_works_its_sine_table_out_with_sin() {
+    let source = read("3dsolid", "3dsolid-as65c816.s");
+    assert!(
+        source.contains("round(sin("),
+        "the table is no longer worked out by sin()"
+    );
+    let (native, warnings) = build("3dsolid-as65c816.s", &source, &ca65_options());
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let (from_ca65, _) = build(
+        "3dsolid-ca65.s",
+        &read("3dsolid", "3dsolid-ca65.s"),
+        &ca65_options(),
+    );
+    assert_eq!(native, from_ca65);
+}
+
+#[test]
+fn the_native_3d_cube_works_its_sine_table_out_with_sin() {
+    // The native program computes the table with `round(sin(...) * 256)`; the ca65 and asar
+    // versions list a quarter turn by hand. All three must come out byte for byte the same (which
+    // `round` makes true: a plain truncation would differ in 130 bytes).
+    let source = read("3dcube", "3dcube-as65c816.s");
+    assert!(
+        source.contains("round(sin("),
+        "the table is no longer worked out by sin()"
+    );
+    let (native, warnings) = build("3dcube-as65c816.s", &source, &ca65_options());
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let (from_ca65, _) = build(
+        "3dcube-ca65.s",
+        &read("3dcube", "3dcube-ca65.s"),
+        &ca65_options(),
+    );
+    assert_eq!(native, from_ca65);
+}
+
+#[test]
+fn the_native_examples_are_as_the_formatter_writes_them() {
+    // `as65c816 fmt --dotless --write FILE` fixes a failure here. (CI also runs `fmt --check`.)
+    for (dir, name) in [
+        ("banner", "banner-as65c816.s"),
+        ("rotozoom", "rotozoom-as65c816.s"),
+        ("3dcube", "3dcube-as65c816.s"),
+        ("3dsolid", "3dsolid-as65c816.s"),
+        ("toolbox", "toolbox-as65c816.s"),
+        ("rainbow", "rainbow-as65c816.s"),
+    ] {
+        let text = read(dir, name);
+        let formatted = as65c816::dialect::dotted_to_dotless_aligned(
+            &as65c816::format::format_source(&as65c816::dialect::dotless_to_dotted(&text)),
+            as65c816::format::COMMENT_COLUMN,
+        );
+        if formatted != text {
+            let line = text
+                .lines()
+                .zip(formatted.lines())
+                .position(|(a, b)| a != b)
+                .map_or(0, |i| i + 1);
+            panic!("{name}:{line} is not as the formatter writes it: run `fmt --dotless --write`");
+        }
+    }
+}
+
+#[test]
+fn the_native_rotozoomer_works_its_sine_table_out_with_sin() {
+    // The ca65 version lists the same 256 values, and asar's rounds its own sin(): the bytes of
+    // the three programs are compared by the tests above.
+    let source = read("rotozoom", "rotozoom-as65c816.s");
+    assert!(
+        source.contains("round(sin("),
+        "the table is no longer worked out by sin()"
+    );
+}
+
+// ---- the rainbow ------------------------------------------------------------------------------
+
+/// What the rainbow has set up as each blank begins: the 200 scanline control bytes, the 16
+/// palettes of 16 colours, and the pixels of the screen.
+fn rainbow_frames(program: &[u8], frames: u32) -> Vec<(Vec<u8>, Vec<u16>, Vec<u8>)> {
+    let mut bus = Iigs {
+        ram: RamBus::new(),
+        vbl_reads: 0,
+        frames: 0,
+    };
+    fill_with_junk(&mut bus.ram.memory[..0x1_0000]);
+    fill_with_junk(&mut bus.ram.memory[0xE1_0000..0xE2_0000]);
+    bus.ram.memory[0x2000..0x2000 + program.len()].copy_from_slice(program);
+    bus.ram.memory[0xFFFC] = 0x00;
+    bus.ram.memory[0xFFFD] = 0x20;
+    let mut cpu = Cpu::new();
+    cpu.reset(&mut bus);
+    let mut seen = Vec::new();
+    let mut done = 0;
+    for _ in 0..50_000_000u64 {
+        cpu.step(&mut bus);
+        if bus.frames > done {
+            done = bus.frames;
+            let m = &bus.ram.memory;
+            let colours = (0..256)
+                .map(|n| {
+                    let at = 0xE1_9E00 + n * 2;
+                    u16::from(m[at]) | (u16::from(m[at + 1]) << 8)
+                })
+                .collect();
+            seen.push((
+                m[0xE1_9D00..0xE1_9D00 + 200].to_vec(),
+                colours,
+                m[0xE1_2000..0xE1_2000 + 32_000].to_vec(),
+            ));
+            if done == frames {
+                break;
+            }
+        }
+    }
+    assert_eq!(seen.len() as u32, frames, "the rainbow stopped drawing");
+    seen
+}
+
+#[test]
+fn the_rainbow_shows_all_256_colours_and_slides() {
+    let (program, warnings) = build(
+        "rainbow-as65c816.s",
+        &read("rainbow", "rainbow-as65c816.s"),
+        &ca65_options(),
+    );
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let frames = rainbow_frames(&program, 8);
+    let (scb, colours, pixels) = &frames[7];
+    // Every scanline is drawn with the palette of its band of 13 lines.
+    for (line, palette) in scb.iter().enumerate() {
+        assert_eq!(usize::from(*palette), line / 13, "line {line}");
+    }
+    // Every line has the same 16 columns of 20 pixels, in colours 0 to 15.
+    for (n, byte) in pixels.iter().enumerate() {
+        let column = (n % 160) / 10;
+        assert_eq!(usize::from(*byte), column * 17, "byte {n}");
+    }
+    // Each palette is one brightness, with the hue going round the wheel across its colours, and
+    // the brightness falls from one palette to the next.
+    let mut distinct = colours.clone();
+    distinct.sort_unstable();
+    distinct.dedup();
+    assert!(distinct.len() >= 150, "only {} colours", distinct.len());
+    let brightness = |p: usize| -> u32 {
+        colours[p * 16..p * 16 + 16]
+            .iter()
+            .map(|c| u32::from(c & 0xF) + u32::from((c >> 4) & 0xF) + u32::from((c >> 8) & 0xF))
+            .sum()
+    };
+    for p in 0..15 {
+        assert!(brightness(p) > brightness(p + 1), "palette {p}");
+    }
+    // The hues slide: four frames on, each colour has what the next one had.
+    let earlier = &frames[3].1;
+    for p in 0..16 {
+        for c in 0..15 {
+            assert_eq!(colours[p * 16 + c], earlier[p * 16 + c + 1], "{p}/{c}");
+        }
     }
 }

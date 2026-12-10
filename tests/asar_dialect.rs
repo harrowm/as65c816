@@ -11,7 +11,7 @@ fn asar(source: &str) -> Result<Vec<u8>, Vec<String>> {
     loader.insert("t.asm", source.as_bytes());
     let mut sink = Diagnostics::new();
     let mut options = Options::default();
-    options.asar = true;
+    options.dialect = as65c816::Dialect::Asar;
     options.rom = Some(vec![0; 0x8000]);
     let assembly = assemble("t.asm", &loader, &mut sink, &options);
     let errors: Vec<String> = sink
@@ -205,7 +205,7 @@ fn with_files(source: &str, files: &[(&str, &[u8])]) -> Result<Vec<u8>, Vec<Stri
     }
     let mut sink = Diagnostics::new();
     let mut options = Options::default();
-    options.asar = true;
+    options.dialect = as65c816::Dialect::Asar;
     options.rom = Some(vec![0; 0x8000]);
     let assembly = assemble("t.asm", &loader, &mut sink, &options);
     let errors: Vec<String> = sink
@@ -245,4 +245,204 @@ fn built_in_defines_cannot_be_redefined_and_defaults_do_not_overwrite() {
     refused("!assembler = 1", "built in");
     assert_eq!(bytes("!x = 1\n!x ?= 2\ndb !x", 1), [1]);
     assert_eq!(bytes("!y ?= 5\ndb !y", 1), [5]);
+}
+
+#[test]
+fn table_files_set_what_characters_stand_for() {
+    // The example from asar's manual: a left-to-right file, a right-to-left one, push and pull.
+    let files: &[(&str, &[u8])] = &[
+        ("table1.txt", b"A=1A\nB=1B\r\n\nC=1C\n"),
+        ("table2.txt", b"1D=A\n1E=B\n1F=C\n"),
+    ];
+    let source = "lorom\norg $8000\n\
+        db \"ABC\"\n\
+        table \"table1.txt\",ltr\ndb \"ABC\"\n\
+        pushtable\ntable \"table2.txt\",rtl\ndb \"ABC\"\npulltable\n\
+        db \"ABC\"\ncleartable\ndb \"ABC\"\n\
+        table \"table1.txt\"\ndb 'A', \"Z\"\n";
+    let rom = with_files(source, files).unwrap();
+    assert_eq!(
+        &rom[..17],
+        &[
+            0x41, 0x42, 0x43, 0x1A, 0x1B, 0x1C, 0x1D, 0x1E, 0x1F, 0x1A, 0x1B, 0x1C, 0x41, 0x42,
+            0x43, 0x1A, b'Z'
+        ]
+    );
+}
+
+#[test]
+fn table_file_mistakes_are_errors() {
+    let source = "lorom\norg $8000\ntable \"t.txt\"\n";
+    let missing = with_files(source, &[]).unwrap_err();
+    assert!(
+        missing.iter().any(|e| e.contains("table file")),
+        "{missing:?}"
+    );
+    let bad = with_files(source, &[("t.txt", b"A=zz\n")]).unwrap_err();
+    assert!(bad.iter().any(|e| e.contains("bad line")), "{bad:?}");
+    let no_equals = with_files(source, &[("t.txt", b"AB\n")]).unwrap_err();
+    assert!(
+        no_equals.iter().any(|e| e.contains("bad line")),
+        "{no_equals:?}"
+    );
+}
+
+#[test]
+fn trig_and_log_functions_work_in_decimals() {
+    // A table of sines from asar's own functions: a quarter turn in 4 steps, scaled to 100.
+    let rom = with_files(
+        "lorom\norg $8000\n\
+         for i = 0..5\n  db sin(!i*1.5707963/4)*100\nendfor\n\
+         db cos(0)*7, atan(1)*4*10, log2(1024), log10(1000)+1, log(1), sqrt(81)\n",
+        &[],
+    )
+    .unwrap();
+    assert_eq!(rom[..5], [0, 38, 70, 92, 99]);
+    assert_eq!(rom[5..11], [7, 31, 10, 4, 0, 9]);
+}
+
+#[test]
+fn registers_are_not_labels_inside_a_namespace() {
+    // `asl a`, `lda (x)`-style operands and `a`/`x`/`y`/`s` after a comma stay registers.
+    let rom = with_files(
+        "lorom\norg $8000\nnamespace Math\nLoop: asl a\nlda $10,x\nlda ($10),y\nlda $01,s\nbra Loop\nnamespace off\n",
+        &[],
+    )
+    .unwrap();
+    assert_eq!(
+        rom[..9],
+        [0x0A, 0xB5, 0x10, 0xB1, 0x10, 0xA3, 0x01, 0x80, 0xF7]
+    );
+}
+
+#[test]
+fn table_files_in_either_order_with_odd_lines() {
+    // A right-to-left file may map `=` itself, and a table needs a file name.
+    let files: &[(&str, &[u8])] = &[("eq.txt", b"3D==\n41=A\n")];
+    let rom = with_files("lorom\norg $8000\ntable \"eq.txt\",rtl\ndb \"A=\"\n", files).unwrap();
+    assert_eq!(rom[..2], [0x41, 0x3D]);
+    // `table` alone, or as a label, is not the directive.
+    let rom = with_files("lorom\norg $8000\ntable: db 7\n", &[]).unwrap();
+    assert_eq!(rom[0], 7);
+}
+
+#[test]
+fn math_priority_and_rounding_follow_the_settings() {
+    // Left to right by default; conventional priority once asked for, or from `asar 1.90`.
+    assert_eq!(bytes("db 5+6*2", 1), [22]);
+    assert_eq!(bytes("math pri on\ndb 5+6*2", 1), [17]);
+    assert_eq!(bytes("math pri on\nmath pri off\ndb 5+6*2", 1), [22]);
+    assert_eq!(bytes("asar 1.90\ndb 5+6*2", 1), [17]);
+    assert_eq!(bytes("asar 1.40\ndb 5+6*2", 1), [22]);
+    // Rounding in between: on cuts `7/2` to 3 before `*2`; off keeps the half.
+    assert_eq!(bytes("math round on\ndb 7/2*2", 1), [6]);
+    assert_eq!(bytes("math round off\ndb 7/2*2", 1), [7]);
+    refused("math pri maybe", "`on` or `off`");
+    refused("math fast on", "`pri` or `round`");
+}
+
+#[test]
+fn old_commands_still_work() {
+    assert_eq!(bytes("warnpc $008010\ndb 1", 1), [1]);
+    refused("db 1,2,3\nwarnpc $008001", "assert");
+    assert_eq!(bytes("header\nincludefrom \"main.asm\"\ndb 2", 1), [2]);
+}
+
+#[test]
+fn the_counters_count_and_reset() {
+    assert_eq!(
+        bytes("db 1,2,3\nreset bytes\ndb 4\nassert 1", 4),
+        [1, 2, 3, 4]
+    );
+    refused("reset nothing", "unknown variable");
+    refused("print bytes\nreset freespaceuse\nreset", "unknown variable");
+}
+
+#[test]
+fn a_define_can_hold_another_define() {
+    // The text of a define is expanded again, so `!a` is 3 through `!b`.
+    assert_eq!(bytes("!b = 3\n!a = !b\ndb !a", 1), [3]);
+    assert_eq!(bytes("!c = 1\n!b = !c+1\n!a = !b+1\ndb !a", 1), [3]);
+}
+
+#[test]
+fn a_define_that_names_itself_stops_instead_of_looping() {
+    // (The depth is limited; what is left is an error, not a crash.)
+    let errors = asar("lorom\norg $008000\n!a = !a\ndb !a\n").unwrap_err();
+    assert!(!errors.is_empty());
+}
+
+#[test]
+fn an_exclamation_mark_can_be_escaped_and_an_undefined_name_stays() {
+    // `\!` is a plain `!`: the name after it is not expanded.
+    assert_eq!(bytes("!x = 65\ndb \"\\!x\"", 3), *b"!x\0");
+    // Two backslashes are a backslash, and then the define does expand.
+    assert_eq!(bytes("!x = \"A\"\ndb \"\\\\!x\"", 2), *b"\\A");
+    // A name that is not defined is left as it is.
+    assert_eq!(bytes("db \"a!nope\"", 7), *b"a!nope\0");
+}
+
+#[test]
+fn reset_takes_bytes_or_freespaceuse() {
+    assert_eq!(bytes("db 1\nreset bytes\ndb 2", 2), [1, 2]);
+    assert_eq!(bytes("db 1\nreset freespaceuse\ndb 2", 2), [1, 2]);
+    refused("reset nothing", "unknown variable");
+}
+
+#[test]
+fn math_takes_exactly_a_setting_and_on_or_off() {
+    assert_eq!(bytes("math pri on\ndb 1+2*3", 1), [7]);
+    refused("math pri on extra", "then `on` or `off`");
+    refused("math round off extra", "then `on` or `off`");
+    refused("math pri", "takes `on` or `off`");
+    refused("math sideways on", "then `on` or `off`");
+}
+
+#[test]
+fn asar_1_9_and_later_turn_on_priority_math() {
+    // From 1.9.0 (and 1.90): `*` before `+`, as everywhere else. Before it: left to right.
+    assert_eq!(bytes("asar 1.9.0\ndb 1+2*3", 1), [7]);
+    assert_eq!(bytes("asar 1.90\ndb 1+2*3", 1), [7]);
+    assert_eq!(bytes("asar 1.8.0\ndb 1+2*3", 1), [9]);
+    assert_eq!(bytes("asar 1.8\ndb 1+2*3", 1), [9]);
+}
+
+#[test]
+fn warnpc_and_autoclear_are_spellings_of_assert_and_autoclean() {
+    assert_eq!(bytes("db 1\nwarnpc $009000", 1), [1]);
+    refused("db 1,2,3\nwarnpc $008001", "");
+    assert_eq!(bytes("autoclear $00A000\ndb 4", 1), [4]);
+}
+
+#[test]
+fn floating_point_math_has_modulo_shifts_and_bit_operators() {
+    // A decimal point puts the sum in floating point; the result is cut to a whole number.
+    assert_eq!(bytes("db 10.0%4", 1), [2]);
+    assert_eq!(bytes("db 7.0%2.0", 1), [1]);
+    assert_eq!(bytes("db 1.0<<3", 1), [8]);
+    assert_eq!(bytes("db 16.0>>2", 1), [4]);
+    assert_eq!(bytes("db 12.0&10", 1), [8]);
+    assert_eq!(bytes("db 12.0|3", 1), [15]);
+    assert_eq!(bytes("db 12.0^10", 1), [6]);
+    assert_eq!(bytes("db 9.0/2.0*2", 1), [9]);
+    assert_eq!(bytes("db 2.0**3", 1), [8]);
+}
+
+#[test]
+fn floating_point_division_by_zero_and_negative_shifts_are_errors() {
+    refused("db 7.0/0", "");
+    refused("db 7.0%0", "");
+    refused("db 1.0<<-1", "");
+    refused("db 8.0>>-1", "");
+}
+
+#[test]
+fn division_is_done_in_floating_point_unless_math_round_is_on() {
+    // By default nothing is cut between operations: 7/2 is 3.5, and times 2 is 7. With
+    // `math round on` each operation gives a whole number, so 7/2 is 3 and the sum is 6.
+    assert_eq!(bytes("db 7/2*2", 1), [7]);
+    assert_eq!(bytes("math round on\ndb 7/2*2", 1), [6]);
+    assert_eq!(bytes("math round off\ndb 7/2*2", 1), [7]);
+    // Without a division there is nothing to work out in floating point.
+    assert_eq!(bytes("db 7*3-1", 1), [20]);
 }

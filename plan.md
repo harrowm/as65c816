@@ -783,3 +783,40 @@ the others, and ran on a commit before `tests/asar_sizing.rs`). Decisions:
     dead code.
 30. Windows: file names in the language server are kept with `/` (`Overlay::load`), so an included
     file found by a joined path matches the open document that is keyed by its URI path.
+
+## Next main phase: what a 65816 programmer would use (Dec 2026)
+
+A list was made from the features modern assemblers (ca65, asar, WLA-DX, 64tass, Merlin 32,
+ORCA/M) have, and from what forum threads ask for. The starred items were chosen as the phase. Each
+is done as: code, tests, a commit, then the next. (The unstarred ones are parked below.)
+
+Order and what each means (all eight are done and committed, as of Dec 2026; the notes record what
+was built where it differs from the first idea — `.assume` takes `dp, X` not `dp = X`, `.test` blocks
+run until `.endtest`, and `.expect` checks them; `.assume` warns, W0045, when a `tcd` or `plb` of a known
+constant disagrees with it; other accesses that cannot work are not checked):
+
+1. **Math in native syntax** (`sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `sqrt`, `log`, `log2`,
+   `log10`, `pow`; a result is cut to a whole number as asar's are): sine and perspective tables
+   without an approximation formula. Written `sin(x)` only (ca65 has no `.sin`); names that are
+   constants by then (`.repeat` counters, `=` equates) have their values; `pow(x, y)` is new.
+2. **`jsr` / `rtl` mismatch**: a routine that ends in `rtl` called with `jsr` (or `rts` called with
+   `jsl`) is a warning, found by the flow analysis in `widths.rs`.
+3. **Stack balance**: a path through a routine with more `pha`/`phx`/`phy`/`php`... than pulls
+   before its return (or the reverse) is a warning.
+4. **Cycle counts**: a column in listings, and the functions `cycles(from, to)` and
+   `cycles_to_rts`-style assertions for frame budgets. Needs the register widths (they are known).
+5. **Assembly unit tests**: `test "name"` ... `endtest` blocks run on the CPU model by
+   `as65c816 test`: set registers and memory, call a routine, assert on what comes out.
+6. **Direct page and data bank tracking**: `assume dp = $4300`, `assume dbr = $80` pick the
+   addressing mode and warn where an access cannot work.
+7. **SNES package** (`macpack snes`): register names, DMA and VRAM helpers.
+8. **IIgs package** (`macpack iigs`): toolbox and GS/OS call macros and equates, hardware map.
+
+Parked for later (not starred): branch relaxation, width scopes (`with a16`), `.pstr` and
+fixed-point data, PNG to tile conversion, compression hooks, macro default and named arguments,
+target symbols (`__SNES__`), emulator symbol files and language-server inlay hints, usage
+reports, dependency files, Merlin 32 / ORCA/M / WLA-DX source readers.
+
+Rules for the phase: every item has tests that fail without it, coverage stays at or above its
+floor, the asar corpus stays at 94 of 94, and each item is committed on its own (not pushed
+unless asked; the mutation run on GitHub runs against whatever is pushed).

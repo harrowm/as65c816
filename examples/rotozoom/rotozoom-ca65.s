@@ -475,23 +475,40 @@ RenderFrame:
 ; ---- tables, made while assembling ---------------------------------------------------
         .segment "RODATA"
 
-; sin(i * 2pi/256) * 256, as Bhaskara's integer approximation (within one step): the half turn
-; is 4096 p / (81920 - 4 p), where p = i (128 - i).
-.macro bhaskara k                   ; sinv = sin(k * 2pi/256) * 256 for k from 0 to 128
-        p .set (k) * (128 - (k))
-        sinv .set 4096 * p / (81920 - 4 * p)
-.endmacro
-
+; sin(i * 2pi/256) * 256, rounded: ca65 has no sin(), so the 256 values are listed.
 SinTable:
-        .repeat 256, i
-        .if i < 128
-        bhaskara i
-        .word sinv
-        .else
-        bhaskara i - 128
-        .word .loword(-sinv)        ; (ca65 will not take a negative .word)
-        .endif
-        .endrepeat
+.word    0,    6,   13,   19,   25,   31,   38,   44
+.word   50,   56,   62,   68,   74,   80,   86,   92
+.word   98,  104,  109,  115,  121,  126,  132,  137
+.word  142,  147,  152,  157,  162,  167,  172,  177
+.word  181,  185,  190,  194,  198,  202,  206,  209
+.word  213,  216,  220,  223,  226,  229,  231,  234
+.word  237,  239,  241,  243,  245,  247,  248,  250
+.word  251,  252,  253,  254,  255,  255,  256,  256
+.word  256,  256,  256,  255,  255,  254,  253,  252
+.word  251,  250,  248,  247,  245,  243,  241,  239
+.word  237,  234,  231,  229,  226,  223,  220,  216
+.word  213,  209,  206,  202,  198,  194,  190,  185
+.word  181,  177,  172,  167,  162,  157,  152,  147
+.word  142,  137,  132,  126,  121,  115,  109,  104
+.word   98,   92,   86,   80,   74,   68,   62,   56
+.word   50,   44,   38,   31,   25,   19,   13,    6
+.word    0,   $FFFA,  $FFF3,  $FFED,  $FFE7,  $FFE1,  $FFDA,  $FFD4
+.word  $FFCE,  $FFC8,  $FFC2,  $FFBC,  $FFB6,  $FFB0,  $FFAA,  $FFA4
+.word  $FF9E, $FF98, $FF93, $FF8D, $FF87, $FF82, $FF7C, $FF77
+.word $FF72, $FF6D, $FF68, $FF63, $FF5E, $FF59, $FF54, $FF4F
+.word $FF4B, $FF47, $FF42, $FF3E, $FF3A, $FF36, $FF32, $FF2F
+.word $FF2B, $FF28, $FF24, $FF21, $FF1E, $FF1B, $FF19, $FF16
+.word $FF13, $FF11, $FF0F, $FF0D, $FF0B, $FF09, $FF08, $FF06
+.word $FF05, $FF04, $FF03, $FF02, $FF01, $FF01, $FF00, $FF00
+.word $FF00, $FF00, $FF00, $FF01, $FF01, $FF02, $FF03, $FF04
+.word $FF05, $FF06, $FF08, $FF09, $FF0B, $FF0D, $FF0F, $FF11
+.word $FF13, $FF16, $FF19, $FF1B, $FF1E, $FF21, $FF24, $FF28
+.word $FF2B, $FF2F, $FF32, $FF36, $FF3A, $FF3E, $FF42, $FF47
+.word $FF4B, $FF4F, $FF54, $FF59, $FF5E, $FF63, $FF68, $FF6D
+.word $FF72, $FF77, $FF7C, $FF82, $FF87, $FF8D, $FF93, $FF98
+.word  $FF9E,  $FFA4,  $FFAA,  $FFB0,  $FFB6,  $FFBC,  $FFC2,  $FFC8
+.word  $FFCE,  $FFD4,  $FFDA,  $FFE1,  $FFE7,  $FFED,  $FFF3,   $FFFA
 
 ; A colour wheel of 32 steps ($0RGB): each channel is a ramp up, a plateau and a ramp down.
 .macro channel out, phase           ; out = 0..15

@@ -8,7 +8,7 @@ use as65c816::diag::Diagnostics;
 use as65c816::disasm::{DisasmOptions, disassemble_bytes};
 use as65c816::format::format_source;
 use as65c816::ihex::IntelHex;
-use as65c816::listing::{Bsnes, Plain, SymbolFormat, labels_of, listing};
+use as65c816::listing::{Bsnes, Plain, SymbolFormat, labels_of, listing_with};
 use as65c816::output::{OutputFormat, RawBinary};
 use as65c816::report::{render, render_snippet};
 use as65c816::snes::{MapMode, SnesRom};
@@ -96,6 +96,8 @@ enum ErrorFormat {
 enum Command {
     /// Assemble a source file.
     Build(BuildArgs),
+    /// Run the program's `.test` blocks on the CPU model.
+    Test(BuildArgs),
     /// Join object files into an image, as a memory layout says.
     Link(LinkArgs),
     /// Disassemble a binary into source that assembles back to the same bytes.
@@ -112,11 +114,34 @@ struct FmtArgs {
     #[arg(required = true)]
     files: Vec<PathBuf>,
     /// Do not write anything; exit 1 if any file would change.
-    #[arg(long, conflicts_with = "write")]
+    #[arg(long, conflicts_with_all = ["write", "diff"])]
     check: bool,
+    /// Do not write anything; show what would change, and exit 1 if any file would.
+    #[arg(long, conflicts_with = "write")]
+    diff: bool,
+    /// With `--write`: refuse to rewrite a file when more than this percent of its lines would
+    /// change (the first format of an old file may touch most of it: look at `--diff` first). Files
+    /// shorter than 20 lines are always written.
+    #[arg(long, default_value_t = 30.0, value_name = "PERCENT")]
+    max_change: f64,
+    /// With `--write`: rewrite the file whatever share of it changes.
+    #[arg(long)]
+    force: bool,
     /// Rewrite the files in place (default: print the result; one file only).
     #[arg(short, long)]
     write: bool,
+    /// The files are dotless: format them and keep them dotless.
+    #[arg(long, conflicts_with_all = ["to_dotless", "to_dotted"])]
+    dotless: bool,
+    /// Also rewrite the directives, functions and operators without their dots.
+    #[arg(long, conflicts_with = "to_dotted")]
+    to_dotless: bool,
+    /// Also rewrite a dotless file with the dots in (the ca65 spelling).
+    #[arg(long)]
+    to_dotted: bool,
+    /// With `--to-dotless` or `--to-dotted`: change only the spelling, and leave the layout.
+    #[arg(long)]
+    spelling_only: bool,
 }
 
 #[derive(Args)]
@@ -165,6 +190,9 @@ fn parse_address(text: &str) -> Result<u32, String> {
 #[derive(Args)]
 struct BuildArgs {
     input: PathBuf,
+    /// More source files of the same program (WLA-DX: the other object files), read after the
+    /// first, each with its own macros and defines, into one layout.
+    more: Vec<PathBuf>,
     /// Where to write the result (default: the input with the format's extension).
     #[arg(short, long)]
     output: Option<PathBuf>,
@@ -186,10 +214,28 @@ struct BuildArgs {
     /// within its bank (`jsr label` stays a `jsr` even above $FFFF).
     #[arg(long)]
     ca65_sizing: bool,
+    /// Warn about every label that nothing uses (W0043) and every variable that is only written to
+    /// (W0044). Labels with an `@` are always checked.
+    #[arg(long)]
+    warn_unused: bool,
+    /// Let native syntax use the ROM-patching directives too (`.freespace`, `.pushpc`, `.lorom`,
+    /// `.base` ...), which are otherwise asar's.
+    #[arg(long)]
+    rom_directives: bool,
     /// Read asar's dialect: instructions may start in column 0 (a label needs its colon) and
     /// directives have no leading dot. Partial: see the README.
     #[arg(long)]
     asar: bool,
+    /// The language of the source: `native` (default: ca65 and our additions), `ca65` (strictly
+    /// ca65's: dotted directives, none of our additions), `asar` or `wla` (WLA-DX). `--asar` is
+    /// `--dialect asar`.
+    #[arg(long, value_parser = clap::value_parser!(as65c816::Dialect))]
+    dialect: Option<as65c816::Dialect>,
+    /// Only the dotted spelling of directives, functions and operators (`.if`, `.strlen(s)`): by
+    /// default the dot is optional (`if`, `strlen(s)`, `and`), and a reserved word wanted as a name
+    /// is written `r#name`. Also `dotless = false` in the project file.
+    #[arg(long)]
+    no_dotless: bool,
     /// Make a relocatable object file for `link`, instead of an image.
     #[arg(long, conflicts_with_all = ["config", "omf"])]
     object: bool,
@@ -219,6 +265,10 @@ struct BuildArgs {
     /// Write a listing (address, bytes, source line).
     #[arg(long)]
     listing: Option<PathBuf>,
+    /// In the listing, show the cycles each instruction takes: `[2]`, or `[3-4]` (the fewest to
+    /// the most) where it depends on a branch, a page crossing or the direct page register.
+    #[arg(long, requires = "listing")]
+    cycles: bool,
 }
 
 /// Apple IIgs OMF load files (for `build` and `link`).
@@ -391,6 +441,7 @@ fn parse_define(text: &str) -> Result<(String, i64), String> {
 fn main() -> ExitCode {
     match Cli::parse().command {
         Command::Build(args) => build(&args),
+        Command::Test(args) => test(&args),
         Command::Link(args) => link(&args),
         Command::Disasm(args) => disasm(&args),
         Command::Fmt(args) => fmt(&args),
@@ -555,7 +606,34 @@ fn link(args: &LinkArgs) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-fn build(args: &BuildArgs) -> ExitCode {
+fn test(args: &BuildArgs) -> ExitCode {
+    // Assemble as `build` does, then run the tests instead of writing the output.
+    let assembly = match assemble_args(args) {
+        Ok(assembly) => assembly,
+        Err(code) => return code,
+    };
+    let outcomes = as65c816::testrun::run(&assembly);
+    let mut failed = 0;
+    for o in &outcomes {
+        if o.failures.is_empty() {
+            println!("ok   {} ({} cycles)", o.name, o.cycles);
+        } else {
+            failed += 1;
+            println!("FAIL {}", o.name);
+            for f in &o.failures {
+                println!("       {f}");
+            }
+        }
+    }
+    println!("{} passed, {failed} failed", outcomes.len() - failed);
+    if outcomes.is_empty() {
+        eprintln!("warning: no `.test` blocks in `{}`", args.input.display());
+    }
+    ExitCode::from(u8::from(failed > 0))
+}
+
+/// Assemble as the command line says (the project file, `-D`, the layout...), showing diagnostics.
+fn assemble_args(args: &BuildArgs) -> Result<as65c816::asm::Assembly, ExitCode> {
     // The project file (as65c816.toml, in the source's directory or above) gives the defaults;
     // the command line adds to or overrides them.
     let project = if args.no_project {
@@ -565,7 +643,7 @@ fn build(args: &BuildArgs) -> ExitCode {
             Ok(project) => project,
             Err(e) => {
                 eprintln!("error: {e}");
-                return ExitCode::from(2);
+                return Err(ExitCode::from(2));
             }
         }
     };
@@ -587,12 +665,30 @@ fn build(args: &BuildArgs) -> ExitCode {
         options.defines.retain(|(n, _)| n != name);
         options.defines.push((name.clone(), *value));
     }
+    options.objects = args
+        .more
+        .iter()
+        .map(|p| p.to_string_lossy().to_string())
+        .collect();
     if args.ca65_sizing {
         options.width_hints = false;
         options.bank_relative_labels = true;
         options.linear_widths = true;
     }
-    options.asar = args.asar;
+    options.warn_unused |= args.warn_unused;
+    options.rom_directives = args.rom_directives;
+    options.dialect = match (args.dialect, args.asar) {
+        (Some(dialect), false) => dialect,
+        (None, true) | (Some(as65c816::Dialect::Asar), true) => as65c816::Dialect::Asar,
+        (None, false) => as65c816::Dialect::Native,
+        (Some(_), true) => {
+            eprintln!("error: --asar and --dialect name different dialects");
+            std::process::exit(2);
+        }
+    };
+    if args.no_dotless {
+        options.dotless = false;
+    }
     options.auto_import = args.auto_import;
     if args.object || args.omf.omf {
         // The layout is the linker's business (or the loader's).
@@ -607,7 +703,7 @@ fn build(args: &BuildArgs) -> ExitCode {
             Ok(layout) => options.layout = Some(layout),
             Err(e) => {
                 eprintln!("error: {}: {e}", path.display());
-                return ExitCode::from(2);
+                return Err(ExitCode::from(2));
             }
         }
     }
@@ -625,9 +721,17 @@ fn build(args: &BuildArgs) -> ExitCode {
             args.input.display(),
             if n == 1 { "" } else { "s" }
         );
-        return ExitCode::from(1);
+        return Err(ExitCode::from(1));
     }
 
+    Ok(assembly)
+}
+
+fn build(args: &BuildArgs) -> ExitCode {
+    let assembly = match assemble_args(args) {
+        Ok(assembly) => assembly,
+        Err(code) => return code,
+    };
     if args.omf.omf
         && let Some(object) = &assembly.object
     {
@@ -688,7 +792,7 @@ fn build(args: &BuildArgs) -> ExitCode {
         }
     }
     if let Some(path) = &args.listing
-        && let Err(code) = write_file(path, listing(&assembly).as_bytes())
+        && let Err(code) = write_file(path, listing_with(&assembly, args.cycles).as_bytes())
     {
         return code;
     }
@@ -729,7 +833,7 @@ fn disasm(args: &DisasmArgs) -> ExitCode {
 }
 
 fn fmt(args: &FmtArgs) -> ExitCode {
-    if !args.check && !args.write && args.files.len() > 1 {
+    if !args.check && !args.write && !args.diff && args.files.len() > 1 {
         eprintln!("error: to format several files, use --write or --check");
         return ExitCode::from(2);
     }
@@ -742,25 +846,68 @@ fn fmt(args: &FmtArgs) -> ExitCode {
                 return ExitCode::from(2);
             }
         };
-        let formatted = format_source(&text);
+        let formatted = if args.dotless {
+            as65c816::dialect::dotted_to_dotless_aligned(
+                &format_source(&as65c816::dialect::dotless_to_dotted(&text)),
+                as65c816::format::COMMENT_COLUMN,
+            )
+        } else if args.to_dotless && args.spelling_only {
+            as65c816::dialect::dotted_to_dotless(&text)
+        } else if args.to_dotted && args.spelling_only {
+            as65c816::dialect::dotless_to_dotted(&text)
+        } else if args.to_dotless {
+            as65c816::dialect::dotted_to_dotless_aligned(
+                &format_source(&text),
+                as65c816::format::COMMENT_COLUMN,
+            )
+        } else if args.to_dotted {
+            format_source(&as65c816::dialect::dotless_to_dotted(&text))
+        } else {
+            format_source(&text)
+        };
+        let ops = as65c816::linediff::diff(&text, &formatted);
+        let percent = as65c816::linediff::percent_changed(&text, &ops);
         if formatted != text {
             changed += 1;
         }
         if args.check {
             if formatted != text {
-                eprintln!("would reformat `{}`", path.display());
+                eprintln!(
+                    "would reformat `{}` ({percent:.0}% of its lines)",
+                    path.display()
+                );
             }
+        } else if args.diff {
+            let shown = path.display().to_string();
+            print!(
+                "{}",
+                as65c816::linediff::unified(&ops, &shown, &format!("{shown} (formatted)"), 3)
+            );
         } else if args.write {
-            if formatted != text
-                && let Err(code) = write_file(path, formatted.as_bytes())
-            {
-                return code;
+            if formatted != text {
+                // (A short file is quick to look over: the guard is for files of 20 lines or more.)
+                if percent > args.max_change && !args.force && text.lines().count() >= 20 {
+                    eprintln!(
+                        "error: formatting `{}` would change {percent:.0}% of its lines (more than {:.0}%): \
+                         look at `fmt --diff`, then use `--force` to go ahead",
+                        path.display(),
+                        args.max_change
+                    );
+                    return ExitCode::from(1);
+                }
+                if let Err(code) = write_file(path, formatted.as_bytes()) {
+                    return code;
+                }
+                eprintln!(
+                    "formatted `{}` ({percent:.0}% of its lines)",
+                    path.display()
+                );
             }
         } else {
             print!("{formatted}");
         }
     }
-    if args.check && changed > 0 {
+    if (args.check || args.diff) && changed > 0 {
         return ExitCode::from(1);
     }
     ExitCode::SUCCESS

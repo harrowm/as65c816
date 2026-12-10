@@ -1,0 +1,596 @@
+; Apple IIgs: hardware equates and the Tool Locator / GS/OS call sequences.
+; Call numbers are written as in the toolbox references: the function number in the high byte, the
+; tool set number in the low byte.
+
+; Soft switches and hardware registers (bank $E0). Many have two names in use; both are here.
+KBD         = $E0C000       ; keyboard data (bit 7: a key is waiting)
+KBDSTRB     = $E0C010       ; keyboard strobe: any access clears the key
+RDVBLBAR    = $E0C019       ; bit 7 is 0 during the vertical blank
+MONOCOLOR   = $E0C021       ; monochrome or colour
+TBCOLOR     = $E0C022       ; text and background colour
+VGCINT      = $E0C023       ; video interrupt register
+MOUSEDATA   = $E0C024       ; mouse data
+KEYMODREG   = $E0C025       ; keyboard modifiers
+DATAREG     = $E0C026       ; ADB data register
+KMSTATUS    = $E0C027       ; keyboard and mouse status
+ROMBANK     = $E0C028
+NEWVIDEO    = $E0C029       ; video mode: bit 7 super hi-res on, bit 6 linearise
+LANGSEL     = $E0C02B       ; language, 50/60 Hz
+VERTCNT     = $E0C02E
+HORIZCNT    = $E0C02F
+SPKR        = $E0C030       ; click the speaker
+DISKREG     = $E0C031
+SCANINT     = $E0C032       ; scan-line interrupt
+CLOCKDATA   = $E0C033
+BORDERCOL   = $E0C034       ; border colour (low nibble); also the clock control register
+CLOCKCTL    = $E0C034
+SHADOW      = $E0C035       ; which memory is shadowed into the screen
+SPEED       = $E0C036       ; bit 7 fast speed
+CYAREG      = $E0C036
+DMAREG      = $E0C037
+SCCBREG     = $E0C038
+SCCAREG     = $E0C039
+SOUNDCTL    = $E0C03C       ; sound GLU control
+SOUNDDATA   = $E0C03D
+SOUNDADRL   = $E0C03E
+SOUNDADRH   = $E0C03F
+INTEN       = $E0C041
+MMDELTAX    = $E0C044
+MMDELTAY    = $E0C045
+CLRVBLINT   = $E0C047       ; acknowledge the vertical-blank interrupt
+CLRXYINT    = $E0C048
+STATEREG    = $E0C068
+; Super hi-res screen memory
+SHR_PIXELS  = $E12000       ; 200 lines of 160 bytes
+SHR_BASE    = $E12000
+SHR_SCB     = $E19D00       ; one scan-line control byte per line (200)
+SHR_PALETTE = $E19E00       ; 16 palettes of 16 colours, $0RGB words
+SHR_PAL     = $E19E00
+
+; Entry points
+TOOLBOX   = $E10000
+GSOS      = $E100A8
+
+; Tool calls (function << 8 | tool set)
+; Tool sets: every one has BootInit, StartUp, ShutDown, Version, Reset and Status as functions 1 to 6.
+_TLBootInit = $0101
+_TLStartUp = $0201
+_TLShutDown = $0301
+_TLVersion = $0401
+_TLReset = $0501
+_TLStatus = $0601
+
+_MMBootInit = $0102
+_MMStartUp = $0202
+_MMShutDown = $0302
+_MMVersion = $0402
+_MMReset = $0502
+_MMStatus = $0602
+
+_MTBootInit = $0103
+_MTStartUp = $0203
+_MTShutDown = $0303
+_MTVersion = $0403
+_MTReset = $0503
+_MTStatus = $0603
+
+_QDBootInit = $0104
+_QDStartUp = $0204
+_QDShutDown = $0304
+_QDVersion = $0404
+_QDReset = $0504
+_QDStatus = $0604
+
+_DeskBootInit = $0105
+_DeskStartUp = $0205
+_DeskShutDown = $0305
+_DeskVersion = $0405
+_DeskReset = $0505
+_DeskStatus = $0605
+
+_EMBootInit = $0106
+_EMStartUp = $0206
+_EMShutDown = $0306
+_EMVersion = $0406
+_EMReset = $0506
+_EMStatus = $0606
+
+_SchBootInit = $0107
+_SchStartUp = $0207
+_SchShutDown = $0307
+_SchVersion = $0407
+_SchReset = $0507
+_SchStatus = $0607
+
+_SoundBootInit = $0108
+_SoundStartUp = $0208
+_SoundShutDown = $0308
+_SoundVersion = $0408
+_SoundReset = $0508
+_SoundStatus = $0608
+
+_ADBBootInit = $0109
+_ADBStartUp = $0209
+_ADBShutDown = $0309
+_ADBVersion = $0409
+_ADBReset = $0509
+_ADBStatus = $0609
+
+_SANEBootInit = $010A
+_SANEStartUp = $020A
+_SANEShutDown = $030A
+_SANEVersion = $040A
+_SANEReset = $050A
+_SANEStatus = $060A
+
+_IMBootInit = $010B
+_IMStartUp = $020B
+_IMShutDown = $030B
+_IMVersion = $040B
+_IMReset = $050B
+_IMStatus = $060B
+
+_TextBootInit = $010C
+_TextStartUp = $020C
+_TextShutDown = $030C
+_TextVersion = $040C
+_TextReset = $050C
+_TextStatus = $060C
+
+_WindBootInit = $010E
+_WindStartUp = $020E
+_WindShutDown = $030E
+_WindVersion = $040E
+_WindReset = $050E
+_WindStatus = $060E
+
+_MenuBootInit = $010F
+_MenuStartUp = $020F
+_MenuShutDown = $030F
+_MenuVersion = $040F
+_MenuReset = $050F
+_MenuStatus = $060F
+
+_CtlBootInit = $0110
+_CtlStartUp = $0210
+_CtlShutDown = $0310
+_CtlVersion = $0410
+_CtlReset = $0510
+_CtlStatus = $0610
+
+_QDAuxBootInit = $0112
+_QDAuxStartUp = $0212
+_QDAuxShutDown = $0312
+_QDAuxVersion = $0412
+_QDAuxReset = $0512
+_QDAuxStatus = $0612
+
+_PMBootInit = $0113
+_PMStartUp = $0213
+_PMShutDown = $0313
+_PMVersion = $0413
+_PMReset = $0513
+_PMStatus = $0613
+
+_LEBootInit = $0114
+_LEStartUp = $0214
+_LEShutDown = $0314
+_LEVersion = $0414
+_LEReset = $0514
+_LEStatus = $0614
+
+_DialogBootInit = $0115
+_DialogStartUp = $0215
+_DialogShutDown = $0315
+_DialogVersion = $0415
+_DialogReset = $0515
+_DialogStatus = $0615
+
+_ScrapBootInit = $0116
+_ScrapStartUp = $0216
+_ScrapShutDown = $0316
+_ScrapVersion = $0416
+_ScrapReset = $0516
+_ScrapStatus = $0616
+
+_SFBootInit = $0117
+_SFStartUp = $0217
+_SFShutDown = $0317
+_SFVersion = $0417
+_SFReset = $0517
+_SFStatus = $0617
+
+_NSBootInit = $0119
+_NSStartUp = $0219
+_NSShutDown = $0319
+_NSVersion = $0419
+_NSReset = $0519
+_NSStatus = $0619
+
+_ListBootInit = $011C
+_ListStartUp = $021C
+_ListShutDown = $031C
+_ListVersion = $041C
+_ListReset = $051C
+_ListStatus = $061C
+
+_ResourceBootInit = $011E
+_ResourceStartUp = $021E
+_ResourceShutDown = $031E
+_ResourceVersion = $041E
+_ResourceReset = $051E
+_ResourceStatus = $061E
+
+
+; Other tool calls (the ones most used; ORCA/C's spelling)
+_GetTSPtr = $0901
+_SetTSPtr = $0A01
+_GetFuncPtr = $0B01
+_GetWAP = $0C01
+_SetWAP = $0D01
+_LoadTools = $0E01
+_LoadOneTool = $0F01
+_UnloadOneTool = $1001
+_StartUpTools = $1801
+_ShutDownTools = $1901
+_NewHandle = $0902
+_ReAllocHandle = $0A02
+_AddToOOMQueue = $0C02
+_DisposeHandle = $1002
+_DisposeAll = $1102
+_PurgeHandle = $1202
+_PurgeAll = $1302
+_GetHandleSize = $1802
+_SetHandleSize = $1902
+_FindHandle = $1A02
+_FreeMem = $1B02
+_MaxBlock = $1C02
+_TotalMem = $1D02
+_CheckHandle = $1E02
+_CompactMem = $1F02
+_HLock = $2002
+_HLockAll = $2102
+_HUnlock = $2202
+_HUnlockAll = $2302
+_SetPurge = $2402
+_SetPurgeAll = $2502
+_PtrToHand = $2802
+_HandToPtr = $2902
+_HandToHand = $2A02
+_BlockMove = $2B02
+_RealFreeMem = $2F02
+_WriteBRam = $0903
+_ReadBRam = $0A03
+_ReadBParam = $0C03
+_WriteTimeHex = $0E03
+_ReadAsciiTime = $0F03
+_SetVector = $1003
+_GetVector = $1103
+_SetHeartBeat = $1203
+_DelHeartBeat = $1303
+_GetAddr = $1603
+_InitMouse = $1803
+_SetMouse = $1903
+_ClampMouse = $1C03
+_GetNewID = $2003
+_DeleteID = $2103
+_GetTick = $2503
+_PackBytes = $2603
+_UnPackBytes = $2703
+_Munger = $2803
+_SysBeep = $2C03
+_SysBeep2 = $3803
+_WaitUntil = $3A03
+_AddPt = $8004
+_GetAddress = $0904
+_GrafOn = $0A04
+_GrafOff = $0B04
+_InitColorTable = $0D04
+_SetColorTable = $0E04
+_GetColorTable = $0F04
+_SetColorEntry = $1004
+_GetColorEntry = $1104
+_SetSCB = $1204
+_GetSCB = $1304
+_SetAllSCBs = $1404
+_ClearScreen = $1504
+_OpenPort = $1804
+_InitPort = $1904
+_ClosePort = $1A04
+_SetPort = $1B04
+_GetPort = $1C04
+_SetOrigin = $2304
+_SetClip = $2404
+_ClipRect = $2604
+_GetPen = $2904
+_SetPenSize = $2C04
+_SetPenMode = $2E04
+_SetPenPat = $3004
+_PenNormal = $3604
+_SolidPattern = $3904
+_MoveTo = $3A04
+_Move = $3B04
+_LineTo = $3C04
+_Line = $3D04
+_SetRect = $4A04
+_OffsetRect = $4B04
+_InsetRect = $4C04
+_SectRect = $4D04
+_UnionRect = $4E04
+_PtInRect = $4F04
+_FrameRect = $5304
+_PaintRect = $5404
+_EraseRect = $5504
+_InvertRect = $5604
+_FillRect = $5704
+_FrameOval = $5804
+_PaintOval = $5904
+_EraseOval = $5A04
+_FillOval = $5C04
+_FrameRRect = $5D04
+_PaintRRect = $5E04
+_NewRgn = $6704
+_DisposeRgn = $6804
+_OpenRgn = $6D04
+_CloseRgn = $6E04
+_ScrollRect = $7E04
+_PaintPixels = $7F04
+_SubPt = $8104
+_SetPt = $8204
+_LocalToGlobal = $8404
+_GlobalToLocal = $8504
+_Random = $8604
+_SetRandSeed = $8704
+_GetPixel = $8804
+_SetCursor = $8E04
+_HideCursor = $9004
+_ShowCursor = $9104
+_SetFont = $9404
+_GetFont = $9504
+_GetFontInfo = $9604
+_SetTextFace = $9A04
+_SetTextMode = $9C04
+_SetForeColor = $A004
+_SetBackColor = $A204
+_DrawChar = $A404
+_DrawString = $A504
+_DrawCString = $A604
+_DrawText = $A704
+_CharWidth = $A804
+_StringWidth = $A904
+_CStringWidth = $AA04
+_TextWidth = $AB04
+_SetSysFont = $B204
+_GetSysFont = $B304
+_InitCursor = $CA04
+_SetTextSize = $D204
+_GetTextSize = $D304
+_Get640Colors = $DA04
+_Set640Color = $DB04
+_DoWindows = $0906
+_GetNextEvent = $0A06
+_EventAvail = $0B06
+_GetMouse = $0C06
+_Button = $0D06
+_StillDown = $0E06
+_WaitMouseUp = $0F06
+_TickCount = $1006
+_GetDblTime = $1106
+_GetCaretTime = $1206
+_PostEvent = $1406
+_FlushEvents = $1506
+_SetEventMask = $1806
+_GetKeyTranslation = $1B06
+_SetKeyTranslation = $1C06
+_SetInGlobals = $090C
+_SetOutGlobals = $0A0C
+_SetErrGlobals = $0B0C
+_SetInputDevice = $0F0C
+_SetOutputDevice = $100C
+_SetErrorDevice = $110C
+_InitTextDev = $150C
+_CtlTextDev = $160C
+_StatusTextDev = $170C
+_WriteChar = $180C
+_ErrWriteChar = $190C
+_WriteLine = $1A0C
+_ErrWriteLine = $1B0C
+_WriteString = $1C0C
+_ErrWriteString = $1D0C
+_TextWriteBlock = $1E0C
+_ErrWriteBlock = $1F0C
+_WriteCString = $200C
+_ErrWriteCString = $210C
+_ReadChar = $220C
+_TextReadBlock = $230C
+_ReadLine = $240C
+_Multiply = $090B
+_SDivide = $0A0B
+_UDivide = $0B0B
+_LongMul = $0C0B
+_LongDivide = $0D0B
+_FixRatio = $0E0B
+_FixMul = $0F0B
+_FracMul = $100B
+_FixDiv = $110B
+_FracDiv = $120B
+_FixRound = $130B
+_FracSqrt = $140B
+_FracCos = $150B
+_FracSin = $160B
+_FixATan2 = $170B
+_HiWord = $180B
+_LoWord = $190B
+_Long2Fix = $1A0B
+_Fix2Long = $1B0B
+_Fix2Frac = $1C0B
+_Frac2Fix = $1D0B
+_Int2Hex = $220B
+_Long2Hex = $230B
+_Hex2Int = $240B
+_Hex2Long = $250B
+_Int2Dec = $260B
+_Long2Dec = $270B
+_Dec2Int = $280B
+_Dec2Long = $290B
+_NewWindow = $090E
+_CheckUpdate = $0A0E
+_CloseWindow = $0B0E
+_Desktop = $0C0E
+_SetWTitle = $0D0E
+_GetWTitle = $0E0E
+_SelectWindow = $110E
+_HideWindow = $120E
+_ShowWindow = $130E
+_SendBehind = $140E
+_FrontWindow = $150E
+_FindWindow = $170E
+_TrackGoAway = $180E
+_MoveWindow = $190E
+_DragWindow = $1A0E
+_GrowWindow = $1B0E
+_SizeWindow = $1C0E
+_TaskMaster = $1D0E
+_BeginUpdate = $1E0E
+_EndUpdate = $1F0E
+_GetWMgrPort = $200E
+_HiliteWindow = $220E
+_BringToFront = $240E
+_ZoomWindow = $270E
+_InvalRect = $3A0E
+_InvalRgn = $3B0E
+_ValidRect = $3C0E
+_ValidRgn = $3D0E
+_StartDrawing = $4D0E
+_NewWindow2 = $610E
+_MenuKey = $090F
+_GetMenuBar = $0A0F
+_InsertMenu = $0D0F
+_DeleteMenu = $0E0F
+_InsertMItem = $0F0F
+_DeleteMItem = $100F
+_GetSysBar = $110F
+_SetSysBar = $120F
+_FixMenuBar = $130F
+_NewMenuBar = $150F
+_CalcMenuSize = $1C0F
+_DrawMenuBar = $2A0F
+_MenuSelect = $2B0F
+_HiliteMenu = $2C0F
+_NewMenu = $2D0F
+_DisposeMenu = $2E0F
+_EnableMItem = $300F
+_DisableMItem = $310F
+_CheckMItem = $320F
+_SetMenuBar = $390F
+_NewMenu2 = $3E0F
+_NewControl = $0910
+_DisposeControl = $0A10
+_KillControls = $0B10
+_SetCtlTitle = $0C10
+_GetCtlTitle = $0D10
+_HideControl = $0E10
+_ShowControl = $0F10
+_DrawControls = $1010
+_HiliteControl = $1110
+_FindControl = $1310
+_TestControl = $1410
+_TrackControl = $1510
+_MoveControl = $1610
+_SetCtlValue = $1910
+_GetCtlValue = $1A10
+_SetCtlRefCon = $2210
+_GetCtlRefCon = $2310
+_DrawOneCtl = $2510
+_NewControl2 = $3110
+_NewModalDialog = $0A15
+_NewModelessDialog = $0B15
+_CloseDialog = $0C15
+_ModalDialog = $0F15
+_IsDialogEvent = $1015
+_DialogSelect = $1115
+_DrawDialog = $1615
+_Alert = $1715
+_StopAlert = $1815
+_NoteAlert = $1915
+_CautionAlert = $1A15
+_GetIText = $1F15
+_SetIText = $2015
+_GetNewModalDialog = $3215
+
+; GS/OS calls
+GS_Create = $2001
+GS_Destroy = $2002
+GS_OSShutdown = $2003
+GS_ChangePath = $2004
+GS_SetFileInfo = $2005
+GS_GetFileInfo = $2006
+GS_JudgeName = $2007
+GS_Volume = $2008
+GS_SetPrefix = $2009
+GS_GetPrefix = $200A
+GS_ClearBackup = $200B
+GS_SetSysPrefs = $200C
+GS_Null = $200D
+GS_ExpandPath = $200E
+GS_GetSysPrefs = $200F
+GS_Open = $2010
+GS_NewLine = $2011
+GS_Read = $2012
+GS_Write = $2013
+GS_Close = $2014
+GS_Flush = $2015
+GS_SetMark = $2016
+GS_GetMark = $2017
+GS_SetEOF = $2018
+GS_GetEOF = $2019
+GS_SetLevel = $201A
+GS_GetLevel = $201B
+GS_GetDirEntry = $201C
+GS_BeginSession = $201D
+GS_EndSession = $201E
+GS_SessionStatus = $201F
+GS_GetDevNumber = $2020
+GS_Format = $2024
+GS_EraseDisk = $2025
+GS_GetName = $2027
+GS_GetBootVol = $2028
+GS_Quit = $2029
+GS_GetVersion = $202A
+GS_GetFSTInfo = $202B
+GS_DInfo = $202C
+GS_DStatus = $202D
+GS_DControl = $202E
+GS_DRead = $202F
+GS_DWrite = $2030
+
+; Call a tool (with 16-bit index registers; the result, if any, is left on the stack: push the
+; space first with `tool_space`).
+.macro tool call
+        ldx     #call
+        jsl     TOOLBOX
+.endmacro
+
+; Leave room on the stack for a result of `words` words.
+.macro tool_space words
+        .repeat words
+        pea     0
+        .endrepeat
+.endmacro
+
+; Push a word or a long as a parameter.
+.macro push_word value
+        pea     value
+.endmacro
+
+.macro push_long value
+        pea     0 + .hiword(value)
+        pea     0 + .loword(value)
+.endmacro
+
+; A GS/OS call with its parameter block: the call number and the block follow the `jsl`.
+.macro gsos call, parameters
+        jsl     GSOS
+        .word   call
+        .dword  parameters
+.endmacro

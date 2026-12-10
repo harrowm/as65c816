@@ -1021,3 +1021,226 @@ fn a_load_file_that_cannot_be_made_is_an_error() {
     assert!(stderr.contains("could not make a load file"), "{stderr}");
     assert!(!dir.0.join("one.s16").exists());
 }
+
+#[test]
+fn dotless_is_the_default_and_can_be_turned_off() {
+    let dir = Scratch::new("dotless");
+    let source = dir.file("d.s", "  byte 1, 2\n");
+    as65c816().arg("build").arg(&source).assert().success();
+    as65c816()
+        .args(["build", "--no-dotless"])
+        .arg(&source)
+        .assert()
+        .failure();
+    dir.file("as65c816.toml", "dotless = false\n");
+    as65c816().arg("build").arg(&source).assert().failure();
+}
+
+#[test]
+fn fmt_converts_between_the_dotted_and_dotless_spellings() {
+    let dir = Scratch::new("fmt-dotless");
+    let source = dir.file("f.s", ".if 1 .and 1\n  .byte .strlen(\"ab\")\n.endif\n");
+    let out = as65c816()
+        .args(["fmt", "--to-dotless"])
+        .arg(&source)
+        .output()
+        .unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        text.contains("if 1 and 1") && text.contains("byte strlen(\"ab\")"),
+        "{text}"
+    );
+    let back = dir.file("g.s", &text);
+    let out = as65c816()
+        .args(["fmt", "--to-dotted"])
+        .arg(&back)
+        .output()
+        .unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(text.contains(".if 1 .and 1"), "{text}");
+}
+
+#[test]
+fn the_listing_can_show_cycles() {
+    let dir = Scratch::new("cycles");
+    let source = dir.file(
+        "c.s",
+        ".setcpu \"65816\"\nstart:\n lda #1\n bne start\n rts\n",
+    );
+    let listing = dir.file("c.lst", "");
+    as65c816()
+        .arg("build")
+        .arg(&source)
+        .arg("--listing")
+        .arg(&listing)
+        .arg("--cycles")
+        .assert()
+        .success();
+    let text = std::fs::read_to_string(&listing).unwrap();
+    assert!(
+        text.contains("[2]") && text.contains("[2-3]") && text.contains("[6]"),
+        "{text}"
+    );
+}
+
+#[test]
+fn unit_tests_run_on_the_cpu_model() {
+    let dir = Scratch::new("unit");
+    let source = dir.file(
+        "t.s",
+        ".setcpu \"65816\"\n.org $8000\n.test \"adds\"\n clc\n lda #2\n adc #3\n.expect a, 5\n.expect carry, 0\n.endtest\n.test \"stores\"\n lda #$7F\n sta $10\n.expect mem, $10, $7F\n.endtest\n.test \"fails\"\n lda #1\n.expect a, 2\n.endtest\n",
+    );
+    let out = as65c816().arg("test").arg(&source).assert().code(1);
+    let text = String::from_utf8(out.get_output().stdout.clone()).unwrap();
+    assert!(
+        text.contains("ok   adds") && text.contains("ok   stores"),
+        "{text}"
+    );
+    assert!(
+        text.contains("FAIL fails") && text.contains("expected a = 2, got 1"),
+        "{text}"
+    );
+    assert!(text.contains("2 passed, 1 failed"), "{text}");
+    let good = dir.file(
+        "g.s",
+        ".setcpu \"65816\"\n.org $8000\n.test \"x\"\n ldx #4\n.expect x, 4\n.endtest\n",
+    );
+    as65c816().arg("test").arg(&good).assert().success();
+}
+
+#[test]
+fn unit_tests_check_every_register_and_report_runaways() {
+    let dir = Scratch::new("unit2");
+    let source = dir.file(
+        "r.s",
+        ".setcpu \"65816\"\n.org $8000\n.test \"regs\"\n ldx #1\n ldy #2\n sec\n lda #0\n.expect x, 1\n.expect y, 2\n.expect s, $01FF\n.expect d, 0\n.expect dbr, 0\n.expect pbr, 0\n.expect carry, 1\n.expect zero, 1\n.expect p, $33\n.expect pc, $8007\n.expect mem16, $8000, $01A2\n.endtest\n.test \"loops\"\nforever: bra forever\n.endtest\n.test \"wrong memory\"\n.expect mem, $8000, 0\n.endtest\n",
+    );
+    let out = as65c816().arg("test").arg(&source).assert().code(1);
+    let text = String::from_utf8(out.get_output().stdout.clone()).unwrap();
+    assert!(text.contains("ok   regs"), "{text}");
+    assert!(text.contains("did not reach `.endtest`"), "{text}");
+    assert!(text.contains("expected mem($8000) = 0, got 162"), "{text}");
+}
+
+#[test]
+fn fmt_leaves_alone_what_is_between_fmt_off_and_fmt_on() {
+    let dir = Scratch::new("fmtoff");
+    let source = dir.file(
+        "t.s",
+        "start:\n lda   #1\n; fmt: off\ntable:   .byte  1,2,   3\n    .byte 4 ,5\n\n\n   .word   $1234\n; fmt: on\n lda   #2\n",
+    );
+    let out = as65c816().arg("fmt").arg(&source).assert().success();
+    let text = String::from_utf8(out.get_output().stdout.clone()).unwrap();
+    assert_eq!(
+        text,
+        "start:\n    lda #1\n; fmt: off\ntable:   .byte  1,2,   3\n    .byte 4 ,5\n\n\n   .word   $1234\n; fmt: on\n    lda #2\n"
+    );
+}
+
+#[test]
+fn fmt_indents_the_inside_of_blocks() {
+    let dir = Scratch::new("fmtnest");
+    let source = dir.file(
+        "n.s",
+        ".repeat 4, i\n.if i < 2\n.byte i\n.else\n.byte 9\n.endif\n.endrepeat\n lda #1\n",
+    );
+    let out = as65c816().arg("fmt").arg(&source).assert().success();
+    let text = String::from_utf8(out.get_output().stdout.clone()).unwrap();
+    assert_eq!(
+        text,
+        "    .repeat 4, i\n        .if i < 2\n            .byte i\n        .else\n            .byte 9\n        .endif\n    .endrepeat\n    lda #1\n"
+    );
+}
+
+#[test]
+fn fmt_diff_shows_the_change_and_writes_nothing() {
+    let dir = Scratch::new("fmtdiff");
+    let messy = dir.file("a.s", " LDA   #1 ;x\n nop\n");
+    let assert = as65c816()
+        .args(["fmt", "--diff"])
+        .arg(&messy)
+        .assert()
+        .code(1);
+    let out = String::from_utf8(assert.get_output().stdout.clone()).unwrap();
+    assert!(out.contains("--- ") && out.contains("(formatted)"), "{out}");
+    assert!(
+        out.contains("- LDA   #1 ;x") && out.contains("+    lda #1"),
+        "{out}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&messy).unwrap(),
+        " LDA   #1 ;x\n nop\n"
+    );
+    // A file that is formatted has no diff, and exits 0.
+    let tidy = dir.file("b.s", "    nop\n");
+    let assert = as65c816()
+        .args(["fmt", "--diff"])
+        .arg(&tidy)
+        .assert()
+        .success();
+    assert!(assert.get_output().stdout.is_empty());
+}
+
+#[test]
+fn fmt_check_says_how_much_of_the_file_changes() {
+    let dir = Scratch::new("fmtpct");
+    let messy = dir.file("a.s", " LDA #1\n nop\n nop\n nop\n");
+    let assert = as65c816()
+        .args(["fmt", "--check"])
+        .arg(&messy)
+        .assert()
+        .code(1);
+    assert!(
+        stderr_of(&assert).contains("100% of its lines"),
+        "{}",
+        stderr_of(&assert)
+    );
+}
+
+#[test]
+fn fmt_write_refuses_to_change_most_of_a_long_file_without_force() {
+    let dir = Scratch::new("fmtguard");
+    // Thirty untidy lines: all of them change.
+    let source = dir.file("big.s", &" nop\n".repeat(30));
+    let assert = as65c816()
+        .args(["fmt", "--write"])
+        .arg(&source)
+        .assert()
+        .code(1);
+    let stderr = stderr_of(&assert);
+    assert!(
+        stderr.contains("100%") && stderr.contains("--force"),
+        "{stderr}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&source).unwrap(),
+        " nop\n".repeat(30)
+    );
+    // A higher limit, or --force, goes ahead.
+    as65c816()
+        .args(["fmt", "--write", "--max-change", "100"])
+        .arg(&source)
+        .assert()
+        .success();
+    assert_eq!(
+        std::fs::read_to_string(&source).unwrap(),
+        "    nop\n".repeat(30)
+    );
+    let again = dir.file("again.s", &" nop\n".repeat(30));
+    as65c816()
+        .args(["fmt", "--write", "--force"])
+        .arg(&again)
+        .assert()
+        .success();
+    assert_eq!(
+        std::fs::read_to_string(&again).unwrap(),
+        "    nop\n".repeat(30)
+    );
+    // A change to a small share of a long file is fine.
+    let mostly = dir.file("mostly.s", &format!("{} LDA #1\n", "    nop\n".repeat(40)));
+    as65c816()
+        .args(["fmt", "--write"])
+        .arg(&mostly)
+        .assert()
+        .success();
+}

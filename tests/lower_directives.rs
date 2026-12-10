@@ -41,12 +41,49 @@ fn errors(source: &str) -> Vec<String> {
         .collect()
 }
 
+/// As [`bytes`], with the ROM-patching directives allowed in native syntax.
+fn rom_bytes(source: &str) -> Vec<u8> {
+    let mut options = Options::default();
+    options.rom_directives = true;
+    let (out, errors) = build(&[("main.s", source.as_bytes())], &options);
+    assert!(errors.is_empty(), "{errors:?}");
+    out
+}
+
+#[test]
+fn rom_directives_are_refused_in_native_syntax_unless_asked_for() {
+    for word in [
+        ".freespace",
+        ".pushpc",
+        ".base 0",
+        ".pad 0",
+        ".skip 1",
+        ".lorom",
+        ".namespace a",
+        ".fillbyte 1",
+        ".warnings",
+        ".print 1",
+    ] {
+        let found = errors(&format!(".org 0\n{word}\n"));
+        assert!(
+            found
+                .iter()
+                .any(|m| m.contains("ROM-patching") && m.contains("--rom-directives")),
+            "{word}: {found:?}"
+        );
+    }
+    // The ca65 ones, and our own, are always read.
+    assert_eq!(bytes(".byte 1\n.assume dp, 0\n"), [1]);
+    // Asked for, they are.
+    assert_eq!(rom_bytes(".warnings\n.db 1"), [1]);
+}
+
 #[allow(dead_code)]
 fn asar_errors(source: &str, files: &[(&str, &[u8])]) -> Vec<String> {
     let mut all = vec![("main.s", source.as_bytes())];
     all.extend_from_slice(files);
     let mut options = Options::default();
-    options.asar = true;
+    options.dialect = as65c816::Dialect::Asar;
     options.rom = Some(vec![0; 0x8000]);
     build(&all, &options)
         .1
@@ -64,7 +101,7 @@ fn asar_rom(source: &str, files: &[(&str, &[u8])]) -> Vec<u8> {
     }
     let mut sink = Diagnostics::new();
     let mut options = Options::default();
-    options.asar = true;
+    options.dialect = as65c816::Dialect::Asar;
     options.rom = Some(vec![0; 0x8000]);
     let assembly = assemble("main.s", &loader, &mut sink, &options);
     let messages: Vec<String> = sink.iter().map(|d| d.message.clone()).collect();
@@ -74,20 +111,23 @@ fn asar_rom(source: &str, files: &[(&str, &[u8])]) -> Vec<u8> {
 
 #[test]
 fn fill_patterns_have_the_width_of_their_directive() {
-    assert_eq!(bytes(".fillbyte $AB\n.fill 3"), [0xAB; 3]);
+    assert_eq!(rom_bytes(".fillbyte $AB\n.fill 3"), [0xAB; 3]);
     assert_eq!(
-        bytes(".fillword $1234\n.fill 5"),
+        rom_bytes(".fillword $1234\n.fill 5"),
         [0x34, 0x12, 0x34, 0x12, 0x34]
     );
-    assert_eq!(bytes(".filllong $010203\n.fill 4"), [3, 2, 1, 3]);
-    assert_eq!(bytes(".filldword $01020304\n.fill 5"), [4, 3, 2, 1, 4]);
+    assert_eq!(rom_bytes(".filllong $010203\n.fill 4"), [3, 2, 1, 3]);
+    assert_eq!(rom_bytes(".filldword $01020304\n.fill 5"), [4, 3, 2, 1, 4]);
     // A pattern is replaced, not added to.
-    assert_eq!(bytes(".fillword $1234\n.fillbyte 7\n.fill 3"), [7, 7, 7]);
+    assert_eq!(
+        rom_bytes(".fillword $1234\n.fillbyte 7\n.fill 3"),
+        [7, 7, 7]
+    );
 }
 
 #[test]
 fn pad_patterns_have_the_width_of_their_directive() {
-    let pad = |directive: &str| bytes(&format!(".org $8000\n.db 1\n{directive}\n.pad $8006"));
+    let pad = |directive: &str| rom_bytes(&format!(".org $8000\n.db 1\n{directive}\n.pad $8006"));
     assert_eq!(pad(".padbyte $EE"), [1, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE]);
     assert_eq!(pad(".padword $2211"), [1, 0x11, 0x22, 0x11, 0x22, 0x11]);
     assert_eq!(pad(".padlong $030201"), [1, 1, 2, 3, 1, 2]);
@@ -247,7 +287,7 @@ fn asar_words_the_native_dialect_accepts_and_ignores() {
         ".warn",
         ".print",
     ] {
-        assert_eq!(bytes(&format!("{word}\n.db 1")), [1], "{word}");
+        assert_eq!(rom_bytes(&format!("{word}\n.db 1")), [1], "{word}");
     }
 }
 
@@ -269,7 +309,7 @@ fn data(source: &str) -> Vec<u8> {
     loader.insert("main.s", source.as_bytes());
     let mut sink = Diagnostics::new();
     let mut options = Options::default();
-    options.asar = true;
+    options.dialect = as65c816::Dialect::Asar;
     options.rom = Some((0..0x10_0000).map(|i| (i % 251) as u8).collect());
     let assembly = assemble("main.s", &loader, &mut sink, &options);
     let messages: Vec<String> = sink.iter().map(|d| d.message.clone()).collect();

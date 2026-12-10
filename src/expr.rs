@@ -105,6 +105,7 @@ fn pure_function(name: &str, a: &[i64]) -> Option<Result<i64, EvalError>> {
         ("max", 2) => Some(Ok(a[0].max(a[1]))),
         ("clamp", 3) => Some(Ok(a[0].clamp(a[1].min(a[2]), a[1].max(a[2])))),
         ("abs", 1) => Some(Ok(a[0].abs())),
+        ("sign", 1) => Some(Ok(a[0].signum())),
         ("not", 1) => Some(Ok(i64::from(a[0] == 0))),
         ("select", 3) => Some(Ok(if a[0] != 0 { a[1] } else { a[2] })),
         ("safediv", 3) => Some(Ok(if a[1] == 0 { a[2] } else { a[0] / a[1] })),
@@ -292,126 +293,293 @@ pub fn parse_number(text: &str) -> Option<(i64, Option<u8>)> {
     Some((clean.parse().ok()?, None))
 }
 
-/// A number from a sum of decimals (`0.01+0.01`), as asar's floating point math has it; `None` if
-/// it is not that simple.
-pub fn eval_float(text: &str) -> Option<f64> {
+/// Does the text call one of asar's floating point functions (`sin(x)`, `log10(x)`...)? Those have
+/// to be worked out as decimals even when every number in them is a whole one.
+pub fn calls_float_function(text: &str) -> bool {
+    calls_any(
+        text,
+        &[
+            "sin", "cos", "tan", "asin", "acos", "atan", "arcsin", "arccos", "arctan", "log",
+            "log2", "log10",
+        ],
+    )
+}
+
+/// The functions of the native syntax's floating point math (asar's, and a few more).
+const NATIVE_MATH: &[&str] = &[
+    "sin", "cos", "tan", "asin", "acos", "atan", "arcsin", "arccos", "arctan", "log", "log2",
+    "log10", "sqrt", "pow", "round", "floor", "ceil", "abs", "atan2", "sinh", "cosh", "tanh",
+    "min", "max", "sign", "clamp",
+];
+
+pub fn calls_native_math(text: &str) -> bool {
+    calls_any(text, NATIVE_MATH)
+}
+
+/// Is this the name of a function of the native syntax (so that `name(` is a call, not an
+/// operand)? The math functions, and `cycles` and `cycles_max`.
+pub fn is_native_call(name: &str) -> bool {
+    NATIVE_MATH.contains(&name)
+        || matches!(
+            name,
+            "cycles"
+                | "cycles_max"
+                | "wla_slot"
+                | "wla_base"
+                | "wla_org"
+                | "wla_orga"
+                | "wla_accu"
+                | "wla_index"
+                | "wla_align"
+                | "wla_section_alignment"
+        )
+}
+
+fn calls_any(text: &str, names: &[&str]) -> bool {
+    let b = text.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i].is_ascii_alphabetic()
+            && (i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_'))
+        {
+            let end = b[i..]
+                .iter()
+                .position(|c| !(c.is_ascii_alphanumeric() || *c == b'_'))
+                .map_or(b.len(), |n| i + n);
+            if b.get(end) == Some(&b'(') && names.contains(&&text[i..end]) {
+                return true;
+            }
+            i = end;
+        } else {
+            i += 1;
+        }
+    }
+    false
+}
+
+/// How asar does its math: `math pri` (conventional operator priority; off is left to right, as
+/// xkas did it) and `math round` (on: the running result is cut to a whole number before each
+/// operator).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MathMode {
+    pub pri: bool,
+    pub truncate: bool,
+}
+
+/// asar's operators, the level each has under `math pri`, in the order asar tries them.
+const OPERATORS: [(&str, i32); 11] = [
+    ("**", 4),
+    ("*", 3),
+    ("/", 3),
+    ("%", 3),
+    ("+", 2),
+    ("-", 2),
+    ("<<", 1),
+    (">>", 1),
+    ("&", 0),
+    ("|", 0),
+    ("^", 0),
+];
+
+/// Math as asar does it, in floating point: a port of its `eval`. `None` if the text has a name
+/// in it, or anything else this does not know (the caller then works it out with integers).
+pub fn eval_float(text: &str, mode: MathMode) -> Option<f64> {
+    eval_float_with(text, mode, &|_| None)
+}
+
+/// As [`eval_float`], with the value of a name (a constant the caller knows) when there is one.
+pub fn eval_float_with(
+    text: &str,
+    mode: MathMode,
+    lookup: &dyn Fn(&str) -> Option<f64>,
+) -> Option<f64> {
     struct P<'a> {
         s: &'a [u8],
         i: usize,
+        mode: MathMode,
+        lookup: &'a dyn Fn(&str) -> Option<f64>,
     }
     impl P<'_> {
         fn ws(&mut self) {
-            while self.s.get(self.i).is_some_and(u8::is_ascii_whitespace) {
+            while self.s.get(self.i) == Some(&b' ') {
                 self.i += 1;
             }
         }
-        fn sum(&mut self) -> Option<f64> {
-            let mut v = self.product()?;
+        fn starts(&self, op: &str) -> bool {
+            self.s[self.i..].starts_with(op.as_bytes())
+        }
+        /// `eval(depth)` in asar: operators of `depth` or tighter, to the end or a closing bracket.
+        fn eval(&mut self, depth: i32) -> Option<f64> {
+            let mut left = self.operand()?;
             loop {
                 self.ws();
                 match self.s.get(self.i) {
-                    Some(b'+') => {
-                        self.i += 1;
-                        v += self.product()?;
+                    None | Some(b')' | b',' | b']') => return Some(left),
+                    _ => {}
+                }
+                if self.mode.truncate {
+                    left = left.trunc();
+                }
+                let (name, level) = *OPERATORS.iter().find(|(n, _)| self.starts(n))?;
+                let right = if self.mode.pri {
+                    if depth > level {
+                        return Some(left);
                     }
-                    Some(b'-') => {
-                        self.i += 1;
-                        v -= self.product()?;
-                    }
-                    _ => return Some(v),
+                    self.i += name.len();
+                    self.eval(level + 1)?
+                } else {
+                    self.i += name.len();
+                    self.operand()?
+                };
+                let (l, r) = (left as i64, right as i64);
+                left = match name {
+                    "**" => left.powf(right),
+                    "*" => left * right,
+                    "/" if right != 0.0 => left / right,
+                    "%" if right != 0.0 => left % right,
+                    "+" => left + right,
+                    "-" => left - right,
+                    "<<" if right >= 0.0 => l.wrapping_shl(r.min(63) as u32) as f64,
+                    ">>" if right >= 0.0 => l.wrapping_shr(r.min(63) as u32) as f64,
+                    "&" => (l & r) as f64,
+                    "|" => (l | r) as f64,
+                    "^" => (l ^ r) as f64,
+                    _ => return None, // a division by zero or a negative shift: reported elsewhere
+                };
+                if !left.is_finite() {
+                    return None;
                 }
             }
         }
-        fn product(&mut self) -> Option<f64> {
-            let mut v = self.unary()?;
-            loop {
-                self.ws();
-                match self.s.get(self.i) {
-                    Some(b'*') if self.s.get(self.i + 1) != Some(&b'*') => {
-                        self.i += 1;
-                        v *= self.unary()?;
-                    }
-                    Some(b'/') => {
-                        self.i += 1;
-                        v /= self.unary()?;
-                    }
-                    _ => return Some(v),
-                }
-            }
-        }
-        fn unary(&mut self) -> Option<f64> {
+        /// One operand: a number, a bracketed sum, a prefix operator, a function of numbers.
+        fn operand(&mut self) -> Option<f64> {
             self.ws();
-            match self.s.get(self.i)? {
+            match *self.s.get(self.i)? {
                 b'-' => {
                     self.i += 1;
-                    Some(-self.unary()?)
+                    Some(-self.operand()?)
+                }
+                b'+' => {
+                    self.i += 1;
+                    self.operand()
+                }
+                b'~' => {
+                    self.i += 1;
+                    Some(!(self.operand()? as i64) as f64)
                 }
                 b'(' => {
                     self.i += 1;
-                    let v = self.sum()?;
+                    let v = self.eval(0)?;
                     self.ws();
                     (self.s.get(self.i) == Some(&b')')).then(|| {
                         self.i += 1;
                         v
                     })
                 }
-                _ => {
-                    let start = self.i;
-                    // A function of decimals: `round(x, places)`, `floor(x)`, `ceil(x)`.
-                    let name_end = self.s[start..]
+                b'$' | b'%' => {
+                    let radix = if self.s[self.i] == b'$' { 16 } else { 2 };
+                    let start = self.i + 1;
+                    let end = self.s[start..]
                         .iter()
-                        .position(|c| !c.is_ascii_alphabetic())
-                        .unwrap_or(0);
-                    if name_end > 0 && self.s.get(start + name_end) == Some(&b'(') {
-                        let name = std::str::from_utf8(&self.s[start..start + name_end]).ok()?;
-                        self.i = start + name_end + 1;
-                        let mut args = vec![self.sum()?];
-                        loop {
-                            self.ws();
-                            match self.s.get(self.i) {
-                                Some(b',') => {
-                                    self.i += 1;
-                                    args.push(self.sum()?);
-                                }
-                                Some(b')') => {
-                                    self.i += 1;
-                                    break;
-                                }
-                                _ => return None,
-                            }
-                        }
-                        return match (name, args.as_slice()) {
-                            ("round", [x]) => Some(x.round()),
-                            ("round", [x, n]) => {
-                                let scale = 10f64.powi(*n as i32);
-                                Some((x * scale).round() / scale)
-                            }
-                            ("floor", [x]) => Some(x.floor()),
-                            ("ceil", [x]) => Some(x.ceil()),
-                            _ => None,
-                        };
-                    }
+                        .position(|c| !c.is_ascii_alphanumeric())
+                        .map_or(self.s.len(), |n| start + n);
+                    let digits = std::str::from_utf8(&self.s[start..end]).ok()?;
+                    self.i = end;
+                    i64::from_str_radix(digits, radix).ok().map(|v| v as f64)
+                }
+                c if c.is_ascii_digit() => {
+                    let start = self.i;
                     while self
                         .s
                         .get(self.i)
-                        .is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'.' || *c == b'$')
+                        .is_some_and(|c| c.is_ascii_digit() || *c == b'.')
                     {
                         self.i += 1;
                     }
-                    let word = std::str::from_utf8(&self.s[start..self.i]).ok()?;
-                    match word.strip_prefix('$') {
-                        Some(hex) => i64::from_str_radix(hex, 16).ok().map(|v| v as f64),
-                        None => word.parse().ok(),
+                    let v: f64 = std::str::from_utf8(&self.s[start..self.i])
+                        .ok()?
+                        .parse()
+                        .ok()?;
+                    Some(if self.mode.truncate { v.trunc() } else { v })
+                }
+                c if c.is_ascii_alphabetic() || c == b'_' => {
+                    let start = self.i;
+                    while self
+                        .s
+                        .get(self.i)
+                        .is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'_')
+                    {
+                        self.i += 1;
+                    }
+                    let name = std::str::from_utf8(&self.s[start..self.i]).ok()?;
+                    if self.s.get(self.i) != Some(&b'(') {
+                        // A constant the caller knows, or a label: not a number.
+                        return (self.lookup)(name);
+                    }
+                    self.i += 1;
+                    let mut args = vec![self.eval(0)?];
+                    loop {
+                        self.ws();
+                        match self.s.get(self.i) {
+                            Some(b',') => {
+                                self.i += 1;
+                                args.push(self.eval(0)?);
+                            }
+                            Some(b')') => {
+                                self.i += 1;
+                                break;
+                            }
+                            _ => return None,
+                        }
+                    }
+                    match (name, args.as_slice()) {
+                        ("round", [x]) => Some(x.round()),
+                        ("round", [x, n]) => {
+                            let scale = 10f64.powi(*n as i32);
+                            Some((x * scale).round() / scale)
+                        }
+                        ("floor", [x]) => Some(x.floor()),
+                        ("ceil", [x]) => Some(x.ceil()),
+                        ("sqrt", [x]) => Some(x.sqrt()),
+                        ("abs", [x]) => Some(x.abs()),
+                        ("sign", [x]) => Some(if *x > 0.0 {
+                            1.0
+                        } else if *x < 0.0 {
+                            -1.0
+                        } else {
+                            0.0
+                        }),
+                        ("clamp", [x, lo, hi]) => Some(x.max(lo.min(*hi)).min(lo.max(*hi))),
+                        ("min", [x, y]) => Some(x.min(*y)),
+                        ("max", [x, y]) => Some(x.max(*y)),
+                        ("atan2", [y, x]) => Some(y.atan2(*x)),
+                        ("sinh", [x]) => Some(x.sinh()),
+                        ("cosh", [x]) => Some(x.cosh()),
+                        ("tanh", [x]) => Some(x.tanh()),
+                        ("pow", [x, y]) => Some(x.powf(*y)),
+                        ("sin", [x]) => Some(x.sin()),
+                        ("cos", [x]) => Some(x.cos()),
+                        ("tan", [x]) => Some(x.tan()),
+                        ("asin" | "arcsin", [x]) => Some(x.asin()),
+                        ("acos" | "arccos", [x]) => Some(x.acos()),
+                        ("atan" | "arctan", [x]) => Some(x.atan()),
+                        ("log", [x]) => Some(x.ln()),
+                        ("log2", [x]) => Some(x.log2()),
+                        ("log10", [x]) => Some(x.log10()),
+                        _ => None,
                     }
                 }
+                _ => None,
             }
         }
     }
     let mut p = P {
         s: text.as_bytes(),
         i: 0,
+        mode,
+        lookup,
     };
-    let v = p.sum()?;
+    let v = p.eval(0)?;
     p.ws();
     (p.i == text.len()).then_some(v)
 }
@@ -716,7 +884,15 @@ mod tests {
 
     #[test]
     fn sums_of_decimals() {
-        let f = |t: &str| eval_float(t);
+        let f = |t: &str| {
+            eval_float(
+                t,
+                MathMode {
+                    pri: true,
+                    truncate: false,
+                },
+            )
+        };
         assert_eq!(f("0.5+0.25"), Some(0.75));
         assert_eq!(f("1.5-0.25"), Some(1.25));
         assert_eq!(f("1 - 2 - 3"), Some(-4.0));
@@ -742,8 +918,7 @@ mod tests {
         assert_eq!(f("ceil(1.2;3)"), None);
         assert_eq!(f("nothing(1.2)"), None);
         assert_eq!(f("floor(1.5, 2)"), None);
-        // `**` is not a product, so a sum of decimals leaves it alone.
-        assert_eq!(f("2**3"), None);
+        assert_eq!(f("2**3"), Some(8.0));
         assert_eq!(f("1/4"), Some(0.25));
         assert_eq!(f(""), None);
     }

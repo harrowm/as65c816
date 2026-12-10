@@ -1,0 +1,112 @@
+; SNES hardware: register names and the common DMA, VRAM and video set-up sequences.
+; The macros assume an 8-bit accumulator (`sep #$20`) unless they say otherwise.
+
+; PPU registers
+INIDISP  = $2100
+OBSEL    = $2101
+OAMADDL  = $2102
+OAMADDH  = $2103
+OAMDATA  = $2104
+BGMODE   = $2105
+MOSAIC   = $2106
+BG1SC    = $2107
+BG2SC    = $2108
+BG3SC    = $2109
+BG4SC    = $210A
+BG12NBA  = $210B
+BG34NBA  = $210C
+BG1HOFS  = $210D
+BG1VOFS  = $210E
+VMAIN    = $2115
+VMADDL   = $2116
+VMADDH   = $2117
+VMDATAL  = $2118
+VMDATAH  = $2119
+CGADD    = $2121
+CGDATA   = $2122
+TM       = $212C
+TS       = $212D
+; CPU registers
+NMITIMEN = $4200
+WRIO     = $4201
+MDMAEN   = $420B
+HDMAEN   = $420C
+MEMSEL   = $420D
+RDNMI    = $4210
+TIMEUP   = $4211
+HVBJOY   = $4212
+JOY1L    = $4218
+JOY1H    = $4219
+; DMA channel 0 (channel n is $10 * n above)
+DMAP0    = $4300
+BBAD0    = $4301
+A1T0L    = $4302
+A1T0H    = $4303
+A1B0     = $4304
+DAS0L    = $4305
+DAS0H    = $4306
+
+; Start in native mode with 16-bit index registers and the stack at $1FFF.
+.macro snes_init
+        sei
+        clc
+        xce
+        rep     #$10
+        sep     #$20
+        ldx     #$1FFF
+        txs
+.endmacro
+
+; Turn the screen off (forced blank) or on at a brightness of 0..15.
+.macro snes_screen_off
+        lda     #$80
+        sta     INIDISP
+.endmacro
+
+.macro snes_screen_on brightness
+        lda     #(brightness & $0F)
+        sta     INIDISP
+.endmacro
+
+; Wait until the vertical blank has started.
+.macro snes_wait_vblank
+        .local wait
+wait:   lda     RDNMI
+        bpl     wait
+.endmacro
+
+; Point the VRAM address at a word address; increment after the high byte is written.
+.macro snes_vram_address word_address
+        lda     #$80
+        sta     VMAIN
+        ldx     #word_address
+        stx     VMADDL
+.endmacro
+
+; Copy `length` bytes from `source` (a 24-bit address) to the PPU register `ppu_register`
+; ($21xx, given as its low byte) on DMA channel `channel`, in transfer mode `mode`
+; (0: one register, 1: two registers, as for VRAM words).
+.macro snes_dma channel, mode, ppu_register, source, length
+        lda     #mode
+        sta     DMAP0 + channel * $10
+        lda     #ppu_register
+        sta     BBAD0 + channel * $10
+        ldx     #.loword(source)
+        stx     A1T0L + channel * $10
+        lda     #^source
+        sta     A1B0 + channel * $10
+        ldx     #length
+        stx     DAS0L + channel * $10
+        lda     #(1 << channel)
+        sta     MDMAEN
+.endmacro
+
+; Copy to VRAM (the address is set first with snes_vram_address): $18 is VMDATAL.
+.macro snes_dma_to_vram channel, source, length
+        snes_dma channel, 1, $18, source, length
+.endmacro
+
+; Copy to colour memory (set CGADD first): $22 is CGDATA.
+.macro snes_dma_to_cgram channel, source, length
+        snes_dma channel, 0, $22, source, length
+.endmacro

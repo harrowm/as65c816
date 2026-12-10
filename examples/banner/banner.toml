@@ -1,0 +1,13 @@
+[[area]]
+name='MAIN'
+start=0x2000
+size=0x8000
+[[segment]]
+name='CODE'
+area='MAIN'
+[[segment]]
+name='TEXT'
+area='MAIN'
+[[segment]]
+name='RODATA'
+area='MAIN'

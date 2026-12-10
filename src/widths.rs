@@ -112,6 +112,11 @@ struct Block {
     label: Option<String>,
 }
 
+/// How deep a stack is, in bytes, for comparing two ways into a place.
+trait Depth {
+    fn depth(&self) -> i32;
+}
+
 /// How control gets to a block.
 #[derive(Clone, Copy, Debug)]
 enum Pred {
@@ -138,6 +143,8 @@ pub(crate) struct Widths {
     pub before: Vec<(bool, bool)>,
     /// Errors: the statement and what is wrong.
     pub errors: Vec<(usize, String)>,
+    /// Things that are probably wrong but are not an error: the statement and what.
+    pub warnings: Vec<(usize, &'static str, String)>,
 }
 
 /// Does this instruction's size depend on M (`Some(true)`) or X (`Some(false)`) when it takes an
@@ -199,6 +206,7 @@ pub(crate) fn analyse(
         return Widths {
             before: Vec::new(),
             errors: Vec::new(),
+            warnings: Vec::new(),
         };
     }
     let mut current = cpu == m65c816_isa::level::CpuLevel::W65C816;
@@ -247,6 +255,7 @@ impl Analysis<'_> {
         Widths {
             before,
             errors: Vec::new(),
+            warnings: Vec::new(),
         }
     }
 
@@ -348,7 +357,12 @@ impl Analysis<'_> {
                 self.preds[b].retain(|p| !matches!(p, Pred::Fall(q) if *q == b - 1));
             }
             if self.preds[b].is_empty() {
-                if self.blocks[b].label.is_none() {
+                // A label with no code after it, that nothing goes to (an end marker for
+                // `cycles()`, say), is not a way in either.
+                let bare = self.stmts[self.blocks[b].start..self.blocks[b].end]
+                    .iter()
+                    .all(|st| !matches!(st.item, Item::Instr(_)));
+                if self.blocks[b].label.is_none() || bare {
                     self.preds[b].push(Pred::Stale(b - 1));
                     stale[b] = true;
                 } else {
@@ -615,6 +629,7 @@ impl Analysis<'_> {
         let mut result = Widths {
             before: vec![(true, true); self.stmts.len()],
             errors: Vec::new(),
+            warnings: Vec::new(),
         };
         for b in 0..n {
             let mut state = entries[b].clone();
@@ -642,7 +657,304 @@ impl Analysis<'_> {
             self.check_declared(b, &exits, &mut result.errors);
         }
         result.errors.sort_by_key(|(i, _)| *i);
+        self.check_calls(&entries, &mut result.warnings);
+        self.check_stack(&entries, &mut result.warnings);
+        result.warnings.sort_by_key(|(i, _, _)| *i);
+        result.warnings.dedup();
         result
+    }
+
+    /// Pushes and pulls through each routine: one that returns with something still pushed, or
+    /// that reaches a place by ways with different numbers of pushes, is a bug waiting.
+    fn check_stack(&self, entries: &[State], warnings: &mut Vec<(usize, &'static str, String)>) {
+        // What each routine does to the stack, in bytes, for the code that calls it: found by
+        // going round until they stop changing (a routine that calls itself starts as 0).
+        let mut summaries: HashMap<usize, Option<i32>> = HashMap::new();
+        for _ in 0..4 {
+            let found = self.stack_pass(entries, &summaries, &mut Vec::new());
+            if found == summaries {
+                break;
+            }
+            summaries = found;
+        }
+        self.stack_pass(entries, &summaries, warnings);
+    }
+
+    /// One walk over every routine. The result is what each routine's returns agree the stack
+    /// changes by (`None`: they disagree, or it cannot be followed).
+    fn stack_pass(
+        &self,
+        entries: &[State],
+        summaries: &HashMap<usize, Option<i32>>,
+        warnings: &mut Vec<(usize, &'static str, String)>,
+    ) -> HashMap<usize, Option<i32>> {
+        use Mnemonic::*;
+        let mut found: HashMap<usize, Option<i32>> = HashMap::new();
+        /// One push: what pushed it, how many bytes, and whether the `lda` before it was an
+        /// immediate (the shape of the `pha` `pha` `rts` jump).
+        #[derive(Clone, PartialEq)]
+        struct Push {
+            by: Mnemonic,
+            bytes: i32,
+            immediate: bool,
+        }
+        /// What a routine has done to the stack since it began: what it pushed and has not
+        /// pulled, and how many bytes it pulled that were there before it (the return address and
+        /// parameters it takes away: legitimate, and `net` is then negative).
+        #[derive(Clone, PartialEq)]
+        struct Stk {
+            pushes: Vec<Push>,
+            below: i32,
+        }
+        impl Stk {
+            fn net(&self) -> i32 {
+                self.pushes.iter().map(|p| p.bytes).sum::<i32>() - self.below
+            }
+            fn pull(&mut self, mut bytes: i32) {
+                while bytes > 0 {
+                    match self.pushes.pop() {
+                        Some(mut p) if p.bytes > bytes => {
+                            // Part of a wider push is pulled: what is left stays.
+                            p.bytes -= bytes;
+                            self.pushes.push(p);
+                            return;
+                        }
+                        Some(p) => bytes -= p.bytes,
+                        None => {
+                            self.below += bytes;
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+        impl Depth for Stk {
+            fn depth(&self) -> i32 {
+                self.net()
+            }
+        }
+        let n = self.blocks.len();
+        let mut entry_points: Vec<usize> = vec![0];
+        for (b, block) in self.blocks.iter().enumerate() {
+            if block.kind == End::Call
+                && let Some(t) = block.target
+            {
+                entry_points.push(t);
+            }
+            if self.preds[b].iter().any(|p| matches!(p, Pred::External)) {
+                entry_points.push(b);
+            }
+        }
+        entry_points.sort_unstable();
+        entry_points.dedup();
+        for entry in entry_points {
+            // The net of each way out of this routine; `None` for one that cannot be followed.
+            let mut ways_out: Vec<Option<i32>> = Vec::new();
+            // The stack at the top of each block (`None`: not reached yet; the inner `None`:
+            // cannot be followed).
+            let mut at: Vec<Option<Option<Stk>>> = vec![None; n];
+            at[entry] = Some(Some(Stk {
+                pushes: Vec::new(),
+                below: 0,
+            }));
+            let mut work = vec![entry];
+            while let Some(b) = work.pop() {
+                if !entries[b].reached {
+                    continue;
+                }
+                let Some(Some(mut stack)) = at[b].clone() else {
+                    // Not followable: still follow the control flow, with nothing known. A return
+                    // here is a way out whose effect on the stack is not known.
+                    if (self.blocks[b].start..self.blocks[b].end).any(|i| {
+                        self.instr(i)
+                            .is_some_and(|x| matches!(x.mnemonic, RTS | RTL))
+                    }) {
+                        ways_out.push(None);
+                    }
+                    let _ = self.flow_on(b, &mut at, &mut work, None);
+                    continue;
+                };
+                let mut known = true;
+                let mut widths = entries[b].clone();
+                for i in self.blocks[b].start..self.blocks[b].end {
+                    let (m8, x8) = (widths.m == Flag::Is(true), widths.x == Flag::Is(true));
+                    self.step(i, self.blocks[b].start, &mut widths);
+                    let Some(instr) = self.instr(i) else { continue };
+                    // (A width that is not known counts as 8 bits: the one-byte case.)
+                    let wide = |eight: bool| if eight { 1 } else { 2 };
+                    match instr.mnemonic {
+                        PHA | PHX | PHY | PHP | PHD | PHB | PHK => {
+                            let immediate = i > 0
+                                && self.instr(i - 1).is_some_and(|p| {
+                                    p.mnemonic == LDA && matches!(p.operand, Operand::Immediate(_))
+                                });
+                            let bytes = match instr.mnemonic {
+                                PHA => wide(m8),
+                                PHX | PHY => wide(x8),
+                                PHD => 2,
+                                _ => 1,
+                            };
+                            stack.pushes.push(Push {
+                                by: instr.mnemonic,
+                                bytes,
+                                immediate,
+                            });
+                        }
+                        PLA | PLX | PLY | PLP | PLD | PLB => stack.pull(match instr.mnemonic {
+                            PLA => wide(m8),
+                            PLX | PLY => wide(x8),
+                            PLD => 2,
+                            _ => 1,
+                        }),
+                        // Addresses pushed for a jump through `rts`: not counted either way.
+                        PEA | PEI | PER => {}
+                        // A call: what the routine did to the stack (a routine that takes its
+                        // arguments off pulls them from this one's pushes).
+                        JSR | JSL
+                            if i + 1 == self.blocks[b].end && self.blocks[b].target.is_some() =>
+                        {
+                            match summaries.get(&self.blocks[b].target.unwrap_or(0)) {
+                                Some(None) => known = false,
+                                Some(Some(net)) if *net < 0 => stack.pull(-net),
+                                _ => {}
+                            }
+                        }
+                        // The stack pointer is set by hand: nothing more can be said.
+                        TXS | TCS => known = false,
+                        RTS | RTL | RTI if !known => ways_out.push(None),
+                        RTS | RTL | RTI if known => {
+                            let trick = instr.mnemonic != RTI
+                                && !stack.pushes.is_empty()
+                                && stack.pushes.iter().all(|p| p.by == PHA && p.immediate);
+                            if instr.mnemonic != RTI && !trick {
+                                ways_out.push(Some(stack.net()));
+                            }
+                            if stack.net() > 0 && !trick {
+                                let what: Vec<String> = stack
+                                    .pushes
+                                    .iter()
+                                    .map(|p| format!("`{}`", format!("{:?}", p.by).to_lowercase()))
+                                    .collect();
+                                warnings.push((
+                                    i,
+                                    "W0042",
+                                    format!(
+                                        "this return leaves {} on the stack ({}): a push with no pull on this path",
+                                        stack.net(),
+                                        what.join(", ")
+                                    ),
+                                ));
+                            }
+                        }
+                        _ => {}
+                    }
+                    if !known {
+                        break;
+                    }
+                }
+                let out = known.then_some(stack);
+                // A way in with a different depth than another.
+                for c in self.flow_on(b, &mut at, &mut work, out) {
+                    warnings.push((
+                        self.blocks[c].start,
+                        "W0042",
+                        "this place is reached with different numbers of pushes outstanding on different paths".to_string(),
+                    ));
+                }
+            }
+            let agreed = match ways_out.first() {
+                Some(Some(first)) if ways_out.iter().all(|w| *w == Some(*first)) => Some(*first),
+                Some(_) => None,
+                None => Some(0),
+            };
+            found.insert(entry, agreed);
+        }
+        found
+    }
+
+    /// Hand the stack to the blocks that follow `b`.
+    /// The blocks that are now reached with a different depth than another way in gave.
+    fn flow_on<T: Clone + Depth>(
+        &self,
+        b: usize,
+        at: &mut [Option<Option<T>>],
+        work: &mut Vec<usize>,
+        out: Option<T>,
+    ) -> Vec<usize> {
+        let mut conflicts = Vec::new();
+        let block = &self.blocks[b];
+        let n = self.blocks.len();
+        let mut next = Vec::new();
+        if matches!(block.kind, End::Fall | End::Branch | End::Call) && b + 1 < n {
+            next.push(b + 1);
+        }
+        if matches!(block.kind, End::Branch | End::Jump)
+            && let Some(t) = block.target
+        {
+            next.push(t);
+        }
+        for t in next {
+            match &at[t] {
+                None => {
+                    at[t] = Some(out.clone());
+                    work.push(t);
+                }
+                Some(old) => {
+                    // A second way in: the same depth is fine; a different one cannot be followed.
+                    let same = match (old, &out) {
+                        (Some(a), Some(b)) => a.depth() == b.depth(),
+                        (None, None) => true,
+                        _ => false,
+                    };
+                    if !same && old.is_some() {
+                        at[t] = Some(None);
+                        work.push(t);
+                        conflicts.push(t);
+                    }
+                }
+            }
+        }
+        conflicts
+    }
+
+    /// A `jsr` of a routine that only ever returns with `rtl`, or a `jsl` of one that only returns
+    /// with `rts`: the return address on the stack is the wrong size, and the program crashes.
+    fn check_calls(&self, entries: &[State], warnings: &mut Vec<(usize, &'static str, String)>) {
+        for (b, block) in self.blocks.iter().enumerate() {
+            if block.kind != End::Call || !entries[b].reached {
+                continue;
+            }
+            let (Some(target), Some(call)) = (block.target, self.instr(block.end - 1)) else {
+                continue;
+            };
+            let kinds: Vec<Mnemonic> = self
+                .returns
+                .get(&target)
+                .into_iter()
+                .flatten()
+                .filter_map(|&r| self.instr(self.blocks[r].end - 1).map(|i| i.mnemonic))
+                .collect();
+            if kinds.is_empty() {
+                continue;
+            }
+            let name = self.blocks[target]
+                .label
+                .as_deref()
+                .unwrap_or("the routine");
+            let all = |m: Mnemonic| kinds.iter().all(|k| *k == m);
+            let message = match call.mnemonic {
+                Mnemonic::JSR if all(Mnemonic::RTL) => Some(format!(
+                    "`jsr` calls `{name}`, which returns with `rtl`: a `jsr` pushes a 2-byte return address and `rtl` pulls 3 (use `jsl`)"
+                )),
+                Mnemonic::JSL if all(Mnemonic::RTS) => Some(format!(
+                    "`jsl` calls `{name}`, which returns with `rts`: a `jsl` pushes a 3-byte return address and `rts` pulls 2 (use `jsr`)"
+                )),
+                _ => None,
+            };
+            if let Some(message) = message {
+                warnings.push((block.end - 1, "W0041", message));
+            }
+        }
     }
 
     /// A `.a8`... at the top of a block says what arrives: every way in that is sure to be the

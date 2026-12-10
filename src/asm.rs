@@ -14,13 +14,18 @@ use m65c816_isa::opcodes::{Mnemonic, Mode, opcode_for};
 
 use crate::arch::{Arch, FieldKind};
 use crate::diag::{Diagnostic, DiagnosticSink, Diagnostics, Severity};
+use crate::dialects::{Dialect, Profile};
 use crate::encode::encode;
 use crate::expr::{BinOp, Env, EvalError, Expr};
 use crate::layout::Layout;
 use crate::lower::{
-    Candidate, DataItem, Index, IndirectKind, Instr, Item, LinkKind, Loc, MessagePiece, Operand,
-    ParseCache, SourceFile, Stmt, lower,
+    Candidate, DataItem, Index, IndirectKind, Instr, Item, LinkKind, Loc, Lowered, MessagePiece,
+    Operand, ParseCache, RomItem, SourceFile, Stmt, lower,
 };
+
+mod label_banks;
+mod late_if;
+mod sections;
 use crate::object::{AddrSize, Ex, Export, Import, Object, Reloc, RelocKind, Section};
 use crate::opcodes_ext::Force;
 use crate::output::Image;
@@ -53,10 +58,13 @@ struct Config {
     width_hints: bool,
     bank_relative: bool,
     linear_widths: bool,
+    warn_unused: bool,
     object: bool,
-    asar: bool,
+    profile: Profile,
     /// Segments whose bytes stay out of the image (see `Layout::uninitialised`).
     uninitialised: std::rc::Rc<HashSet<String>>,
+    /// Where the last pass's sections went (WLA-DX's dialect).
+    placed: std::rc::Rc<Vec<crate::placement::Placed>>,
 }
 
 /// What to assemble for.
@@ -67,6 +75,9 @@ pub struct Options {
     pub cpu: CpuLevel,
     /// Constants defined before the first line is read (`-D NAME=VALUE`).
     pub defines: Vec<(String, i64)>,
+    /// The other source files of a program made of several (WLA-DX's object files), after the
+    /// entry: read one after the other, each with state of its own, into one layout.
+    pub objects: Vec<String>,
     /// asar's `!name` text defines given before the first line (`-D name=text`).
     pub text_defines: Vec<(String, String)>,
     /// Where named segments (`.segment "CODE"`) go. Without one, `.segment` is an error.
@@ -84,6 +95,9 @@ pub struct Options {
     /// instead of working out the widths on every path into every label (and refusing where they
     /// cannot be known). Default off: the paths are checked.
     pub linear_widths: bool,
+    /// Warn about every label that nothing uses (W0043) and every variable that is only written
+    /// (W0044), not only the `@local` labels. Default off.
+    pub warn_unused: bool,
     /// Make a relocatable object ([`Assembly::object`]) instead of an image: each segment is a
     /// section from address 0, and anything that depends on an address not yet known is left for
     /// the linker. Cannot be combined with a layout. Default off.
@@ -91,8 +105,16 @@ pub struct Options {
     /// With `object`: a name that is used but never defined is an import, as with ca65's `-U`
     /// (the linker may know it, as it does `__SEGMENT_LOAD__`). Default off.
     pub auto_import: bool,
-    /// Read asar's dialect (see `parser::parse_with`). Default off.
-    pub asar: bool,
+    /// Native syntax may also use the ROM-patching directives (`.freespace`, `.pushpc`, `.lorom` ...),
+    /// which are asar's (see [`crate::dialects::DirectiveGroup::Rom`]). Default off.
+    pub rom_directives: bool,
+    /// The language the source is written in (see [`Dialect`]). Default native.
+    pub dialect: Dialect,
+    /// Replaces the back end's behaviour switches that the dialect would give (see [`Profile`]).
+    pub profile: Option<Profile>,
+    /// The dotless spelling of the native syntax (see [`crate::dialect`]): `if` and `strlen(s)` as
+    /// well as `.if` and `.strlen(s)`. Default on; off makes a reserved word a plain name again.
+    pub dotless: bool,
     /// The CPU the code is for until a `.arch` (or asar's `arch`) says otherwise. Default 65816.
     pub arch: Arch,
     /// asar's dialect patches a ROM: this is the file as it was, for `read1()` and the like.
@@ -104,14 +126,19 @@ impl Default for Options {
         Options {
             cpu: CpuLevel::W65C816,
             defines: Vec::new(),
+            objects: Vec::new(),
             text_defines: Vec::new(),
             layout: None,
             width_hints: true,
             bank_relative_labels: false,
             linear_widths: false,
+            warn_unused: false,
             object: false,
             auto_import: false,
-            asar: false,
+            rom_directives: false,
+            dialect: Dialect::Native,
+            profile: None,
+            dotless: true,
             arch: Arch::default(),
             rom: None,
         }
@@ -125,6 +152,29 @@ pub struct ListEntry {
     pub(crate) loc: Loc,
     pub address: u32,
     pub bytes: Vec<u8>,
+    /// For an instruction: the fewest and the most cycles it takes.
+    pub cycles: Option<(u8, u8)>,
+}
+
+/// One check at the end of a unit test.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Expectation {
+    /// A register name, or `mem` / `mem16`.
+    pub what: String,
+    pub address: Option<i64>,
+    pub value: i64,
+    pub(crate) loc: Loc,
+}
+
+/// A unit test (`.test` ... `.endtest`): code run on the CPU model from `start` until it reaches
+/// `end`, then checked against its expectations.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TestCase {
+    pub name: String,
+    pub start: u32,
+    pub end: u32,
+    pub expects: Vec<Expectation>,
+    pub(crate) loc: Loc,
 }
 
 /// The result of assembling.
@@ -144,6 +194,8 @@ pub struct Assembly {
     pub object: Option<Object>,
     /// With [`Options::asar`]: the ROM file, patched (`image` is empty).
     pub rom: Option<Vec<u8>>,
+    /// The unit tests of the program.
+    pub tests: Vec<TestCase>,
 }
 
 impl Assembly {
@@ -154,6 +206,13 @@ impl Assembly {
 
 /// How many times to read the program again because a `.if` asked where it is.
 const MAX_ROUNDS: usize = 8;
+
+impl Options {
+    /// The back end's behaviour: what `profile` says, or else the dialect's own.
+    pub fn profile(&self) -> Profile {
+        self.profile.unwrap_or_else(|| self.dialect.profile())
+    }
+}
 
 /// Assemble `entry` (and whatever it includes) read through `loader`, reporting to `sink`.
 ///
@@ -167,8 +226,10 @@ pub fn assemble(
     options: &Options,
 ) -> Assembly {
     let mut probes: HashMap<usize, i64> = HashMap::new();
-    let mut cache = ParseCache::new(options.asar);
+    let mut cache = ParseCache::new(options.dialect);
     cache.arch = options.arch;
+    cache.rom_directives = options.rom_directives;
+    cache.dotless = options.dotless && options.dialect.has_dotless_spelling();
     cache.rom = options.rom.as_deref().map(Into::into);
     cache.text_defines = options.text_defines.clone();
     cache.auto_import = options.auto_import && options.object;
@@ -211,7 +272,25 @@ fn assemble_once(
     probes: &HashMap<usize, i64>,
     cache: &mut ParseCache,
 ) -> (Assembly, Option<HashMap<usize, i64>>) {
-    let lowered = lower(entry, loader, sink, &options.defines, probes, cache);
+    let lowered = lower(
+        entry,
+        &options.objects,
+        loader,
+        sink,
+        &options.defines,
+        probes,
+        cache,
+    );
+    lay_out(entry, lowered, sink, options)
+}
+
+/// Lay out what was read: the passes, then the output.
+fn lay_out(
+    entry: &str,
+    lowered: Lowered,
+    sink: &mut dyn DiagnosticSink,
+    options: &Options,
+) -> (Assembly, Option<HashMap<usize, i64>>) {
     let mut result = Assembly {
         image: Image::new(),
         symbols: BTreeMap::new(),
@@ -221,6 +300,7 @@ fn assemble_once(
         errors: lowered.errors,
         object: None,
         rom: None,
+        tests: Vec::new(),
     };
     if lowered.errors > 0 {
         return (result, None); // do not pile layout errors on top of syntax errors
@@ -238,9 +318,11 @@ fn assemble_once(
         cpu: options.cpu,
         width_hints: options.width_hints,
         bank_relative: options.bank_relative_labels,
-        linear_widths: options.linear_widths,
+        // WLA-DX follows `rep`/`sep`/`.ACCU`/`.INDEX` in the order written, as ca65's smart mode does.
+        linear_widths: options.linear_widths || options.dialect == Dialect::Wla,
+        warn_unused: options.warn_unused,
         object: options.object,
-        asar: options.asar,
+        profile: options.profile(),
         rom: options.rom.as_deref().map(Into::into),
         free: FreeState::default(),
         uninitialised: std::rc::Rc::new(
@@ -250,6 +332,7 @@ fn assemble_once(
                 .map(|l| l.uninitialised.clone())
                 .unwrap_or_default(),
         ),
+        placed: std::rc::Rc::new(Vec::new()),
     };
     let mut config = config;
     let stmts = lowered.stmts;
@@ -268,7 +351,7 @@ fn assemble_once(
             label_block: pass.label_block.clone(),
         };
         free.len.resize(pass.free_count, 0);
-        if pass.asar && pass.free_count + pass.free_events.len() > 0 {
+        if pass.profile.patch_rom && pass.free_count + pass.free_events.len() > 0 {
             let original = options.rom.as_deref().unwrap_or(&[]);
             let plan = crate::freespace::plan(original, &pass.free_events, &free.len);
             free.pos = plan.pos;
@@ -277,7 +360,14 @@ fn assemble_once(
         let free_settled = free == config.free;
         let moved = free.pos != config.free.pos;
         config.free = free;
-        settled = free_settled && pass.symbols == symbols && !pass.grew && pass.sizes == sizes;
+        let placed = std::rc::Rc::new(pass.sec.plan().unwrap_or_default());
+        let placed_settled = placed == config.placed;
+        config.placed = placed;
+        settled = free_settled
+            && placed_settled
+            && pass.symbols == symbols
+            && !pass.grew
+            && pass.sizes == sizes;
         symbols = pass.symbols;
         sizes = pass.sizes;
         if moved {
@@ -316,6 +406,15 @@ fn assemble_once(
         ));
         result.errors += 1;
     }
+    if let Err(problems) = last.sec.plan() {
+        for problem in problems {
+            sink.report(Diagnostic::error("E0023", problem.to_string()));
+            result.errors += 1;
+        }
+    }
+    if last.sec.active() {
+        result.rom = Some(last.sec.take_rom());
+    }
     result.image = last.image;
     if let Some(mut object) = last.object_out {
         object.name = entry.to_string();
@@ -326,12 +425,18 @@ fn assemble_once(
         }
         result.object = Some(object);
     }
-    if options.asar {
+    if options.profile().patch_rom {
         result.rom = Some(std::mem::take(&mut last.rom));
     }
-    result.symbols = last.symbols.into_iter().collect();
+    // (The running cycle totals kept at each label are for `cycles()` only.)
+    result.symbols = last
+        .symbols
+        .into_iter()
+        .filter(|(name, _)| !name.starts_with('\u{4}'))
+        .collect();
     result.labels = last.labels;
     result.listing = last.listing;
+    result.tests = last.tests;
     (result, Some(last.probes))
 }
 
@@ -356,6 +461,24 @@ struct Pass<'a> {
     relocatable: HashSet<String>,
     /// The last pass emits bytes and reports errors; earlier ones tolerate undefined symbols.
     last: bool,
+    /// The cycles of the instructions so far: the fewest and the most.
+    cyc: (i64, i64),
+    /// Labels still waiting for the `rts`, `rtl` or `rti` that ends their routine.
+    open_ends: Vec<String>,
+    /// The unit tests found (final pass).
+    tests: Vec<TestCase>,
+    /// `.assume`: the direct page register and the data bank register.
+    /// What the accumulator holds, when the code just loaded it with a constant (to check an
+    /// `.assume` against a `tcd` or a `pha` / `plb`), and the constant that was just pushed.
+    known_a: Option<i64>,
+    known_push: Option<i64>,
+    known_a8: Option<i64>,
+    assume_dp: Option<i64>,
+    assume_dbr: Option<i64>,
+    /// The cycles of the instruction being placed, for its listing row.
+    pending_cycles: Option<(u8, u8)>,
+    /// asar's `bytes` and `freespaceuse` counters.
+    counters: [i64; 2],
     symbols: HashMap<String, i64>,
     defined: HashSet<String>,
     floors: &'a mut Vec<u8>,
@@ -386,8 +509,18 @@ struct Pass<'a> {
     /// Making an object: the sections (in order of first use), the one in use, and what is known
     /// about names before the code is laid out.
     object: bool,
-    /// asar's dialect: an immediate is as wide as it was written, not as wide as M/X says.
-    asar: bool,
+    /// What the back end does differently for the language that was read.
+    profile: Profile,
+    /// The least class (0 direct, 1 absolute, 2 long) of an operand with no size given.
+    operand_floor: u8,
+    /// Banks, slots and sections (WLA-DX's dialect).
+    sec: sections::SectionState,
+    /// The `.if`s decided on this pass that are open (see `late_if.rs`).
+    late: Vec<late_if::Frame>,
+    /// The statement being assembled (for the state functions `accu()` and `index()`).
+    stmt_index: usize,
+    /// The boundary of the last `.align` (WLA-DX's `align()`); 1 before any.
+    align_state: i64,
     /// asar's `base`: how far the addresses the program sees are from where the bytes go. And
     /// the positions `pushpc` saved.
     shift: i64,
@@ -502,11 +635,13 @@ impl<'a> Pass<'a> {
             width_hints,
             bank_relative,
             linear_widths,
+            warn_unused,
             object,
-            asar,
+            profile,
             rom,
             free,
             uninitialised,
+            placed,
         } = config;
         let mut pass = Pass {
             cpu,
@@ -514,6 +649,16 @@ impl<'a> Pass<'a> {
             bank_relative,
             relocatable: HashSet::new(),
             last,
+            counters: [0; 2],
+            cyc: (0, 0),
+            open_ends: Vec::new(),
+            tests: Vec::new(),
+            known_a: None,
+            known_push: None,
+            known_a8: None,
+            assume_dp: None,
+            assume_dbr: None,
+            pending_cycles: None,
             has_layout: bases.is_some(),
             uninitialised,
             symbols: symbols_in.clone(),
@@ -522,7 +667,7 @@ impl<'a> Pass<'a> {
             grew: false,
             diags: Vec::new(),
             image: Image::new(),
-            pc: if asar { 0x8000 } else { 0 },
+            pc: i64::from(profile.default_origin),
             widths: Vec::new(),
             labels: BTreeSet::new(),
             listing: Vec::new(),
@@ -533,7 +678,7 @@ impl<'a> Pass<'a> {
             absolute: None,
             probes: HashMap::new(),
             object,
-            asar,
+            profile,
             shift: 0,
             pc_stack: Vec::new(),
             free_in: free.clone(),
@@ -550,7 +695,7 @@ impl<'a> Pass<'a> {
             block_banks: true,
             block_bytes: 0,
             label_block: HashMap::new(),
-            region_start: if asar { 0x8000 } else { 0 },
+            region_start: i64::from(profile.default_origin),
             free_events: Vec::new(),
             free_len: Vec::new(),
             free_count: 0,
@@ -570,14 +715,33 @@ impl<'a> Pass<'a> {
             symex: HashMap::new(),
             object_out: None,
             reloc_sites: Vec::new(),
+            operand_floor: 0,
+            sec: sections::SectionState::new(placed),
+            late: Vec::new(),
+            stmt_index: 0,
+            align_state: 1,
         };
         pass.widths = vec![(true, true); stmts.len()];
-        if !asar {
+        if profile.track_widths {
             let found = crate::widths::analyse(stmts, symbols_in, !linear_widths, cpu);
             pass.widths = found.before;
             if last {
+                for (i, code, message) in found.warnings {
+                    pass.warning(code, message, stmts[i].loc);
+                }
+                for (i, code, message) in crate::unused::check(stmts, warn_unused) {
+                    pass.warning(code, message, stmts[i].loc);
+                }
                 for (i, message) in found.errors {
-                    pass.error("E0040", message, stmts[i].loc);
+                    // A width declared with `.a8`, `.i16` and so on that differs from the one that
+                    // arrives is the programmer's say-so (ca65 takes it without a word), so the
+                    // declared one is used and it is a warning. Two paths arriving with different
+                    // widths and no declaration is a real ambiguity, so that stays an error.
+                    if message.contains("` there says ") {
+                        pass.warning("W0040", message, stmts[i].loc);
+                    } else {
+                        pass.error("E0040", message, stmts[i].loc);
+                    }
                 }
             }
         }
@@ -585,7 +749,12 @@ impl<'a> Pass<'a> {
             pass.prescan(stmts);
         }
         for (index, stmt) in stmts.iter().enumerate() {
-            pass.statement(index, stmt);
+            pass.stmt_index = index;
+            if let Item::Late(part) = &stmt.item {
+                pass.late_if(part, stmt.loc);
+            } else if !pass.late_skipping() {
+                pass.statement(index, stmt);
+            }
         }
         pass.end_block();
         pass.leave_segment();
@@ -713,6 +882,33 @@ impl<'a> Pass<'a> {
     fn rom_function(&self, name: &str, args: &[i64]) -> Option<Result<i64, EvalError>> {
         if name == "realbase" && args.is_empty() {
             return Some(Ok(self.pc - self.shift));
+        }
+        match (name, args) {
+            // The width of the accumulator or the index registers where the statement is.
+            ("wla_accu" | "wla_index", []) => {
+                let (m8, x8) = self
+                    .widths
+                    .get(self.stmt_index)
+                    .copied()
+                    .unwrap_or((true, true));
+                let eight = if name == "wla_accu" { m8 } else { x8 };
+                return Some(Ok(if eight { 8 } else { 16 }));
+            }
+            ("wla_align", []) => return Some(Ok(self.align_state)),
+            ("wla_section_alignment", []) => return Some(Ok(self.sec.section_alignment())),
+            _ => {}
+        }
+        if let ("wla_orga", []) = (name, args) {
+            // The address of the slot offset: `org()` plus where the slot starts.
+            return Some(Ok(self.label_pc() & 0xFFFF));
+        }
+        if let ("wla_org", []) = (name, args) {
+            // The offset in the slot (what `.ORG n` takes), not the address.
+            return Some(Ok(self.label_pc() - self.sec.slot_span().0));
+        }
+        if let ("wla_slot" | "wla_base", []) = (name, args) {
+            let (slot, base) = self.sec.slot_and_base();
+            return Some(Ok(i64::from(if name == "wla_slot" { slot } else { base })));
         }
         if let ("datasize", [label]) = (name, args) {
             // The distance to the next label above this one (there is none after the last).
@@ -861,11 +1057,19 @@ impl<'a> Pass<'a> {
     fn eval(&mut self, expr: &Expr, loc: Loc) -> Option<(i64, bool)> {
         let mut unresolved = false;
         let funcs = |name: &str, args: &[i64]| self.rom_function(name, args);
+        let split = self.profile.labels_split_bank;
         let env = Env {
             symbols: &self.symbols,
-            pc: self.pc,
+            pc: self.label_pc(),
             lenient: !self.last,
             funcs: Some(&funcs),
+        };
+        let rewritten;
+        let expr = if split {
+            rewritten = label_banks::rewrite(expr, &self.symbols, (self.pc, self.sec.slot_span()));
+            &rewritten
+        } else {
+            expr
         };
         match expr.eval(&env, &mut unresolved) {
             Ok(value) => Some((value, unresolved)),
@@ -877,6 +1081,15 @@ impl<'a> Pass<'a> {
                 self.error("E0016", e.to_string(), loc);
                 None
             }
+        }
+    }
+
+    /// The program counter as a label sees it: with its bank kept apart, the address in the slot.
+    fn label_pc(&self) -> i64 {
+        if self.profile.labels_split_bank {
+            self.pc & 0xFFFF
+        } else {
+            self.pc
         }
     }
 
@@ -913,9 +1126,13 @@ impl<'a> Pass<'a> {
     fn emit(&mut self, bytes: &[u8], loc: Loc) {
         let mut advance = bytes.len() as i64;
         self.block_bytes += bytes.len();
+        self.counters[0] += bytes.len() as i64;
         if self.object {
             self.secs[self.cur].bytes.extend_from_slice(bytes);
-        } else if self.asar {
+        } else if self.sec.active() {
+            self.emit_banked(bytes, loc);
+            return;
+        } else if self.profile.patch_rom {
             // asar patches a ROM file: each byte goes where the memory map says. (Where a bank of
             // a LoROM-like map ends, the next one starts at its $8000.)
             let mut hop = 0;
@@ -990,10 +1207,11 @@ impl<'a> Pass<'a> {
                 loc,
                 address,
                 bytes: bytes.to_vec(),
+                cycles: self.pending_cycles.take(),
             });
         }
         self.pc += advance;
-        if self.asar && self.bank_check.is_none() {
+        if self.profile.patch_rom && self.bank_check.is_none() {
             self.region_start = self.pc; // nothing to cross while the check is off
         }
     }
@@ -1005,7 +1223,19 @@ impl<'a> Pass<'a> {
                 if let Some((id, _)) = self.in_block {
                     self.label_block.insert(name.clone(), id);
                 }
-                self.define(name, self.pc, loc);
+                if self.profile.labels_split_bank {
+                    self.define(name, self.pc & 0xFFFF, loc);
+                    let slot = self.sec.slot_span();
+                    let base = i64::from(self.sec.slot_and_base().1);
+                    label_banks::define(&mut self.symbols, name, self.pc, slot, base);
+                } else {
+                    self.define(name, self.pc, loc);
+                }
+                // The cycles so far, for `cycles(from, to)`.
+                self.symbols.insert(format!("\u{4}cyc:{name}"), self.cyc.0);
+                self.symbols.insert(format!("\u{4}cycx:{name}"), self.cyc.1);
+                self.open_ends.push(name.clone());
+                (self.known_a, self.known_a8, self.known_push) = (None, None, None);
                 self.labels.insert(name.clone());
                 if self.segment.is_some() || self.object {
                     self.relocatable.insert(name.clone());
@@ -1016,10 +1246,21 @@ impl<'a> Pass<'a> {
                         loc,
                         address,
                         bytes: Vec::new(),
+                        cycles: None,
                     });
                 }
             }
             Item::Assign(name, expr) => {
+                if self.profile.labels_split_bank {
+                    if expr.uses_pc() {
+                        // `name = * + 2` is an address here, like a label.
+                        let slot = self.sec.slot_span();
+                        let base = i64::from(self.sec.slot_and_base().1);
+                        label_banks::define(&mut self.symbols, name, self.pc, slot, base);
+                    } else {
+                        label_banks::inherit(&mut self.symbols, name, expr);
+                    }
+                }
                 if let Some((value, _)) = self.eval(expr, loc) {
                     self.define(name, value, loc);
                     // A constant made from an address stays an expression for the linker.
@@ -1045,123 +1286,10 @@ impl<'a> Pass<'a> {
                 "`.org` cannot be used inside a segment: the layout says where it goes",
                 loc,
             ),
-            Item::Mapper(mapper) => self.mapper = *mapper,
-            Item::BankCheck(check) => self.bank_check = *check,
-            Item::OptimizeDp(v) => self.opt_dp = *v,
-            Item::OptimizeAddress(v) => self.opt_addr = *v,
-            Item::DpBase(v) => self.dp_base = *v,
-            Item::OptimizeBank(v) => self.opt_bank = *v,
-            Item::Base(expr) => {
-                if let Some((value, _)) = self.eval(expr, loc) {
-                    self.shift += value - self.pc;
-                    self.pc = value;
-                    self.region_start = value;
-                }
-            }
-            Item::BaseOff => {
-                self.pc -= self.shift;
-                self.shift = 0;
-                self.region_start = self.pc;
-            }
-            Item::FreeSpace { code, align, banks } => {
-                self.end_block();
-                let id = self.free_count;
-                self.free_count += 1;
-                self.free_events.push((
-                    self.mapper,
-                    crate::freespace::Event::Alloc {
-                        code: *code,
-                        align: *align,
-                        banks: *banks,
-                        fill: self.free_byte,
-                    },
-                ));
-                let pos = self.free_in.pos.get(id).copied().unwrap_or(0x8000);
-                if pos < 0 {
-                    if self.last {
-                        self.error("E0018", "there is no free space for this block", loc);
-                    }
-                    self.pc = 0x8000;
-                } else {
-                    self.pc = pos;
-                }
-                self.shift = 0;
-                self.region_start = self.pc;
-                self.in_block = Some((id, self.pc));
-                self.block_code = *code;
-                self.block_banks = *banks;
-                self.block_bytes = 0;
-            }
-            Item::FreeSpaceByte(byte) => self.free_byte = *byte,
-            Item::Prot(labels) => {
-                if self.prot_end == Some(self.pc) {
-                    self.pc -= 5; // over the last one's STOP
-                }
-                self.emit(b"PROT", loc);
-                self.emit(&[(labels.len() * 3) as u8], loc);
-                for label in labels {
-                    let value = self.eval(label, loc).map_or(0, |(v, _)| v);
-                    self.emit(&(value as u32).to_le_bytes()[..3], loc);
-                }
-                self.emit(b"STOP\0", loc);
-                self.prot_end = Some(self.pc);
-            }
-            Item::AutoClean(op, target) => {
-                let Some((value, _)) = self.eval(target, loc) else {
-                    return;
-                };
-                self.free_events.push((
-                    self.mapper,
-                    crate::freespace::Event::Clean {
-                        at: self.pc - self.shift,
-                        op: *op,
-                        fill: self.free_byte,
-                    },
-                ));
-                if let Some(op) = op {
-                    self.emit(&[*op], loc);
-                }
-                self.emit(&(value as u32).to_le_bytes()[..3], loc);
-            }
-            Item::FreeAt(address) => {
-                if let Some((value, _)) = self.eval(address, loc) {
-                    self.free_events
-                        .push((self.mapper, crate::freespace::Event::Remove(value, self.free_byte)));
-                }
-            }
-            Item::PushBase => self.base_stack.push(self.pc),
-            Item::PullBase => match self.base_stack.pop() {
-                Some(value) => {
-                    self.shift += value - self.pc;
-                    self.pc = value;
-                    self.region_start = value;
-                }
-                None => self.error("E0003", "`pullbase` without a `pushbase`", loc),
-            },
-            Item::PushPc => {
-                self.pc_stack.push((self.pc, self.shift, self.in_block));
-                self.in_block = None;
-            }
-            Item::PullPc => match self.pc_stack.pop() {
-                Some((pc, shift, block)) => {
-                    self.end_block();
-                    (self.pc, self.shift, self.in_block) = (pc, shift, block);
-                    self.region_start = pc;
-                }
-                None => self.error("E0003", "`pullpc` without a `pushpc`", loc),
-            },
-            Item::Pad(target, pattern) => {
-                if let Some((value, unresolved)) = self.eval(target, loc)
-                    && !unresolved
-                {
-                    // A byte at a time, since writing may hop over the end of a bank.
-                    let mut i = 0;
-                    while self.pc < value && i < 0x100_0000 {
-                        self.emit(&[pattern[i % pattern.len()]], loc);
-                        i += 1;
-                    }
-                }
-            }
+            Item::Rom(item) => self.rom_item(item, loc),
+            Item::Section(item) => self.section_item(item, loc),
+            Item::OperandFloor(class) => self.operand_floor = *class,
+            Item::Late(_) => {}
             Item::Warnings(off) => self.warn_off.clone_from(off),
             Item::Message { warn, pieces } => {
                 if self.last && (!warn || self.warns("wwarn_command")) {
@@ -1169,6 +1297,9 @@ impl<'a> Pass<'a> {
                     for piece in pieces {
                         match piece {
                             MessagePiece::Text(t) => text.push_str(t),
+                            MessagePiece::Counter(which) => {
+                                text.push_str(&self.counters[usize::from(*which)].to_string());
+                            }
                             MessagePiece::Number(expr, radix, digits) => {
                                 // A number that cannot be worked out here (a function this
                                 // assembler does not have) is shown as `?`, not an error.
@@ -1212,6 +1343,41 @@ impl<'a> Pass<'a> {
                     }
                 }
             }
+            Item::Assume(what, value) => {
+                let value = value.as_ref().and_then(|e| self.eval(e, loc)).map(|(v, _)| v);
+                match (what.as_str(), value) {
+                    ("dp", v) => self.assume_dp = v,
+                    ("dbr", v) => self.assume_dbr = v.map(|b| b & 0xFF),
+                    _ => (self.assume_dp, self.assume_dbr) = (None, None),
+                }
+            }
+            Item::TestStart(name) if self.last => {
+                self.tests.push(TestCase {
+                    name: name.clone(),
+                    start: u32::try_from(self.pc).unwrap_or(0),
+                    end: u32::MAX,
+                    expects: Vec::new(),
+                    loc,
+                });
+            }
+            Item::TestEnd if self.last => match self.tests.last_mut() {
+                Some(t) if t.end == u32::MAX => t.end = u32::try_from(self.pc).unwrap_or(0),
+                _ => self.error("E0003", "`.endtest` without a `.test`", loc),
+            },
+            Item::Expect(what, at, value) if self.last => {
+                let address = at.as_ref().and_then(|e| self.eval(e, loc)).map(|(v, _)| v);
+                let value = self.eval(value, loc).map_or(0, |(v, _)| v);
+                match self.tests.last_mut() {
+                    Some(t) if t.end == u32::MAX => t.expects.push(Expectation {
+                        what: what.clone(),
+                        address,
+                        value,
+                        loc,
+                    }),
+                    _ => self.error("E0003", "`.expect` is only inside a `.test`", loc),
+                }
+            }
+            Item::TestStart(_) | Item::TestEnd | Item::Expect(..) => {}
             Item::Org(expr) => {
                 self.end_block();
                 if let Some((value, _)) = self.eval(expr, loc) {
@@ -1226,15 +1392,6 @@ impl<'a> Pass<'a> {
                             loc,
                         );
                     }
-                }
-            }
-            Item::Skip(count) => {
-                if self.object {
-                    self.error("E0003", "`skip` needs a ROM to leave alone, not an object", loc);
-                } else if let Some((count, unresolved)) = self.eval(count, loc)
-                    && !unresolved
-                {
-                    self.pc += count;
                 }
             }
             // `.a8`, `.i16`...: the width analysis (`widths.rs`) reads them.
@@ -1252,13 +1409,21 @@ impl<'a> Pass<'a> {
     /// the one chosen is evaluated (and any mistake in it reported) for real.
     fn peek(&self, expr: &Expr) -> Option<(i64, bool)> {
         let funcs = |name: &str, args: &[i64]| self.rom_function(name, args);
+        let split = self.profile.labels_split_bank;
         let env = Env {
             symbols: &self.symbols,
-            pc: self.pc,
+            pc: self.label_pc(),
             lenient: !self.last,
             funcs: Some(&funcs),
         };
         let mut unresolved = false;
+        let rewritten;
+        let expr = if split {
+            rewritten = label_banks::rewrite(expr, &self.symbols, (self.pc, self.sec.slot_span()));
+            &rewritten
+        } else {
+            expr
+        };
         expr.eval(&env, &mut unresolved)
             .ok()
             .map(|value| (value, unresolved))
@@ -1275,7 +1440,7 @@ impl<'a> Pass<'a> {
         let Some((value, unresolved)) = self.peek(expr) else {
             return true;
         };
-        if self.asar {
+        if self.profile.size_by_spelling {
             return !expr.any_name(&|_| true)
                 && (0..=0xFF).contains(&value)
                 && expr.literal_digits().is_none_or(|d| d <= 2);
@@ -1319,12 +1484,17 @@ impl<'a> Pass<'a> {
                 .iter()
                 .map(|f| usize::from(f.width))
                 .sum::<usize>();
-        let next = self.pc + length as i64;
+        let next = self.label_pc() + length as i64;
         let mut bytes = cand.bytes.clone();
         for field in &cand.fields {
             let Some((value, unresolved)) = self.eval(&field.expr, loc) else {
                 self.pc += length as i64;
                 return;
+            };
+            let value = if self.profile.labels_split_bank && field.width == 3 {
+                value + label_banks::bank_to_add(&self.symbols, &field.expr)
+            } else {
+                value
             };
             let at = bytes.len();
             let bits = 8 * u32::from(field.width);
@@ -1333,7 +1503,7 @@ impl<'a> Pass<'a> {
                 FieldKind::Value => {
                     let fits = (-(1i64 << (bits - 1))..(1i64 << bits)).contains(&value);
                     // asar writes the low bytes of a value that is too big (and warns).
-                    if !fits && !unresolved && !self.asar && !reloc {
+                    if !fits && !unresolved && self.profile.oversize_is_error && !reloc {
                         self.error(
                             "E0012",
                             format!("{value} does not fit in a {}-byte operand", field.width),
@@ -1380,12 +1550,14 @@ impl<'a> Pass<'a> {
                         self.relocate(at as i64, 1, RelocKind::Branch, ex, loc);
                         0
                     } else {
-                        let distance =
-                            if short_is_distance && self.asar && self.is_short(&field.expr) {
-                                value
-                            } else {
-                                value - next
-                            };
+                        let distance = if short_is_distance
+                            && self.profile.size_by_spelling
+                            && self.is_short(&field.expr)
+                        {
+                            value
+                        } else {
+                            value - next
+                        };
                         if !unresolved && !(-128..=127).contains(&distance) {
                             self.error(
                                 "E0015",
@@ -1434,6 +1606,149 @@ impl<'a> Pass<'a> {
         self.emit(&bytes, loc);
     }
 
+    /// What a [`RomItem`] does: where the program counter goes, free space, the ROM's map.
+    fn rom_item(&mut self, item: &RomItem, loc: Loc) {
+        match item {
+            RomItem::Mapper(mapper) => self.mapper = *mapper,
+            RomItem::BankCheck(check) => self.bank_check = *check,
+            RomItem::ResetCounter(which) => self.counters[usize::from(*which)] = 0,
+            RomItem::OptimizeDp(v) => self.opt_dp = *v,
+            RomItem::OptimizeAddress(v) => self.opt_addr = *v,
+            RomItem::DpBase(v) => self.dp_base = *v,
+            RomItem::OptimizeBank(v) => self.opt_bank = *v,
+            RomItem::Base(expr) => {
+                if let Some((value, _)) = self.eval(expr, loc) {
+                    self.shift += value - self.pc;
+                    self.pc = value;
+                    self.region_start = value;
+                }
+            }
+            RomItem::BaseOff => {
+                self.pc -= self.shift;
+                self.shift = 0;
+                self.region_start = self.pc;
+            }
+            RomItem::FreeSpace { code, align, banks } => {
+                self.end_block();
+                let id = self.free_count;
+                self.free_count += 1;
+                self.free_events.push((
+                    self.mapper,
+                    crate::freespace::Event::Alloc {
+                        code: *code,
+                        align: *align,
+                        banks: *banks,
+                        fill: self.free_byte,
+                    },
+                ));
+                // asar counts the block's RATS tag (8 bytes) and the block itself.
+                let used = self.free_in.len.get(id).copied().unwrap_or(0) as i64;
+                self.counters[0] += 8;
+                self.counters[1] += 8 + used;
+                let pos = self.free_in.pos.get(id).copied().unwrap_or(0x8000);
+                if pos < 0 {
+                    if self.last {
+                        self.error("E0018", "there is no free space for this block", loc);
+                    }
+                    self.pc = 0x8000;
+                } else {
+                    self.pc = pos;
+                }
+                self.shift = 0;
+                self.region_start = self.pc;
+                self.in_block = Some((id, self.pc));
+                self.block_code = *code;
+                self.block_banks = *banks;
+                self.block_bytes = 0;
+            }
+            RomItem::FreeSpaceByte(byte) => self.free_byte = *byte,
+            RomItem::Prot(labels) => {
+                if self.prot_end == Some(self.pc) {
+                    self.pc -= 5; // over the last one's STOP
+                }
+                self.emit(b"PROT", loc);
+                self.emit(&[(labels.len() * 3) as u8], loc);
+                for label in labels {
+                    let value = self.eval(label, loc).map_or(0, |(v, _)| v);
+                    self.emit(&(value as u32).to_le_bytes()[..3], loc);
+                }
+                self.emit(b"STOP\0", loc);
+                self.prot_end = Some(self.pc);
+            }
+            RomItem::AutoClean(op, target) => {
+                let Some((value, _)) = self.eval(target, loc) else {
+                    return;
+                };
+                self.free_events.push((
+                    self.mapper,
+                    crate::freespace::Event::Clean {
+                        at: self.pc - self.shift,
+                        op: *op,
+                        fill: self.free_byte,
+                    },
+                ));
+                if let Some(op) = op {
+                    self.emit(&[*op], loc);
+                }
+                self.emit(&(value as u32).to_le_bytes()[..3], loc);
+            }
+            RomItem::FreeAt(address) => {
+                if let Some((value, _)) = self.eval(address, loc) {
+                    self.free_events.push((
+                        self.mapper,
+                        crate::freespace::Event::Remove(value, self.free_byte),
+                    ));
+                }
+            }
+            RomItem::PushBase => self.base_stack.push(self.pc),
+            RomItem::PullBase => match self.base_stack.pop() {
+                Some(value) => {
+                    self.shift += value - self.pc;
+                    self.pc = value;
+                    self.region_start = value;
+                }
+                None => self.error("E0003", "`pullbase` without a `pushbase`", loc),
+            },
+            RomItem::PushPc => {
+                self.pc_stack.push((self.pc, self.shift, self.in_block));
+                self.in_block = None;
+            }
+            RomItem::PullPc => match self.pc_stack.pop() {
+                Some((pc, shift, block)) => {
+                    self.end_block();
+                    (self.pc, self.shift, self.in_block) = (pc, shift, block);
+                    self.region_start = pc;
+                }
+                None => self.error("E0003", "`pullpc` without a `pushpc`", loc),
+            },
+            RomItem::Pad(target, pattern) => {
+                if let Some((value, unresolved)) = self.eval(target, loc)
+                    && !unresolved
+                {
+                    // A byte at a time, since writing may hop over the end of a bank.
+                    let mut i = 0;
+                    while self.pc < value && i < 0x100_0000 {
+                        self.emit(&[pattern[i % pattern.len()]], loc);
+                        i += 1;
+                    }
+                }
+            }
+            RomItem::Skip(count) => {
+                if self.object {
+                    self.error(
+                        "E0003",
+                        "`skip` needs a ROM to leave alone, not an object",
+                        loc,
+                    );
+                } else if let Some((count, unresolved)) = self.eval(count, loc)
+                    && !unresolved
+                {
+                    self.pc += count;
+                }
+            }
+        }
+    }
+
     fn data(&mut self, width: u8, items: &[DataItem], loc: Loc) {
         let bits = 8 * u32::from(width);
         let (min, max) = (-(1i64 << (bits - 1)), (1i64 << bits) - 1);
@@ -1452,13 +1767,19 @@ impl<'a> Pass<'a> {
                         bytes.extend(std::iter::repeat_n(0u8, usize::from(width)));
                         continue;
                     }
-                    if !unresolved && !(min..=max).contains(&value) {
+                    let wraps = self.profile.named_data_wraps && expr.any_name(&|_| true);
+                    if !unresolved && !wraps && !(min..=max).contains(&value) {
                         self.error(
                             "E0012",
                             format!("{value} does not fit in {width} byte(s)"),
                             loc,
                         );
                     }
+                    let value = if self.profile.labels_split_bank && width == 3 {
+                        value + label_banks::bank_to_add(&self.symbols, expr)
+                    } else {
+                        value
+                    };
                     bytes.extend_from_slice(&value.to_le_bytes()[..usize::from(width)]);
                 }
             }
@@ -1474,6 +1795,7 @@ impl<'a> Pass<'a> {
         if unresolved {
             return;
         }
+        self.align_state = boundary;
         if !(1..=0x1_0000).contains(&boundary) {
             self.error(
                 "E0012",
@@ -1580,7 +1902,7 @@ impl<'a> Pass<'a> {
 
     /// asar: the size class a name in an operand gives it.
     fn label_class(&self, expr: &Expr) -> Option<u8> {
-        if !self.asar || expr.literal_digits().is_some() {
+        if !self.profile.size_by_spelling || expr.literal_digits().is_some() {
             return None;
         }
         let mut names = Vec::new();
@@ -1602,8 +1924,11 @@ impl<'a> Pass<'a> {
             digits: expr.literal_digits().filter(|_| self.width_hints),
             bank_relative: self.bank_relative && expr.any_name(&|n| self.relocatable.contains(n)),
             fixed_class: self.address_class(expr).or(label_class),
-            prefer_abs: self.asar && expr.literal_digits().is_none() && label_class.is_none(),
-            code_bank: self.asar.then_some(self.pc >> 16),
+            prefer_abs: self.profile.size_by_spelling
+                && expr.literal_digits().is_none()
+                && label_class.is_none(),
+            code_bank: self.profile.size_by_spelling.then_some(self.pc >> 16),
+            wrap_negative: self.profile.negative_addresses_wrap,
         }
     }
 
@@ -1611,7 +1936,7 @@ impl<'a> Pass<'a> {
     /// written with more than two digits, or is over 255, is 16 bits whatever M and X say.
     fn immediate_widths(&self, index: usize, instr: &Instr, chosen: &Chosen) -> (bool, bool) {
         let (mut m8, mut x8) = self.widths[index];
-        if self.asar
+        if self.profile.size_by_spelling
             && let Operand::Immediate(expr) = &instr.operand
         {
             // A number is as wide as it was written; anything with a name in it is 16 bits.
@@ -1630,10 +1955,108 @@ impl<'a> Pass<'a> {
                 _ => {}
             }
         }
+        if self.profile.suffix_sets_immediate
+            && let Some(force) = instr.suffix
+            && matches!(instr.operand, Operand::Immediate(_))
+        {
+            let wide = force != Force::Direct;
+            match chosen.mode {
+                Mode::ImmediateM => m8 = !wide,
+                Mode::ImmediateX => x8 = !wide,
+                _ => {}
+            }
+        }
         (m8, x8)
     }
 
+    /// A constant, if the expression is one right now (nothing is reported if it is not).
+    fn constant(&self, expr: &Expr) -> Option<i64> {
+        let mut unresolved = false;
+        let env = Env {
+            symbols: &self.symbols,
+            pc: self.pc,
+            lenient: false,
+            funcs: None,
+        };
+        expr.eval(&env, &mut unresolved)
+            .ok()
+            .filter(|_| !unresolved)
+    }
+
+    /// Follow what the code puts in the direct page and data bank registers, in a straight line
+    /// (`lda #$4300` `tcd`; `lda #$80` `pha` `plb`), and warn when it is not what `.assume` says.
+    fn check_assumptions(&mut self, index: usize, instr: &Instr, loc: Loc) {
+        let (m8, _) = self.widths[index];
+        let push = self.known_push.take();
+        match (instr.mnemonic, &instr.operand) {
+            (Mnemonic::LDA, Operand::Immediate(e)) => {
+                // (An 8-bit load leaves the other half of A as it was.)
+                self.known_a = if m8 {
+                    None
+                } else {
+                    self.constant(e).map(|v| v & 0xFFFF)
+                };
+                self.known_a8 = m8.then(|| self.constant(e).map(|v| v & 0xFF)).flatten();
+            }
+            (Mnemonic::TCD, _) => {
+                if let (Some(a), Some(dp)) = (self.known_a, self.assume_dp)
+                    && self.last
+                    && a != dp
+                {
+                    self.warning(
+                        "W0045",
+                        format!("`tcd` sets the direct page to ${a:04X}, but `.assume dp` says ${dp:04X}"),
+                        loc,
+                    );
+                }
+            }
+            (Mnemonic::PHA, _) => {
+                self.known_push = if m8 { self.known_a8 } else { None };
+            }
+            (Mnemonic::PLB, _) => {
+                if let (Some(v), Some(bank)) = (push, self.assume_dbr)
+                    && self.last
+                    && v != bank
+                {
+                    self.warning(
+                        "W0045",
+                        format!("`plb` sets the data bank to ${v:02X}, but `.assume dbr` says ${bank:02X}"),
+                        loc,
+                    );
+                }
+            }
+            // These leave the accumulator alone.
+            (
+                Mnemonic::REP
+                | Mnemonic::SEP
+                | Mnemonic::CLC
+                | Mnemonic::SEC
+                | Mnemonic::CLI
+                | Mnemonic::SEI
+                | Mnemonic::NOP
+                | Mnemonic::PHB
+                | Mnemonic::PHD
+                | Mnemonic::PHK
+                | Mnemonic::PHP
+                | Mnemonic::TAX
+                | Mnemonic::TAY
+                | Mnemonic::STA
+                | Mnemonic::STX
+                | Mnemonic::STY
+                | Mnemonic::STZ,
+                _,
+            ) => {
+                self.known_push = push;
+            }
+            _ => {
+                self.known_a = None;
+                self.known_a8 = None;
+            }
+        }
+    }
+
     fn instruction(&mut self, index: usize, instr: &Instr, loc: Loc) {
+        self.check_assumptions(index, instr, loc);
         // A bare `brk` is one byte on the 6502 and 65C02, as every assembler for them makes it.
         // (On the 65816 it is two: the opcode and a signature byte, which the CPU skips.)
         if instr.mnemonic == Mnemonic::BRK
@@ -1644,7 +2067,12 @@ impl<'a> Pass<'a> {
             self.emit(&[0x00], loc);
             return;
         }
-        let chosen = match self.select(instr, self.floors[index], loc) {
+        let floor = if instr.suffix.is_none() {
+            self.floors[index].max(self.operand_floor)
+        } else {
+            self.floors[index]
+        };
+        let chosen = match self.select(instr, floor, loc) {
             Ok(chosen) => chosen,
             Err(Fail::Reported) => return,
             Err(Fail::Error(code, message)) => {
@@ -1680,7 +2108,7 @@ impl<'a> Pass<'a> {
             );
             return;
         }
-        if self.asar
+        if self.profile.size_by_spelling
             && chosen.mode == Mode::Immediate8
             && let Operand::Immediate(expr) = &instr.operand
             && expr.literal_digits().is_some_and(|d| d > 2)
@@ -1694,20 +2122,30 @@ impl<'a> Pass<'a> {
         }
         let reloc = self.reloc_expr(instr, chosen.mode);
         let (m8, x8) = self.immediate_widths(index, instr, &chosen);
+        // A long operand that holds an address: the label is its 16-bit address, so the bank is added.
+        let operand = match &instr.operand {
+            Operand::Plain { expr, .. }
+                if self.profile.labels_split_bank
+                    && m65c816_isa::opcodes::length(opcode, m8, x8) == 4 =>
+            {
+                chosen.operand + label_banks::bank_to_add(&self.symbols, expr)
+            }
+            _ => chosen.operand,
+        };
         let encoded = match encode(
             chosen.mnemonic,
             chosen.mode,
             if reloc.is_some() {
                 0
-            } else if self.asar
+            } else if self.profile.size_by_spelling
                 && matches!(chosen.mode, Mode::ImmediateM | Mode::ImmediateX)
                 && let Operand::Immediate(expr) = &instr.operand
                 && expr.any_name(&|_| true)
             {
                 // asar keeps the low 16 bits of a computed immediate.
-                chosen.operand & 0xFFFF
+                operand & 0xFFFF
             } else {
-                chosen.operand
+                operand
             },
             m8,
             x8,
@@ -1742,6 +2180,19 @@ impl<'a> Pass<'a> {
             };
             self.relocate(1, size, kind, ex, loc);
         }
+        let time =
+            crate::cycles::of_opcode(encoded.as_slice()[0], m8, x8, self.cpu != CpuLevel::W65C816);
+        self.cyc.0 += i64::from(time.best);
+        self.cyc.1 += i64::from(time.worst);
+        if matches!(encoded.as_slice()[0], 0x60 | 0x6B | 0x40) {
+            // A return: every label waiting for one ends its routine here (counting the return).
+            for name in std::mem::take(&mut self.open_ends) {
+                self.symbols.insert(format!("\u{4}cycr:{name}"), self.cyc.0);
+                self.symbols
+                    .insert(format!("\u{4}cycrx:{name}"), self.cyc.1);
+            }
+        }
+        self.pending_cycles = Some((time.best, time.worst));
         self.emit(encoded.as_slice(), loc);
     }
 
@@ -1778,6 +2229,41 @@ impl<'a> Pass<'a> {
     }
 
     // --- instruction selection ---
+
+    /// `.assume`: an address inside the direct page is its offset from the register (a direct
+    /// page operand); one in the data bank is its low 16 bits (an absolute operand). `plain` is a
+    /// form that could also be absolute, so that an address outside the direct page is made so.
+    fn assumed(
+        &self,
+        mn: Mnemonic,
+        value: i64,
+        unresolved: bool,
+        force: Option<Force>,
+        plain: bool,
+    ) -> (i64, Option<Force>) {
+        use Mnemonic::{JML, JMP, JSL, JSR, PEA};
+        if unresolved || force.is_some() || matches!(mn, JMP | JSR | JML | JSL | PEA) {
+            return (value, force);
+        }
+        if let Some(dp) = self.assume_dp {
+            if (dp..dp + 0x100).contains(&value) {
+                return (value - dp, Some(Force::Direct));
+            }
+            if plain && value <= 0xFF {
+                return (value, Some(Force::Absolute));
+            }
+        }
+        if let Some(bank) = self.assume_dbr
+            && value > 0xFFFF
+            && value >> 16 == bank
+        {
+            return (
+                value & 0xFFFF,
+                if plain { Some(Force::Absolute) } else { None },
+            );
+        }
+        (value, force)
+    }
 
     fn select(&mut self, instr: &Instr, floor: u8, loc: Loc) -> Result<Chosen, Fail> {
         let mn = instr.mnemonic;
@@ -1831,7 +2317,10 @@ impl<'a> Pass<'a> {
                     }
                     if has(mn, Mode::Relative) || has(mn, Mode::RelativeLong) {
                         let (target, unresolved) = value_of(self, expr)?;
-                        if self.asar && mn == Mnemonic::PER && expr.literal_digits().is_some() {
+                        if self.profile.per_literal_is_operand
+                            && mn == Mnemonic::PER
+                            && expr.literal_digits().is_some()
+                        {
                             // asar takes a number here as the operand itself, not a place to go.
                             return chosen(Mode::RelativeLong, target & 0xFFFF, floor, true);
                         }
@@ -1845,6 +2334,16 @@ impl<'a> Pass<'a> {
                                 Mode::Relative
                             };
                             return chosen(mode, 0, u8::from(long), true);
+                        }
+                        if self.profile.literal_branch_is_displacement
+                            && !expr.any_name(&|_| true)
+                            && !expr.uses_pc()
+                        {
+                            return if has(mn, Mode::Relative) {
+                                chosen(Mode::Relative, target, 0, true)
+                            } else {
+                                chosen(Mode::RelativeLong, target & 0xFFFF, floor, true)
+                            };
                         }
                         return self.branch(mn, target, unresolved, floor);
                     }
@@ -1860,6 +2359,7 @@ impl<'a> Pass<'a> {
                     Some(Index::S) => PLAIN_S,
                 };
                 let (value, unresolved) = value_of(self, expr)?;
+                let (value, force) = self.assumed(mn, value, unresolved, force, true);
                 sized(mn, list, value, !unresolved, self.hints(expr), force, floor)
             }
             Operand::Indirect { expr, kind } => {
@@ -1870,28 +2370,14 @@ impl<'a> Pass<'a> {
                     IndirectKind::StackY => IND_S_Y,
                 };
                 let (value, unresolved) = value_of(self, expr)?;
-                sized(
-                    mn,
-                    list,
-                    value,
-                    !unresolved,
-                    self.hints(expr),
-                    instr.suffix,
-                    floor,
-                )
+                let (value, force) = self.assumed(mn, value, unresolved, instr.suffix, false);
+                sized(mn, list, value, !unresolved, self.hints(expr), force, floor)
             }
             Operand::IndirectLong { expr, y } => {
                 let list = if *y { LONG_Y } else { LONG };
                 let (value, unresolved) = value_of(self, expr)?;
-                sized(
-                    mn,
-                    list,
-                    value,
-                    !unresolved,
-                    self.hints(expr),
-                    instr.suffix,
-                    floor,
-                )
+                let (value, force) = self.assumed(mn, value, unresolved, instr.suffix, false);
+                sized(mn, list, value, !unresolved, self.hints(expr), force, floor)
             }
             Operand::BlockMove(source, destination) => {
                 if !has(mn, Mode::BlockMove) {
@@ -1922,7 +2408,7 @@ impl<'a> Pass<'a> {
         unresolved: bool,
         floor: u8,
     ) -> Result<Chosen, Fail> {
-        let pc = self.pc;
+        let pc = self.label_pc();
         if has(mn, Mode::Relative) && floor == 0 {
             let disp = wrap_in_bank(target - (pc + 2), target, pc + 2);
             if unresolved || (-128..=127).contains(&disp) {
@@ -1990,6 +2476,8 @@ struct Hints {
     prefer_abs: bool,
     /// asar: the bank the code is in; an address there needs only two bytes.
     code_bank: Option<i64>,
+    /// A negative value is its two's complement in the operand's width.
+    wrap_negative: bool,
 }
 
 /// Pick the smallest form in `list` that holds `value` (never below `floor`), promoting
@@ -2003,7 +2491,7 @@ fn sized(
     force: Option<Force>,
     floor: u8,
 ) -> Result<Chosen, Fail> {
-    if known && value < 0 && hints.fixed_class.is_none() {
+    if known && value < 0 && hints.fixed_class.is_none() && !hints.wrap_negative {
         return fail("E0012", format!("an address cannot be negative ({value})"));
     }
     if known && value > 0xFF_FFFF && hints.fixed_class.is_none() {
@@ -2012,12 +2500,18 @@ fn sized(
             format!("${value:X} is outside the 24-bit address space"),
         );
     }
+    // (How big a negative number is, when it wraps: by its magnitude.)
+    let size_value = if hints.wrap_negative && value < 0 {
+        -value
+    } else {
+        value
+    };
     let need = if let Some(class) = hints.fixed_class {
         // A forced size wins; the linker checks that the value fits.
         if force.is_some() { 0 } else { class }
-    } else if !known || value <= 0xFF {
+    } else if !known || size_value <= 0xFF {
         0
-    } else if value <= 0xFFFF
+    } else if size_value <= 0xFFFF
         || (hints.bank_relative && force != Some(Force::Long))
         || (hints.prefer_abs && hints.code_bank == Some(value >> 16))
     {

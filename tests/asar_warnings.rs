@@ -11,7 +11,7 @@ fn reports(source: &str) -> Vec<(Severity, String)> {
     loader.insert("t.asm", source.as_bytes());
     let mut sink = Diagnostics::new();
     let mut options = Options::default();
-    options.asar = true;
+    options.dialect = as65c816::Dialect::Asar;
     options.rom = Some(vec![0; 0x8000]);
     let _ = assemble("t.asm", &loader, &mut sink, &options);
     sink.iter()
@@ -105,4 +105,23 @@ fn a_number_that_cannot_be_worked_out_is_shown_as_a_question_mark() {
     let source = "print \"v=\", nosuchfunction(1)";
     assert_eq!(messages(source, Severity::Note), ["v=?"]);
     assert!(messages(source, Severity::Error).is_empty());
+}
+
+#[test]
+fn print_can_show_how_many_bytes_have_been_written_and_reset_it() {
+    assert_eq!(
+        messages("db 1,2,3\nprint \"n=\", bytes", Severity::Note),
+        ["n=3"]
+    );
+    assert_eq!(
+        messages(
+            "db 1,2,3\nreset bytes\ndw 9\nprint \"n=\", bytes",
+            Severity::Note
+        ),
+        ["n=2"]
+    );
+    assert_eq!(
+        messages("db 1\nprint bytes\ndb 2\nprint bytes", Severity::Note),
+        ["1", "2"]
+    );
 }

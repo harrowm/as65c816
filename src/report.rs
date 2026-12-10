@@ -13,6 +13,7 @@ pub fn render(diagnostic: &Diagnostic, files: &[SourceFile]) -> String {
     };
     let place = diagnostic
         .span
+        .map(|span| crate::lower::resolve_span(files, span))
         .and_then(|span| {
             let file = files.get(span.file.0 as usize)?;
             let (line, column) = file.line_col(span.start);
@@ -30,17 +31,20 @@ pub fn render(diagnostic: &Diagnostic, files: &[SourceFile]) -> String {
 pub fn render_snippet(diagnostic: &Diagnostic, files: &[SourceFile], styled: bool) -> String {
     use annotate_snippets::{AnnotationKind, Level, Renderer, Snippet};
 
-    let located = diagnostic.span.and_then(|span| {
-        let file = files.get(span.file.0 as usize)?;
-        let len = file.text.len();
-        let start = (span.start as usize).min(len);
-        // Show at least one character, and never more than the line the span starts on.
-        let line_end = file.text[start..].find('\n').map_or(len, |n| start + n);
-        let end = (span.end as usize)
-            .clamp(start + 1, line_end.max(start + 1))
-            .min(len.max(start));
-        Some((file, start, end.max(start)))
-    });
+    let located = diagnostic
+        .span
+        .map(|span| crate::lower::resolve_span(files, span))
+        .and_then(|span| {
+            let file = files.get(span.file.0 as usize)?;
+            let len = file.text.len();
+            let start = (span.start as usize).min(len);
+            // Show at least one character, and never more than the line the span starts on.
+            let line_end = file.text[start..].find('\n').map_or(len, |n| start + n);
+            let end = (span.end as usize)
+                .clamp(start + 1, line_end.max(start + 1))
+                .min(len.max(start));
+            Some((file, start, end.max(start)))
+        });
     let Some((file, start, end)) = located else {
         return render(diagnostic, files);
     };

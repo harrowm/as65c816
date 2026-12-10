@@ -664,7 +664,6 @@ PlotPixel:
         sep #$20
         .a8
         bcs @OddPixel
-@EvenPixel:
         ; Left pixel is high nibble ($F0)
         lda draw_col
         asl a

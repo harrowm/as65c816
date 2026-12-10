@@ -1,0 +1,167 @@
+# Changelog
+
+## Unreleased
+
+- **`--dialect wla`**: WLA-DX's 65816 language, built to the same ROM as `wla-65816` + `wlalink`: memory maps, every kind of section, `.RAMSECTION`, `.SNESHEADER`, structs/enums, macros, `.DEFINE`/`.FUNCTION`, `.ASCIITABLE`, the state functions (`slot()`, `base()`, `accu()`...), `.ASSERT`/`.FAIL`, and several object files in one build (`build main.s other.s -D NAME=v`, `Options::objects`). All 28 programs of WLA-DX's own test suite that the real tools accept build byte for byte (`tests/wla_corpus.rs`). See `docs/wla.md`.
+
+- `--dialect native|ca65|asar` and `Dialect::Ca65`: a strict ca65 mode (dotted directives only; `.arch`, `.assume`, `.test`, `.expect` and the dotless spelling are refused). `--asar` still works.
+- Messages about asar text that was rewritten (a `!define` substituted, a macro expanded) point at the line as written.
+- Internal: `Dialect`, `Profile`, `ParserRules`, directive families, a `Frontend` trait and `Item::Rom`; see `docs/adding-a-dialect.md`.
+- **Changed:** native syntax no longer reads asar's ROM-patching directives (`.freespace`, `.pushpc`, `.base`, `.pad`, `.lorom` and the rest of that family); they were accepted by accident. They are an error with a message, and `--rom-directives` (`Options::rom_directives`) allows them. asar mode is unchanged.
+- New example `examples/rainbow`: all 256 colours of Super Hi-Res on screen at once (16 palettes by scanline band, 16 hues each), sliding.
+
+- `fmt --diff` shows what would change (and exits 1 if anything would); `--check` and `--write` say what
+  share of the lines change; `--write` refuses a file of 20 lines or more when more than 30% would
+  change (`--max-change PERCENT`, or `--force`), since the first format of an old file may touch most
+  of it. The native examples are now formatted, with a test and a CI check that they stay so.
+
+- `fmt`: a `name = value` or `name .set value` inside a block or a macro is indented with the code
+  around it, not left at the left edge.
+
+- Language server: formatting a native (dotless) file now formats it as `fmt --dotless` does; before, it
+  was formatted as if it were ca65 text, which left it half done. `scripts/lsp_format.py` drives the
+  server from the command line to try it.
+
+- New warning W0045: a `tcd` (after `lda #constant`) or a `pha` / `plb` that sets the direct page or data
+  bank to something other than what `.assume dp` or `.assume dbr` says.
+
+- New warnings W0043 (a label nothing uses) and W0044 (a variable that is stored to but never read). An
+  `@local` label that nothing uses is always reported; `--warn-unused` (or `warn_unused = true` in the
+  project file) checks every label except the first of each segment, and exports are never reported.
+  Any mention counts as a use, including `#Label`, `Label+2` and `Label,x`, so pointers and address
+  maths are safe; only a bare `sta`/`stz`/`stx`/`sty Label` is a write.
+
+- CI: mutation testing runs in batches of at most 500 mutants over 20 runners (`-f batch=N`; the weekly
+  run takes the week's batch), so a run takes under an hour and a lost runner costs minutes.
+
+- `cycles(Routine)` and `cycles_max(Routine)`: one label, counted to the first `rts`, `rtl` or `rti`
+  after it, so a routine needs no end label for its cycle budget.
+
+- `fmt`: a trailing comment stays at its column however deep the line is indented (inside blocks, struct
+  members, macro definitions), instead of moving right with the indent.
+
+- Fix: converting to dotless skipped any line that had a name `r` on it (a macro parameter, say), so
+  `.define RGB(r, g, b) ...` kept its dots. Only `r#name` is a raw name.
+
+- `fmt` writes `segment`, `code`, `data`, `rodata`, `bss`, `zeropage`, `define`, `macpack`, `setcpu`,
+  `include` and `assert` at the left edge (inside a macro body they keep their indent), and indents a
+  line it cannot parse (one that calls a `define`d function) like its neighbours instead of piling the
+  block indent onto its old one.
+
+- `fmt` lines up the members of each `struct`, `union` or `enum` by the longest member name.
+
+- `fmt` writes `struct`, `union` and `enum` at the left edge too, with their members one indent in.
+
+- `fmt` writes a macro definition at the left edge with its body one indent in, and a dotless file's
+  comments stay lined up at the comment column when the dots come off.
+
+- `fmt` indents the members of a `struct`, `union` or `enum` (they are labels, which stay in column 0 elsewhere).
+
+- `fmt` puts a label that is followed by a block opener (`Table: repeat 8, i`) on a line of its own.
+
+- `fmt` writes dotless directives with `, ` between arguments (`repeat 4, i`), as it does dotted ones.
+
+- `fmt` indents the inside of blocks (`repeat`, `if`, `macro`, `struct`, ...), and leaves alone the lines
+  between `; fmt: off` and `; fmt: on`. The native examples are indented that way.
+
+- `.macpack iigs`: the soft switches and hardware registers (`KBD`, `RDVBLBAR`, `NEWVIDEO`, `SHADOW`,
+  `SPKR`, the sound and clock registers...) and the super hi-res memory (`SHR_BASE`/`SHR_PIXELS`,
+  `SHR_SCB`, `SHR_PAL`/`SHR_PALETTE`). The native examples use them instead of their own copies.
+
+- `W0042` works routine by routine: what a routine does to the stack (its return's net bytes) is applied
+  at each call, so a caller that pushes an argument its routine pulls is balanced.
+
+- `W0042` counts stack bytes, using the register widths: a pull of the caller's own bytes (a routine that
+  takes its parameters off the stack, or a toolbox stand-in) is not a push left behind.
+
+- Example `toolbox`: the skeleton of an Apple IIgs application (MMStartUp, SysBeep, MMShutDown, GS/OS
+  Quit) with a unit test that runs against a stand-in toolbox. Not run on a real IIgs yet.
+
+- `.macpack iigs`: BootInit/StartUp/ShutDown/Version/Reset/Status call numbers for 24 tool sets.
+  Also the commonly used calls of the Tool Locator, Memory, Misc, QuickDraw II, Event, Text, Integer
+  Math, Window, Menu, Control and Dialog managers, and the GS/OS calls, checked against two lists
+  (ORCA/C's headers and the ORCA disassembler data file).
+
+- `.macpack snes` and `.macpack iigs`: register names and DMA/VRAM, toolbox and GS/OS call macros.
+
+- `.assume dp, X` / `.assume dbr, X` / `.assume off`: addresses are sized and encoded for the
+  direct page and data bank registers the code sets up.
+
+- Unit tests in assembly: `.test`/`.endtest`/`.expect`, run on the CPU model by `as65c816 test`.
+
+- Cycle counts: `cycles(from, to)` and `cycles_max(from, to)` between two labels, and
+  `--listing FILE --cycles` for a column of them, timed by the CPU model (`m65c816` is now a
+  regular dependency, not only for tests).
+
+- Warning `W0042`: a return with something still pushed on some path (`pha`, `phx`, `phy`, `php`,
+  `phd`, `phb`, `phk` without a pull), and a place reached with different numbers of pushes. The
+  `pea`/`rts` jump, and the `lda #` `pha` `pha` `rts` jump, are not warned about.
+
+- Warning `W0041`: a `jsr` of a routine that only returns with `rtl` (or a `jsl` of one that only
+  returns with `rts`), found by the flow analysis.
+
+- Native syntax: floating point math in expressions (`sin`, `cos`, `tan`, `asin`, `acos`, `atan`,
+  `log`, `log2`, `log10`, `sqrt`, `pow`, `round`, `floor`, `ceil`, decimal numbers), for tables.
+
+- Native syntax: the dotless dialect, on by default (`--no-dotless`, or `dotless = false` in
+  `as65c816.toml`, allows only the dotted spelling). Directives, functions and keyword operators may be written without their dot (`if`, `proc`,
+  `strlen(s)`, `and`), and the dotted spelling keeps working. The way Rust reserves its keywords is
+  the model: a small set of words is reserved, only where a keyword can stand (the first word of a
+  statement, a function followed by `(`, an operator inside an expression), so `size = 4`,
+  `data:` and `lda data` are still names; a reserved word wanted as a name is written `r#name`.
+  `fmt --to-dotless` and `fmt --to-dotted` convert a file (adding `r#` where it is needed; with
+  `--spelling-only` the layout is left alone), and `fmt --dotless` formats a dotless file. With the
+  dialect off, a directive written without its dot says how to fix it. The native examples are
+  now written without dots.
+
+- asar dialect: `table "file"[,ltr|rtl]` character tables, and the floating point functions `sin`,
+  `cos`, `tan`, `asin`/`arcsin`, `acos`/`arccos`, `atan`/`arctan`, `log`, `log2`, `log10`, `sqrt`
+  (a result is cut off to a whole number, as a C cast does).
+- asar dialect: the last six directives. `math pri on|off` and `math round on|off` (left-to-right
+  math is the default, as asar has it; `asar 1.90` or later turns on conventional priority and no
+  rounding in between), `warnpc`, `reset bytes|freespaceuse` with `print bytes` and
+  `print freespaceuse`, `autoclear`, `header` and `includefrom`. The asar examples now say
+  `asar 1.90`.
+- ca65 language: more of the directives. `.addr`, `.byt`, `.dword`, `.asciiz`, `.dbyt`,
+  `.lobytes`/`.hibytes`/`.bankbytes`, `.charmap` with `.pushcharmap`/`.popcharmap`, `.out`,
+  `.warning`, `.fatal`, `.pushcpu`/`.popcpu`, `.pushseg`/`.popseg`, the `.ifp...` CPU tests,
+  `.tag` and `.union`, `.delmacro`, `.mac`, `.end`, `.macpack`; the functions `.max`, `.min`,
+  `.sizeof`, `.bank`, `.addrsize`, `.ismnemonic`, `.definedmacro`, `.ref`/`.referenced` with
+  `.ifref`/`.ifnref`; the pseudo-variables `.cpu`,
+  `.version`, `.time`, `.paramcount`, `.asize`, `.isize`. Listing and linker directives are accepted and ignored.
+- ca65 language: `.scope`/`.endscope` and `.proc`/`.endproc` (nested, unnamed, `::name` for the top
+  level), `.strat`, and `.enum` members that are indented or not.
+- asar dialect: the registers `a`, `x`, `y` and `s` are never read as labels inside a `namespace`.
+- Examples: the cubes are rewritten to use each language's own features (same bytes as before), and
+  a new `banner` shows scopes, procs and a `table` file, in all three languages.
+- The crate description is no longer "early development".
+
+## 0.3.0 (2026-12-08)
+
+- **ca65's text-level language:** `.define` (with parameters), pseudo-functions (`.sprintf`, `.mid`,
+  `.tcount`, `.xmatch`, ...), keyword operators, unnamed labels, `.repeat n, i`, `.exitmacro`, `{...}`
+  macro arguments. libSFX's Template builds to a ROM byte-identical to ca65 + ld65.
+- **Linker and layout:** `run` (load and run addresses), `define` (`__SEG_LOAD__`, `__SEG_RUN__`,
+  `__SEG_SIZE__`), `bss` (a segment kept out of the image); `-U` / `--auto-import`; an unused import is
+  no longer an error. A macro's `@local` arguments resolve in the caller's scope.
+- **Register widths** follow basic blocks: a label reached by a branch takes the width the branch
+  had, and E0040 says when it cannot be known.
+- **Examples:** a wireframe cube, a solid cube and a rotozoomer in native, ca65 and asar syntax;
+  `examples/build-disk.sh` makes a ProDOS disk of launchable system files.
+- `Area` and `Layout` gained public fields (`define`, `runs`, `defines`, `uninitialised`); construct
+  them with `..Default::default()`.
+
+## 0.2.0 (2026-12-08)
+
+- Apple IIgs OMF load files (`link_omf`, `--omf-*`, SUPER and compact relocations).
+- Separate compilation: object files, a linker, `build --object`, `link`.
+- asar dialect: defines, `if`/`while`/`for`, macros, functions, namespaces, structs, free space, the
+  ROM functions, `warn` and `print`; every test in asar's suite passes (94 of 94).
+- SPC700 and Super FX (`arch`, `spcblock`, `spc700-inline`), with a disassembler, formatter and
+  language server for them.
+- Klaus Dormann's 6502 test and gilyon's SNES CPU test ROM assemble byte-identically to ca65.
+
+## 0.1.0 and earlier
+
+- The 65C816, 65C02 and 6502 instruction sets, register-width tracking, the disassembler, formatter
+  and language server, SNES output.
