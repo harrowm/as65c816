@@ -12,7 +12,7 @@ fn bytes(source: &str, dialect: Dialect) -> Vec<u8> {
     loader.insert("t.s", source.as_bytes());
     let mut sink = Diagnostics::new();
     let mut options = Options::default();
-    options.dialect = dialect;
+    options.language.dialect = dialect;
     let assembly = assemble("t.s", &loader, &mut sink, &options);
     let errors: Vec<_> = sink
         .iter()

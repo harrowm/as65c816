@@ -14,7 +14,7 @@ fn build(source: &str) -> Result<Vec<u8>, Vec<String>> {
     loader.insert("t.s", source.as_bytes());
     let mut sink = Diagnostics::new();
     let mut options = Options::default();
-    options.dialect = Dialect::Wla;
+    options.language.dialect = Dialect::Wla;
     let assembly = assemble("t.s", &loader, &mut sink, &options);
     let errors: Vec<String> = sink
         .iter()
@@ -291,7 +291,7 @@ fn a_file_is_included_where_it_stands_so_what_it_defines_is_known_after() {
     loader.insert("m.i", b".MACRO m\n.db 7\n.ENDM\n");
     let mut sink = Diagnostics::new();
     let mut options = Options::default();
-    options.dialect = Dialect::Wla;
+    options.language.dialect = Dialect::Wla;
     let assembly = assemble("t.s", &loader, &mut sink, &options);
     assert!(
         assembly.succeeded(),
@@ -408,7 +408,7 @@ fn incbin_takes_skip_read_swap_and_fsize() {
     loader.insert("d.bin", [9, 1, 2, 3, 4, 5]);
     let mut sink = Diagnostics::new();
     let mut options = Options::default();
-    options.dialect = Dialect::Wla;
+    options.language.dialect = Dialect::Wla;
     let assembly = assemble("t.s", &loader, &mut sink, &options);
     assert!(assembly.succeeded());
     assert_eq!(&assembly.rom.unwrap()[..5], &[2, 1, 4, 3, 6]);
@@ -700,8 +700,8 @@ fn objects_given_together_share_exports_and_each_starts_with_eight_bit_registers
     loader.insert("b.s", ".DEFINE LATER 7\n.EXPORT LATER\n".as_bytes());
     let mut sink = Diagnostics::new();
     let mut options = Options::default();
-    options.dialect = Dialect::Wla;
-    options.objects = vec!["b.s".to_string()];
+    options.language.dialect = Dialect::Wla;
+    options.inputs.objects = vec!["b.s".to_string()];
     let assembly = assemble("a.s", &loader, &mut sink, &options);
     assert!(
         sink.iter().all(|d| d.severity != Severity::Error),
@@ -730,8 +730,8 @@ fn the_link_phase_gives_each_file_what_the_others_export_in_any_order() {
     );
     let mut sink = Diagnostics::new();
     let mut options = Options::default();
-    options.dialect = Dialect::Wla;
-    options.objects = vec!["b.s".to_string()];
+    options.language.dialect = Dialect::Wla;
+    options.inputs.objects = vec!["b.s".to_string()];
     let assembly = assemble("a.s", &loader, &mut sink, &options);
     assert!(
         sink.iter().all(|d| d.severity != Severity::Error),

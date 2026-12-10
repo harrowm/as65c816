@@ -11,7 +11,7 @@ fn build(source: &str, dotless: bool) -> (Vec<u8>, Vec<String>) {
     loader.insert("main.s", source.as_bytes());
     let mut sink = Diagnostics::new();
     let mut options = Options::default();
-    options.dotless = dotless;
+    options.language.dotless = dotless;
     let assembly = assemble("main.s", &loader, &mut sink, &options);
     let mut out = Vec::new();
     if assembly.succeeded() {

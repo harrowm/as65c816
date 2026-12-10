@@ -45,7 +45,7 @@ fn ours(dir: &Path, name: &str) -> (Vec<u8>, Assembly) {
     let path = dir.join(format!("{name}.ca65"));
     // These are 6502 programs, as ca65 (which starts as a 6502) reads them: no register widths.
     let mut options = Options::default();
-    options.cpu = m65c816_isa::level::CpuLevel::Nmos6502;
+    options.language.cpu = m65c816_isa::level::CpuLevel::Nmos6502;
     let assembly = assemble(
         path.to_str().unwrap(),
         &FsLoader::default(),

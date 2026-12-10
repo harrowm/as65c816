@@ -11,8 +11,8 @@ fn asar(source: &str) -> Result<Vec<u8>, Vec<String>> {
     loader.insert("t.asm", source.as_bytes());
     let mut sink = Diagnostics::new();
     let mut options = Options::default();
-    options.dialect = as65c816::Dialect::Asar;
-    options.rom = Some(vec![0; 0x8000]);
+    options.language.dialect = as65c816::Dialect::Asar;
+    options.inputs.rom = Some(vec![0; 0x8000]);
     let assembly = assemble("t.asm", &loader, &mut sink, &options);
     let errors: Vec<String> = sink
         .iter()
@@ -205,8 +205,8 @@ fn with_files(source: &str, files: &[(&str, &[u8])]) -> Result<Vec<u8>, Vec<Stri
     }
     let mut sink = Diagnostics::new();
     let mut options = Options::default();
-    options.dialect = as65c816::Dialect::Asar;
-    options.rom = Some(vec![0; 0x8000]);
+    options.language.dialect = as65c816::Dialect::Asar;
+    options.inputs.rom = Some(vec![0; 0x8000]);
     let assembly = assemble("t.asm", &loader, &mut sink, &options);
     let errors: Vec<String> = sink
         .iter()

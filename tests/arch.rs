@@ -22,7 +22,7 @@ fn build(files: &[(&str, &str)], options: &Options) -> Result<Vec<u8>, Vec<Strin
     }
     let mut sink = Diagnostics::new();
     let assembly = assemble(files[0].0, &loader, &mut sink, options);
-    if options.dialect.is_asar() {
+    if options.language.dialect.is_asar() {
         return match assembly.rom {
             Some(rom) if assembly.succeeded() => Ok(rom),
             _ => Err(sink
@@ -149,7 +149,7 @@ fn the_mistakes() {
 #[test]
 fn asar_reads_arch_and_its_own_rules_for_size() {
     let mut options = Options::default();
-    options.dialect = as65c816::Dialect::Asar;
+    options.language.dialect = as65c816::Dialect::Asar;
     let asm = |text: &str| build(&[("m.asm", text)], &options);
     // `$12` is one byte, `$0012` two, a label two whatever its value.
     assert_eq!(
@@ -224,7 +224,7 @@ table: .db 1, 2
         loader.insert(name, text.as_bytes());
         let mut sink = Diagnostics::new();
         let mut options = Options::default();
-        options.object = true;
+        options.linking.object = true;
         let assembly = assemble(name, &loader, &mut sink, &options);
         let messages: Vec<_> = sink.iter().map(|d| d.message.clone()).collect();
         assert!(assembly.succeeded(), "{name}: {messages:?}");
@@ -232,14 +232,14 @@ table: .db 1, 2
     };
     let linked = link(&[object("a.s", main), object("b.s", lib)], &layout()).unwrap();
     let mut options = Options::default();
-    options.layout = Some(layout());
+    options.linking.layout = Some(layout());
     let together = build(&[("w.s", whole)], &options).unwrap();
     assert_eq!(flat(&linked.image), together);
 }
 
 fn asar(text: &str) -> Result<Vec<u8>, Vec<String>> {
     let mut options = Options::default();
-    options.dialect = as65c816::Dialect::Asar;
+    options.language.dialect = as65c816::Dialect::Asar;
     build(&[("m.asm", text)], &options)
 }
 
@@ -307,7 +307,7 @@ fn inline_spc_code_in_blocks() {
 #[test]
 fn the_initial_cpu_is_an_option() {
     let mut options = Options::default();
-    options.arch = as65c816::arch::Arch::Spc700;
+    options.language.arch = as65c816::arch::Arch::Spc700;
     let bytes = build(&[("m.s", " mov a,x\n.arch 65816\n nop\n")], &options).unwrap();
     assert_eq!(bytes, [0x7D, 0xEA]);
 }
@@ -390,7 +390,7 @@ fn super_fx_mistakes() {
 #[test]
 fn super_fx_in_asar_and_in_objects() {
     let mut options = Options::default();
-    options.dialect = as65c816::Dialect::Asar;
+    options.language.dialect = as65c816::Dialect::Asar;
     let rom = build(
         &[(
             "m.asm",
@@ -402,7 +402,7 @@ fn super_fx_in_asar_and_in_objects() {
     assert_eq!(rom, [0xA1, 0x12, 0x05, 0x02, 0x01, 0xEA]);
     // An object: an imported address in an immediate is the linker's to fill in.
     let mut object_options = Options::default();
-    object_options.object = true;
+    object_options.linking.object = true;
     let mut loader = MemoryLoader::new();
     loader.insert(
         "a.s",

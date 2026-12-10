@@ -271,8 +271,8 @@ fn auto_import_makes_unknown_names_imports_in_object_mode() {
     );
     let mut sink = Diagnostics::new();
     let mut options = Options::default();
-    options.object = true;
-    options.auto_import = true;
+    options.linking.object = true;
+    options.linking.auto_import = true;
     let assembly = assemble("main.s", &loader, &mut sink, &options);
     assert!(assembly.succeeded());
     let object = assembly.object.expect("an object");

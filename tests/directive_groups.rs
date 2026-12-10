@@ -11,9 +11,9 @@ fn messages(source: &str, dialect: Dialect, rom_directives: bool) -> Vec<String>
     loader.insert("t.s", source.as_bytes());
     let mut sink = Diagnostics::new();
     let mut options = Options::default();
-    options.dialect = dialect;
-    options.rom = Some(vec![0; 0x8000]);
-    options.rom_directives = rom_directives;
+    options.language.dialect = dialect;
+    options.inputs.rom = Some(vec![0; 0x8000]);
+    options.language.rom_directives = rom_directives;
     let _ = assemble("t.s", &loader, &mut sink, &options);
     sink.iter().map(|d| d.message.clone()).collect()
 }

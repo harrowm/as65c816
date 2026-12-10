@@ -79,7 +79,7 @@ fn run(path: &Path, dummy: &[u8]) -> Result<(), String> {
     let expect = header(&text);
     let mut sink = Diagnostics::new();
     let mut options = Options::default();
-    options.dialect = as65c816::Dialect::Asar;
+    options.language.dialect = as65c816::Dialect::Asar;
     // What asar's own runner gives every test: defines, and a directory of standard includes.
     for (name, value) in [
         ("stddefined", "1"),
@@ -91,10 +91,13 @@ fn run(path: &Path, dummy: &[u8]) -> Result<(), String> {
         ("cmddefined2", ""),
         ("cmddefined3", " 16,240,224 "),
     ] {
-        options.text_defines.push((name.into(), value.into()));
+        options
+            .inputs
+            .text_defines
+            .push((name.into(), value.into()));
     }
     if expect.patch {
-        options.rom = Some(dummy.to_vec());
+        options.inputs.rom = Some(dummy.to_vec());
     }
     let loader = FsLoader {
         include_dirs: vec![
@@ -108,7 +111,7 @@ fn run(path: &Path, dummy: &[u8]) -> Result<(), String> {
         if !assembly.succeeded() {
             break;
         }
-        options.rom = assembly.rom.take();
+        options.inputs.rom = assembly.rom.take();
         sink = Diagnostics::new();
         assembly = assemble(path.to_str().unwrap(), &loader, &mut sink, &options);
     }

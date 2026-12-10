@@ -45,7 +45,7 @@ fn build_with(
         .map(|d| d.message.clone())
         .collect();
     assert!(assembly.succeeded(), "{name}: {messages:?}");
-    if options.dialect.is_asar() {
+    if options.language.dialect.is_asar() {
         return (assembly.rom.unwrap()[0x2000..].to_vec(), messages);
     }
     let mut out = Vec::new();
@@ -67,8 +67,8 @@ fn build_with(
 /// uninitialised buffers after it.
 fn ca65_options() -> Options {
     let mut ca65 = Options::default();
-    ca65.width_hints = false;
-    ca65.layout = Some(Layout {
+    ca65.checks.width_hints = false;
+    ca65.linking.layout = Some(Layout {
         areas: vec![
             Area {
                 name: "ZP".into(),
@@ -91,14 +91,14 @@ fn ca65_options() -> Options {
         ],
         ..Default::default()
     });
-    ca65.bank_relative_labels = true;
+    ca65.linking.bank_relative_labels = true;
     ca65
 }
 
 fn asar_options() -> Options {
     let mut asar = Options::default();
-    asar.dialect = as65c816::Dialect::Asar;
-    asar.rom = Some(Vec::new());
+    asar.language.dialect = as65c816::Dialect::Asar;
+    asar.inputs.rom = Some(Vec::new());
     asar
 }
 
@@ -348,7 +348,7 @@ fn the_fetch_check_notices_a_wrong_width() {
     );
     assert_ne!(source, original, "the `.a8` line was not found");
     let mut linear = ca65_options();
-    linear.linear_widths = true;
+    linear.checks.linear_widths = true;
     let (strays, _) = strays("3dcube-ca65.s", &source, &linear);
     assert!(!strays.is_empty());
 }
@@ -504,7 +504,7 @@ fn the_native_programs_with_their_toml_files_are_the_files_ld65_writes() {
         let toml = read(dir, &format!("{name}.toml"));
         let layout = as65c816::config::parse_layout(&toml).unwrap();
         let mut options = ca65_options();
-        options.layout = Some(layout);
+        options.linking.layout = Some(layout);
         let native = format!("{name}-as65c816.s");
         let (actual, warnings) = build(&native, &read(dir, &native), &options);
         assert!(warnings.is_empty(), "{native}: {warnings:?}");
@@ -525,8 +525,8 @@ fn the_native_programs_with_their_toml_files_are_the_files_ld65_writes() {
 /// The layout of the banner (`banner.toml` and `banner.cfg`): the program at $2000, in three segments.
 fn banner_options() -> Options {
     let mut options = Options::default();
-    options.width_hints = false;
-    options.layout = Some(Layout {
+    options.checks.width_hints = false;
+    options.linking.layout = Some(Layout {
         areas: vec![Area {
             name: "MAIN".into(),
             start: 0x2000,
@@ -540,7 +540,7 @@ fn banner_options() -> Options {
         ],
         ..Default::default()
     });
-    options.bank_relative_labels = true;
+    options.linking.bank_relative_labels = true;
     options
 }
 
@@ -593,7 +593,7 @@ fn the_banner_is_the_same_program_in_three_dialects_and_prints_its_messages() {
     assert!(warnings.is_empty(), "{warnings:?}");
     // The native program is written without dots; with them it is the same program.
     let mut dotted = banner_options();
-    dotted.dotless = false;
+    dotted.language.dotless = false;
     let (from_dotted, warnings) = build(
         "banner-dotted.s",
         &as65c816::dialect::dotless_to_dotted(&native),
@@ -631,7 +631,7 @@ fn the_toolbox_example_builds_cleanly_and_its_unit_test_passes() {
     assert!(sink.iter().next().is_none(), "the program warns");
     // With the stand-in toolbox: the test block runs on the CPU model.
     let mut options = Options::default();
-    options.defines.push(("test_only".into(), 1));
+    options.inputs.defines.push(("test_only".into(), 1));
     let mut sink = Diagnostics::new();
     let assembly = assemble("toolbox-as65c816.s", &loader, &mut sink, &options);
     assert!(assembly.succeeded());

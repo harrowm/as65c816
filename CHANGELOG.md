@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **Library API change:** `Options` is grouped by concern: `options.language` (`dialect`, `arch`, `cpu`, `dotless`, `rom_directives`, `profile`), `options.inputs` (`defines`, `text_defines`, `objects`, `rom`), `options.linking` (`layout`, `object`, `auto_import`, `bank_relative_labels`) and `options.checks` (`width_hints`, `linear_widths`, `warn_unused`). The command line is unchanged.
+- Internals: the common lowerer asks the front end (`Frontend` hooks) instead of naming asar; `numeric.rs` owns how fractions become whole numbers; `lower/expansion.rs` shares argument splitting and the macro nesting limit (WLA-DX's "calls itself too deeply" is now "is nested more than 32 deep"); `dialects.rs` is a module directory.
+
 ## 0.5.0
 
 - ca65 dialect: a `.proc` or `.scope` that is never closed is an error, as in ca65. asar dialect: a `struct` never closed with `endstruct`, and a bare `namespace`, are errors, as in asar.

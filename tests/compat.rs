@@ -137,7 +137,7 @@ fn a_bare_brk_is_one_byte_before_the_65816_and_two_on_it() {
     assert_eq!(bytes(".p02\n brk #5\n"), [0x00, 0x05]);
     // The same through the command-line level.
     let mut options = Options::default();
-    options.cpu = m65c816_isa::level::CpuLevel::Nmos6502;
+    options.language.cpu = m65c816_isa::level::CpuLevel::Nmos6502;
     assert_eq!(build(" brk\n nop", &options).0, [0x00, 0xEA]);
 }
 
@@ -336,7 +336,7 @@ fn digits_in_a_literal_can_be_ignored() {
         [0xAD, 0x12, 0, 0xAF, 0x12, 0, 0, 0x9F, 0x34, 0, 0]
     );
     // As in ca65, sizing by value alone: all of these fit direct page.
-    let (out, errors) = with(source, |o| o.width_hints = false);
+    let (out, errors) = with(source, |o| o.checks.width_hints = false);
     assert!(errors.is_empty());
     assert_eq!(out, [0xA5, 0x12, 0xA5, 0x12, 0x95, 0x34]);
 }
@@ -357,8 +357,8 @@ fn bank_relative_labels_drop_the_bank_in_a_16_bit_operand() {
     let source = ".segment \"CODE\"\nlab: nop\n jmp lab\n lda lab\n lda f:lab\n jsl lab\n jml lab\n lda.l lab\n";
     let build_with = |relative: bool| {
         let mut options = Options::default();
-        options.layout = Some(layout.clone());
-        options.bank_relative_labels = relative;
+        options.linking.layout = Some(layout.clone());
+        options.linking.bank_relative_labels = relative;
         build(source, &options)
     };
     // Off (the default): a label above $FFFF needs the long forms (`jmp` becomes `jml`; `jsr` is
@@ -382,15 +382,15 @@ fn bank_relative_labels_drop_the_bank_in_a_16_bit_operand() {
     assert_eq!(out, relative);
     // A plain constant is not a label: it is sized by its value.
     let (out, errors) = with("c = $018000\n jmp c\n lda c", |o| {
-        o.bank_relative_labels = true;
+        o.linking.bank_relative_labels = true;
     });
     assert!(errors.is_empty());
     assert_eq!(out, [0x5C, 0, 0x80, 1, 0xAF, 0, 0x80, 1]);
     // `jsr` to a label that needs a bank byte is an error unless the bank is to be dropped.
     let jsr = ".segment \"CODE\"\nlab: nop\n jsr lab\n";
     let mut options = Options::default();
-    options.layout = Some(layout);
+    options.linking.layout = Some(layout);
     assert_eq!(build(jsr, &options).1, ["E0014"]);
-    options.bank_relative_labels = true;
+    options.linking.bank_relative_labels = true;
     assert_eq!(build(jsr, &options).0, [0xEA, 0x20, 0, 0x80]);
 }

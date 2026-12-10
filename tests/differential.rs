@@ -394,6 +394,6 @@ fn programs_with_labels_and_references_match_ca65() {
 /// ca65 follows `rep` and `sep` in the order they are written, and these programs rely on it.
 fn linear() -> Options {
     let mut options = Options::default();
-    options.linear_widths = true;
+    options.checks.linear_widths = true;
     options
 }

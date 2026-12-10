@@ -116,9 +116,9 @@ fn the_cpu_test_rom_matches_ca65_and_ld65() {
 
     let mut sink = Diagnostics::new();
     let mut options = Options::default();
-    options.layout = Some(lorom());
-    options.width_hints = false; // ca65 sizes by value,
-    options.bank_relative_labels = true; // and its linker drops the bank of a 16-bit operand
+    options.linking.layout = Some(lorom());
+    options.checks.width_hints = false; // ca65 sizes by value,
+    options.linking.bank_relative_labels = true; // and its linker drops the bank of a 16-bit operand
     let assembly = assemble(
         work.join("main.asm").to_str().unwrap(),
         &FsLoader::default(),

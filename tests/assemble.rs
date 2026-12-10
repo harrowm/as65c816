@@ -512,7 +512,7 @@ fn syntax_errors_stop_before_layout() {
 fn cpu_levels_refuse_instructions_they_lack() {
     let for_cpu = |cpu, source: &str| {
         let mut options = Options::default();
-        options.cpu = cpu;
+        options.language.cpu = cpu;
         let (assembly, diagnostics) = run(&[("main.s", source)], &options);
         (
             assembly.succeeded(),
@@ -690,7 +690,7 @@ fn random_bytes_disassemble_and_reassemble_identically() {
         // Random bytes are code that nothing goes to, with `xce` and `plp` anywhere: the widths
         // can only follow the order the disassembly was written in.
         let mut linear = Options::default();
-        linear.linear_widths = true;
+        linear.checks.linear_widths = true;
         let (assembly, sink) = run(&[("main.s", &text)], &linear);
         let errors: Vec<_> = sink.iter().map(|d| (d.code, &d.message)).collect();
         assert!(assembly.succeeded(), "round {round}: {errors:?}");

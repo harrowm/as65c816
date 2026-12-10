@@ -230,7 +230,7 @@ as65c816 build game.s --dialect ca65 --config layout.toml -o game.bin        # .
 
 # asar: directives without a dot; `lorom`/`hirom`... choose the map. (--asar is --dialect asar.)
 as65c816 build patch.asm --asar -o game.sfc
-#   to patch an existing ROM, use the library: Options::rom is the ROM, Assembly::rom the result
+#   to patch an existing ROM, use the library: Options::inputs.rom is the ROM, Assembly::rom the result
 
 # WLA-DX: .MEMORYMAP, sections, .SNESHEADER; the linked ROM, as wla-65816 + wlalink make it
 as65c816 build main.s --dialect wla -o game.sfc
@@ -268,7 +268,7 @@ linkfile's `[definitions]` being the `-D`s). Checked against the real tools on t
 (all 28 that the real tools accept build byte for byte; `tests/wla_corpus.rs` lists none as failing). See
 `docs/wla.md` and `examples/wla-snes/main.s`.
 
-`--asar` reads asar's language and patches a ROM the way asar does (`Options::rom` is the ROM to
+`--asar` reads asar's language and patches a ROM the way asar does (`Options::inputs.rom` is the ROM to
 patch; `Assembly::rom` is the result, and `build` writes it). Supported: directives without a dot,
 `!defines` (text, `#=` math, `?=`, `+=`), `if`/`elseif`/`else`, `while`, `for`, `macro` (including
 `...` arguments, `?labels` and `<...[n]>`), `function`s, `namespace`, `.sub` labels, `global`, `+`/`-`

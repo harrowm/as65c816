@@ -11,8 +11,8 @@ fn patch(source: &str, rom: Vec<u8>) -> Result<Vec<u8>, Vec<String>> {
     loader.insert("p.asm", source.as_bytes());
     let mut sink = Diagnostics::new();
     let mut options = Options::default();
-    options.dialect = as65c816::Dialect::Asar;
-    options.rom = Some(rom);
+    options.language.dialect = as65c816::Dialect::Asar;
+    options.inputs.rom = Some(rom);
     let assembly = assemble("p.asm", &loader, &mut sink, &options);
     let errors: Vec<String> = sink
         .iter()
@@ -234,8 +234,8 @@ fn patch_with_files(
     }
     let mut sink = Diagnostics::new();
     let mut options = Options::default();
-    options.dialect = as65c816::Dialect::Asar;
-    options.rom = Some(rom);
+    options.language.dialect = as65c816::Dialect::Asar;
+    options.inputs.rom = Some(rom);
     let assembly = assemble("p.asm", &loader, &mut sink, &options);
     let errors: Vec<String> = sink
         .iter()
