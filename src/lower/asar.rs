@@ -5,6 +5,9 @@
 
 use super::*;
 
+/// asar counts every nested statement (macro calls, loops, `:`-separated parts), not only macros.
+const ASAR_MAX_NESTING: usize = 64;
+
 /// The state of asar's dialect while reading: its `!defines`, macros, functions, namespaces,
 /// structs, tables and so on. (Native syntax leaves all of it as it starts.)
 pub(super) struct AsarState {
@@ -859,10 +862,10 @@ impl Lowerer<'_> {
         depth: usize,
     ) {
         let loc = self.line_loc(ctx.id, line);
-        if depth > 64 {
+        if depth > ASAR_MAX_NESTING {
             self.error(
                 "E0005",
-                "statements are nested more than 64 deep",
+                format!("statements are nested more than {ASAR_MAX_NESTING} deep"),
                 Some(loc),
             );
             return;

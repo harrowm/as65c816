@@ -44,59 +44,17 @@ impl Arg {
 /// `a, b, c` or `a b c`: split at the commas outside quotes and brackets; with no comma, at the
 /// spaces. (`marker + 2, "OK"` is two arguments, `HI "YO"` is two.)
 pub(super) fn split_call(text: &str) -> Vec<String> {
-    let text = text.trim();
-    if text.is_empty() {
-        return Vec::new();
-    }
-    let pieces = |sep: &dyn Fn(char) -> bool| {
-        let (mut out, mut cur) = (Vec::new(), String::new());
-        let (mut depth, mut quote) = (0i32, false);
-        for c in text.chars() {
-            match c {
-                '"' => {
-                    quote = !quote;
-                    cur.push(c);
-                }
-                '(' | '[' if !quote => {
-                    depth += 1;
-                    cur.push(c);
-                }
-                ')' | ']' if !quote => {
-                    depth -= 1;
-                    cur.push(c);
-                }
-                c if !quote && depth == 0 && sep(c) => {
-                    if !cur.trim().is_empty() {
-                        out.push(cur.trim().to_string());
-                    }
-                    cur.clear();
-                }
-                c => cur.push(c),
-            }
-        }
-        if !cur.trim().is_empty() {
-            out.push(cur.trim().to_string());
-        }
-        out
+    use super::expansion::{SplitRules, has_top_level, split_top_level};
+    const RULES: SplitRules = SplitRules {
+        single_quotes: false,
+        curly: false,
+        keep_empty: false,
     };
-    let by_comma = pieces(&|c| c == ',');
     // A comma at the top level means the arguments are separated by commas.
-    let has_comma = {
-        let (mut depth, mut quote) = (0i32, false);
-        text.chars().any(|c| {
-            match c {
-                '"' => quote = !quote,
-                '(' | '[' if !quote => depth += 1,
-                ')' | ']' if !quote => depth -= 1,
-                _ => {}
-            }
-            c == ',' && !quote && depth == 0
-        })
-    };
-    if has_comma {
-        by_comma
+    if has_top_level(text, |c| c == ',', RULES) {
+        split_top_level(text, |c| c == ',', RULES)
     } else {
-        pieces(&|c| c.is_whitespace())
+        split_top_level(text, char::is_whitespace, RULES)
     }
 }
 

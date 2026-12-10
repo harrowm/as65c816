@@ -26,6 +26,7 @@ use m65c816_isa::opcodes::{Mnemonic, Mode};
 mod asar;
 pub(crate) mod ca65;
 mod cond;
+mod expansion;
 mod frontend;
 mod shared;
 mod text;
@@ -776,9 +777,6 @@ struct Collect {
     /// `.repeat n, i`: the name that stands for the count so far.
     counter: Option<String>,
 }
-
-/// Macro expansions nested deeper than this are an error.
-const MAX_EXPANSION_DEPTH: usize = 32;
 
 struct Lowerer<'a> {
     /// What more than one front end keeps (see [`shared::SharedState`]).
@@ -1997,30 +1995,18 @@ impl Lowerer<'_> {
 
     /// Split macro arguments at top-level commas.
     fn split_args(text: &str) -> Vec<String> {
-        let text = text.trim();
-        if text.is_empty() {
-            return Vec::new();
-        }
-        let (mut args, mut current, mut depth, mut quote) =
-            (Vec::new(), String::new(), 0i32, None::<char>);
-        for c in text.chars() {
-            match (quote, c) {
-                (Some(q), c) if c == q => quote = None,
-                (Some(_), _) => {}
-                (None, '"' | '\'') => quote = Some(c),
-                (None, '(' | '[' | '{') => depth += 1,
-                (None, ')' | ']' | '}') => depth -= 1,
-                (None, ',') if depth == 0 => {
-                    args.push(Self::unbrace(&current));
-                    current.clear();
-                    continue;
-                }
-                _ => {}
-            }
-            current.push(c);
-        }
-        args.push(Self::unbrace(&current));
-        args
+        expansion::split_top_level(
+            text,
+            |c| c == ',',
+            expansion::SplitRules {
+                single_quotes: true,
+                curly: true,
+                keep_empty: true,
+            },
+        )
+        .iter()
+        .map(|a| Self::unbrace(a))
+        .collect()
     }
 
     /// An argument written `{...}`: the braces only keep it in one piece (ca65).
@@ -2110,8 +2096,12 @@ impl Lowerer<'_> {
 
     /// Parse `text` as a file of its own, and lower it in a fresh `@local` scope.
     fn expand(&mut self, label: &str, text: String, at: Loc) {
-        if self.expansion_depth >= MAX_EXPANSION_DEPTH {
-            self.error("E0005", format!("macros are nested more than {MAX_EXPANSION_DEPTH} deep (does `{label}` call itself?)"), Some(at));
+        if self.expansion_depth >= expansion::MAX_NESTING {
+            self.error(
+                "E0005",
+                expansion::too_deep(label, expansion::MAX_NESTING),
+                Some(at),
+            );
             return;
         }
         let (line, _) = self.files[at.file.0 as usize].line_col(at.range.start().into());

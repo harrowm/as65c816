@@ -78,7 +78,7 @@ fn data_directives_check_their_arguments() {
 fn a_macro_that_calls_itself_is_stopped() {
     let source = format!("{MAP}.MACRO m\nm\n.ENDM\n.SECTION \"s\" FORCE\nm\n.ENDS\n");
     let r = build(&source);
-    assert!(r.is_err_and(|e| e.iter().any(|m| m.contains("too deeply"))));
+    assert!(r.is_err_and(|e| e.iter().any(|m| m.contains("nested more than 32 deep"))));
 }
 
 #[test]
