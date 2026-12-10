@@ -279,10 +279,10 @@ pub fn parse_number(text: &str) -> Option<(i64, Option<u8>)> {
         return Some((i64::from_str_radix(digits, 2).ok()?, None));
     }
     if clean.contains('.') {
-        // A fractional number (asar does its math in floating point): as an integer, one that is
-        // not whole is at least 1 away from zero, so that it still counts as "not zero".
+        // A fractional number (asar does its math in floating point): as an integer, cut off. (A
+        // test that asks whether it is true looks at the fraction: `Lowerer::float_truth`.)
         let f: f64 = clean.parse().ok()?;
-        return Some((crate::numeric::away_from_zero(f), None));
+        return Some((crate::numeric::truncate(f), None));
     }
     Some((clean.parse().ok()?, None))
 }
@@ -587,6 +587,14 @@ pub fn float_operator(name: &str, left: f64, right: f64) -> Option<f64> {
         "&" => (l & r) as f64,
         "|" => (l | r) as f64,
         "^" => (l ^ r) as f64,
+        "==" => f64::from(left == right),
+        "!=" => f64::from(left != right),
+        "<" => f64::from(left < right),
+        ">" => f64::from(left > right),
+        "<=" => f64::from(left <= right),
+        ">=" => f64::from(left >= right),
+        "&&" => f64::from(left != 0.0 && right != 0.0),
+        "||" => f64::from(left != 0.0 || right != 0.0),
         _ => return None,
     };
     value.is_finite().then_some(value)
@@ -880,13 +888,12 @@ mod tests {
     }
 
     #[test]
-    fn fractional_numbers_keep_their_sign_and_are_never_zero() {
-        assert_eq!(parse_number("1.5"), Some((2, None)));
+    fn fractional_numbers_are_cut_toward_zero() {
+        assert_eq!(parse_number("1.5"), Some((1, None)));
         assert_eq!(parse_number("2.0"), Some((2, None)));
-        assert_eq!(parse_number("2.25"), Some((3, None)));
-        assert_eq!(parse_number("0.5"), Some((1, None)));
-        assert_eq!(parse_number("-1.5"), Some((-2, None)));
-        assert_eq!(parse_number("-0.5"), Some((-1, None)));
+        assert_eq!(parse_number("0.5"), Some((0, None)));
+        assert_eq!(parse_number("-1.5"), Some((-1, None)));
+        assert_eq!(parse_number("-0.5"), Some((0, None)));
         assert_eq!(parse_number("-3.0"), Some((-3, None)));
     }
 

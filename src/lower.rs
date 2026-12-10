@@ -577,7 +577,11 @@ fn lower_files(
         mute: 0,
         wla: wla::WlaState::default(),
         rules,
-        shared: shared::SharedState::default(),
+        shared: shared::SharedState {
+            // (asar's legacy default: each step of its math is cut to a whole number.)
+            math_round: true,
+            ..shared::SharedState::default()
+        },
         asar: asar::AsarState {
             macro_rest: Vec::new(),
             warn_stack: Vec::new(),

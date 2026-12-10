@@ -293,9 +293,8 @@ math pri on        ; or switch just the priorities on (and `math round off` for 
 ```
 
 Put `asar 1.90` at the top of a new patch, or use parentheses and it does not matter. Even with
-priorities on, `&`, `|` and `^` are one level, left to right (`6|1&3` is 3), as in asar. One known
-difference: a written decimal that is not whole (`db 4.5`) is rounded away from zero here, where asar
-cuts it toward zero; see the ignored test in `tests/asar_dialect.rs`.
+priorities on, `&`, `|` and `^` are one level, left to right (`6|1&3` is 3), as in asar. A decimal that is not whole is always cut toward zero (`db 4.5` is 4), as in asar; under `asar 1.90`
+an `if`, `while` or `select` still sees the fraction (`if 0.1` is true).
 
 asar's own test suite is the check (`tests/asar_corpus.rs`, run with `ASAR_TESTS_DIR` pointing at a
 checkout of asar): every test passes (94 of 94). Twenty-two of them are tests that expect an error

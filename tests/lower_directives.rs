@@ -194,6 +194,12 @@ fn a_string_in_wide_data_goes_through_the_character_table() {
 }
 
 /// Assemble `db <expr>` values in asar's dialect, with `data.bin` (10 bytes: 1..=10) beside it.
+/// As `values`, for a patch that says `asar 1.90` (nothing cut between operations).
+fn modern_values(list: &str, n: usize) -> Vec<u8> {
+    let source = format!("asar 1.90\nlorom\norg $8000\ndb {list}\n");
+    asar_rom(&source, &[])[..n].to_vec()
+}
+
 fn values(list: &str, n: usize) -> Vec<u8> {
     let source = format!("lorom\norg $8000\ndb {list}\n");
     let rom = asar_rom(&source, &[("data.bin", &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10])]);
@@ -293,14 +299,14 @@ fn asar_words_the_native_dialect_accepts_and_ignores() {
 
 #[test]
 fn power_and_decimal_sums_in_asar_expressions() {
-    assert_eq!(values("2**3, 3**2, 2**0", 3), [8, 9, 1]);
+    assert_eq!(modern_values("2**3, 3**2, 2**0", 3), [8, 9, 1]);
     // Math is done in floating point: a sum of decimals that comes out whole is that number.
     assert_eq!(
-        values("0.5+0.5, 1.5+1.5, 2.25*4, (0.1+0.2)*10, -(0.5+0.5)+3", 5),
+        modern_values("0.5+0.5, 1.5+1.5, 2.25*4, (0.1+0.2)*10, -(0.5+0.5)+3", 5),
         [1, 3, 9, 3, 2]
     );
     // One that does not is not zero, and keeps its sign.
-    assert_eq!(values("0.5+0.25 != 0, 0.1+0.1 > 0", 2), [1, 1]);
+    assert_eq!(modern_values("0.5+0.25 != 0, 0.1+0.1 > 0", 2), [1, 1]);
 }
 
 fn data(source: &str) -> Vec<u8> {

@@ -25,27 +25,15 @@ pub fn cut_toward_zero(f: f64) -> i64 {
     }
 }
 
-/// asar's rule for a result worked out in floating point. `from_function`: it came from a
-/// function such as `sin`; `has_decimal`: a decimal point was written in it.
-pub fn cut_asar(f: f64, from_function: bool, has_decimal: bool) -> i64 {
-    let near = f.round();
-    if (f - near).abs() < WHOLE && !from_function {
-        near as i64
-    } else if from_function || !has_decimal {
+/// asar's rule for a result worked out in floating point: cut toward zero, `from_function` (it came
+/// from a function such as `sin`) or not; a result that is whole give or take rounding error is
+/// that number, unless a function made it. (Checked against asar: `db 4.5` is 4, `-4.5` is -4.)
+pub fn cut_asar(f: f64, from_function: bool) -> i64 {
+    if from_function {
         truncate(f)
     } else {
-        away_from_zero(f)
+        cut_toward_zero(f)
     }
-}
-
-/// A fraction cut off and then one more away from zero (a whole number is left alone).
-pub fn away_from_zero(f: f64) -> i64 {
-    truncate(f)
-        + if f.fract() == 0.0 {
-            0
-        } else {
-            f.signum() as i64
-        }
 }
 
 #[cfg(test)]
@@ -63,21 +51,14 @@ mod tests {
     }
 
     #[test]
-    fn asar_pushes_a_written_decimal_away_from_zero_and_casts_the_rest() {
-        assert_eq!(cut_asar(1.5, false, true), 2);
-        assert_eq!(cut_asar(-1.5, false, true), -2);
-        assert_eq!(cut_asar(3.0, false, true), 3);
-        // A division of whole numbers (no decimal written) and a function are C casts.
-        assert_eq!(cut_asar(3.5, false, false), 3);
-        assert_eq!(cut_asar(0.7, true, true), 0);
+    fn asar_cuts_toward_zero_and_a_function_is_a_plain_cast() {
+        assert_eq!(cut_asar(1.5, false), 1);
+        assert_eq!(cut_asar(-1.5, false), -1);
+        assert_eq!(cut_asar(3.0, false), 3);
+        assert_eq!(cut_asar(0.7, true), 0);
         // A function's near-whole result is not rounded up.
-        assert_eq!(cut_asar(2.9999999999, true, false), 2);
-    }
-
-    #[test]
-    fn away_from_zero_leaves_whole_numbers_alone() {
-        assert_eq!(away_from_zero(2.0), 2);
-        assert_eq!(away_from_zero(0.1), 1);
-        assert_eq!(away_from_zero(-0.1), -1);
+        assert_eq!(cut_asar(2.9999999999, true), 2);
+        // A sum that is whole give or take rounding error is that whole number.
+        assert_eq!(cut_asar(0.1 + 0.2 + 0.7, false), 1);
     }
 }

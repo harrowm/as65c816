@@ -168,11 +168,21 @@ impl Lowerer<'_> {
                     frontend::for_dialect(self.cache.dialect).function_text(self, &name, &texts)
                 else {
                     // Something the evaluator knows, or a mistake it will report.
-                    let args = args
-                        .iter()
-                        .map(|a| self.expr(a, loc))
-                        .collect::<Option<Vec<_>>>()?;
-                    return Some(Expr::Func(name, args));
+                    let mut out = Vec::new();
+                    for (i, a) in args.iter().enumerate() {
+                        // `select(0.1, a, b)`: a fraction is true (see `float_truth`).
+                        let truth = (name == "select" && i == 0)
+                            .then(|| self.float_truth(a))
+                            .flatten();
+                        out.push(match truth {
+                            Some(t) => Expr::Num {
+                                value: i64::from(t),
+                                digits: None,
+                            },
+                            None => self.expr(a, loc)?,
+                        });
+                    }
+                    return Some(Expr::Func(name, out));
                 };
                 let parsed = self.cache.parse(&format!("db {body}"));
                 let syntax = parsed.syntax();
@@ -233,6 +243,19 @@ impl Lowerer<'_> {
             return self.float_tree(node, mode.truncate);
         }
         self.float_math_text(text)
+    }
+
+    /// Is this number true, when it is a fraction? asar casts a value to a whole number, but a test
+    /// (`if`, `while`, `select`) looks at the fraction once `math round` is off (`asar 1.90`): 0.1
+    /// is true there. (With `math round` on every step has already been cut to a whole number.)
+    pub(super) fn float_truth(&self, node: &SyntaxNode) -> Option<bool> {
+        if self.rules.native_float_math || self.math_mode().truncate {
+            return None;
+        }
+        if !has_decimal_point(&node.text().to_string()) {
+            return None;
+        }
+        self.float_math(node).map(|f| f != 0.0)
     }
 
     /// The same for asar, which does its arithmetic on the text of the expression, in its own
@@ -306,7 +329,14 @@ impl Lowerer<'_> {
                     BinOp::Xor => "^",
                     BinOp::Shl => "<<",
                     BinOp::Shr => ">>",
-                    _ => return None,
+                    BinOp::Eq => "==",
+                    BinOp::Ne => "!=",
+                    BinOp::Lt => "<",
+                    BinOp::Gt => ">",
+                    BinOp::Le => "<=",
+                    BinOp::Ge => ">=",
+                    BinOp::LAnd => "&&",
+                    BinOp::LOr => "||",
                 };
                 let mut operands = node.children();
                 let mut left = self.float_tree(&operands.next()?, truncate)?;
@@ -345,11 +375,7 @@ impl Lowerer<'_> {
                     // that number; any other is cut off toward zero (`round()` is there for more).
                     crate::numeric::cut_toward_zero(f)
                 } else {
-                    crate::numeric::cut_asar(
-                        f,
-                        crate::expr::calls_float_function(&text),
-                        has_decimal_point(&text),
-                    )
+                    crate::numeric::cut_asar(f, crate::expr::calls_float_function(&text))
                 };
                 return Some(Expr::Num {
                     value,

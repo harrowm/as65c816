@@ -33,6 +33,14 @@ fn bytes(source: &str, n: usize) -> Vec<u8> {
     rom
 }
 
+/// As `bytes`, for a patch that says `asar 1.90`: priorities on, and nothing cut between operations.
+fn modern(source: &str, n: usize) -> Vec<u8> {
+    let mut rom = asar(&format!("asar 1.90\nlorom\norg $008000\n{source}\n"))
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    rom.truncate(n);
+    rom
+}
+
 fn refused(source: &str, fragment: &str) {
     let errors = match asar(&format!("lorom\norg $008000\n{source}\n")) {
         Ok(_) => panic!("accepted: {source}"),
@@ -177,12 +185,12 @@ fn structs_and_their_sizes() {
 
 #[test]
 fn math_in_defines_is_done_in_floating_point() {
-    assert_eq!(bytes("!a #= (1.5+2.5)*2\ndb !a", 1), [8]);
-    assert_eq!(bytes("!a #= round(1.719, 2)*100\ndb !a", 1), [172]);
-    assert_eq!(bytes("!a #= floor(1.5)+ceil(1.2)\ndb !a", 1), [3]);
-    assert_eq!(bytes("!a #= round(2.5)\ndb !a", 1), [3]);
-    assert_eq!(bytes("db floor(1.5), ceil(1.2), round(1.5)", 3), [1, 2, 2]);
-    assert_eq!(bytes("db round(1.2345, 2)*100", 1), [123]);
+    assert_eq!(modern("!a #= (1.5+2.5)*2\ndb !a", 1), [8]);
+    assert_eq!(modern("!a #= round(1.719, 2)*100\ndb !a", 1), [172]);
+    assert_eq!(modern("!a #= floor(1.5)+ceil(1.2)\ndb !a", 1), [3]);
+    assert_eq!(modern("!a #= round(2.5)\ndb !a", 1), [3]);
+    assert_eq!(modern("db floor(1.5), ceil(1.2), round(1.5)", 3), [1, 2, 2]);
+    assert_eq!(modern("db round(1.2345, 2)*100", 1), [123]);
 }
 
 #[test]
@@ -291,7 +299,7 @@ fn table_file_mistakes_are_errors() {
 fn trig_and_log_functions_work_in_decimals() {
     // A table of sines from asar's own functions: a quarter turn in 4 steps, scaled to 100.
     let rom = with_files(
-        "lorom\norg $8000\n\
+        "asar 1.90\nlorom\norg $8000\n\
          for i = 0..5\n  db sin(!i*1.5707963/4)*100\nendfor\n\
          db cos(0)*7, atan(1)*4*10, log2(1024), log10(1000)+1, log(1), sqrt(81)\n",
         &[],
@@ -417,15 +425,15 @@ fn warnpc_and_autoclear_are_spellings_of_assert_and_autoclean() {
 #[test]
 fn floating_point_math_has_modulo_shifts_and_bit_operators() {
     // A decimal point puts the sum in floating point; the result is cut to a whole number.
-    assert_eq!(bytes("db 10.0%4", 1), [2]);
-    assert_eq!(bytes("db 7.0%2.0", 1), [1]);
-    assert_eq!(bytes("db 1.0<<3", 1), [8]);
-    assert_eq!(bytes("db 16.0>>2", 1), [4]);
-    assert_eq!(bytes("db 12.0&10", 1), [8]);
-    assert_eq!(bytes("db 12.0|3", 1), [15]);
-    assert_eq!(bytes("db 12.0^10", 1), [6]);
-    assert_eq!(bytes("db 9.0/2.0*2", 1), [9]);
-    assert_eq!(bytes("db 2.0**3", 1), [8]);
+    assert_eq!(modern("db 10.0%4", 1), [2]);
+    assert_eq!(modern("db 7.0%2.0", 1), [1]);
+    assert_eq!(modern("db 1.0<<3", 1), [8]);
+    assert_eq!(modern("db 16.0>>2", 1), [4]);
+    assert_eq!(modern("db 12.0&10", 1), [8]);
+    assert_eq!(modern("db 12.0|3", 1), [15]);
+    assert_eq!(modern("db 12.0^10", 1), [6]);
+    assert_eq!(modern("db 9.0/2.0*2", 1), [9]);
+    assert_eq!(modern("db 2.0**3", 1), [8]);
 }
 
 #[test]
@@ -437,14 +445,22 @@ fn floating_point_division_by_zero_and_negative_shifts_are_errors() {
 }
 
 #[test]
-fn division_is_done_in_floating_point_unless_math_round_is_on() {
-    // By default nothing is cut between operations: 7/2 is 3.5, and times 2 is 7. With
-    // `math round on` each operation gives a whole number, so 7/2 is 3 and the sum is 6.
-    assert_eq!(bytes("db 7/2*2", 1), [7]);
+fn division_is_cut_by_default_and_done_in_floating_point_after_asar_1_90() {
+    // From the real asar. By default (`math round` on) each operation gives a whole number: 7/2 is
+    // 3 and the sum is 6. With `asar 1.90`, or `math round off`, nothing is cut: 7/2*2 is 7.
+    assert_eq!(bytes("db 7/2*2", 1), [6]);
     assert_eq!(bytes("math round on\ndb 7/2*2", 1), [6]);
     assert_eq!(bytes("math round off\ndb 7/2*2", 1), [7]);
-    // Without a division there is nothing to work out in floating point.
-    assert_eq!(bytes("db 7*3-1", 1), [20]);
+    assert_eq!(modern("db 7/2*2", 1), [7]);
+    // The same for decimals: by default they are cut where they are written.
+    assert_eq!(
+        bytes("db (1.5+2.5)*2, 2.5*2.5, 1.5*2, 3/2", 4),
+        [6, 4, 2, 1]
+    );
+    assert_eq!(
+        modern("db (1.5+2.5)*2, 2.5*2.5, 1.5*2, 3/2", 4),
+        [8, 6, 3, 1]
+    );
 }
 
 #[test]
@@ -481,9 +497,6 @@ fn with_math_pri_on_fractions_follow_the_priorities_and_math_round() {
 }
 
 #[test]
-#[ignore = "known deviation: asar cuts a fraction toward zero in data (`db 4.5` is 4, `db 2.5*2.5` is 4 with \
-            `math round` on); we round a written decimal away from zero, which the asar corpus needs \
-            in some other context. Find that context, then make this pass."]
 fn a_fraction_is_cut_off_in_data_as_asar_does() {
     // From the real asar: `db 4.5` is 4, in each mode.
     assert_eq!(
@@ -493,4 +506,18 @@ fn a_fraction_is_cut_off_in_data_as_asar_does() {
         ),
         [4, 4, 4, 4, 6, 3]
     );
+}
+
+#[test]
+fn a_fraction_is_true_in_a_test_only_once_math_round_is_off() {
+    // From the real asar. Values are always cut (`db 4.5` is 4); `if` and `select` look at the
+    // fraction under `asar 1.90`, where 0.1 is true; with `math round` on it has become 0.
+    let legacy = bytes(
+        "db select(0.1,1,2)\nif 0.1\n db 7\nelse\n db 8\nendif\nif 0.1 == 0\n db 11\nelse\n db 12\nendif",
+        3,
+    );
+    assert_eq!(legacy, [2, 8, 11]);
+    let modern = asar("asar 1.90\nlorom\norg $008000\ndb select(0.1,1,2)\nif 0.1\n db 7\nelse\n db 8\nendif\nif 0.1 == 0\n db 11\nelse\n db 12\nendif\ndb 0.1+0.1, 1.9, -1.9, 4.5, 2.5*2.5")
+        .unwrap();
+    assert_eq!(&modern[..8], &[1, 7, 12, 0, 1, 0xff, 4, 6]);
 }

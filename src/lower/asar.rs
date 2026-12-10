@@ -309,6 +309,27 @@ impl Lowerer<'_> {
 
     /// The value of an expression written in text, which must be known now.
     pub(super) fn asar_eval(&mut self, ctx_id: FileId, line: usize, text: &str) -> Option<i64> {
+        let (node, loc) = self.asar_parse(ctx_id, line, text)?;
+        let expr = self.expr(&node, loc)?;
+        self.known_value(&expr, loc)
+    }
+
+    /// Is the expression true (`if`, `elseif`, `while`)? A fraction counts as true when asar's
+    /// `math round` is off; an expression that cannot be worked out is false.
+    fn asar_truth(&mut self, ctx_id: FileId, line: usize, text: &str) -> bool {
+        let Some((node, loc)) = self.asar_parse(ctx_id, line, text) else {
+            return false;
+        };
+        if let Some(truth) = self.float_truth(&node) {
+            return truth;
+        }
+        self.expr(&node, loc)
+            .and_then(|expr| self.known_value(&expr, loc))
+            .is_some_and(|v| v != 0)
+    }
+
+    /// The expression a statement's text is, as a syntax node.
+    fn asar_parse(&mut self, ctx_id: FileId, line: usize, text: &str) -> Option<(SyntaxNode, Loc)> {
         let loc = self.line_loc(ctx_id, line);
         let indexed = self.expand_struct_index(text);
         let text = indexed.as_deref().unwrap_or(text);
@@ -319,10 +340,8 @@ impl Lowerer<'_> {
             .descendants()
             .find(|n| n.kind() == SyntaxKind::Directive)?
             .children()
-            .next();
-        let node = node?;
-        let expr = self.expr(&node, loc)?;
-        self.known_value(&expr, loc)
+            .next()?;
+        Some((node, loc))
     }
 
     /// Carry out statements, in order.
@@ -444,7 +463,7 @@ impl Lowerer<'_> {
                 let truth = parent_active && {
                     self.flush(ctx, current);
                     let text = self.expand_defines(rest, 0);
-                    self.asar_eval(ctx.id, line, &text).is_some_and(|v| v != 0)
+                    self.asar_truth(ctx.id, line, &text)
                 };
                 ctx.conds.open(parent_active, truth);
             }
@@ -464,7 +483,7 @@ impl Lowerer<'_> {
                     } else {
                         self.flush(ctx, current);
                         let text = self.expand_defines(rest, 0);
-                        self.asar_eval(ctx.id, line, &text).is_some_and(|v| v != 0)
+                        self.asar_truth(ctx.id, line, &text)
                     }
                 };
                 ctx.conds.next_branch(|| truth, word == "else");
@@ -489,7 +508,7 @@ impl Lowerer<'_> {
         for _ in 0..65536 {
             self.flush(ctx, current);
             let text = self.expand_defines(cond, 0);
-            if self.asar_eval(ctx.id, line, &text).is_none_or(|v| v == 0) {
+            if !self.asar_truth(ctx.id, line, &text) {
                 return;
             }
             self.exec(ctx, body, current, depth + 1);
