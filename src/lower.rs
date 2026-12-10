@@ -1878,7 +1878,7 @@ impl Lowerer<'_> {
     /// The condition of an `.if` that is not known while reading (it names an address): the
     /// expression, to be decided by the assembler, if the dialect allows it.
     fn late_condition(&mut self, node: Option<&SyntaxNode>, loc: Loc) -> Option<Expr> {
-        if !self.cache.dialect.profile().late_conditionals {
+        if !self.cache.dialect.profile().placement.late_conditionals {
             return None;
         }
         let expr = self.expr(node?, loc)?;

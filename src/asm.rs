@@ -319,7 +319,7 @@ fn lay_out(
         cpu: options.cpu,
         width_hints: options.width_hints,
         bank_relative: options.bank_relative_labels,
-        linear_widths: options.linear_widths || options.profile().linear_widths,
+        linear_widths: options.linear_widths || options.profile().sizing.linear_widths,
         warn_unused: options.warn_unused,
         object: options.object,
         profile: options.profile(),
@@ -351,7 +351,7 @@ fn lay_out(
             label_block: pass.label_block.clone(),
         };
         free.len.resize(pass.free_count, 0);
-        if pass.profile.patch_rom && pass.free_count + pass.free_events.len() > 0 {
+        if pass.profile.placement.patch_rom && pass.free_count + pass.free_events.len() > 0 {
             let original = options.rom.as_deref().unwrap_or(&[]);
             let plan = crate::freespace::plan(original, &pass.free_events, &free.len);
             free.pos = plan.pos;
@@ -425,7 +425,7 @@ fn lay_out(
         }
         result.object = Some(object);
     }
-    if options.profile().patch_rom {
+    if options.profile().placement.patch_rom {
         result.rom = Some(std::mem::take(&mut last.rom));
     }
     // (The running cycle totals kept at each label are for `cycles()` only.)
@@ -667,7 +667,7 @@ impl<'a> Pass<'a> {
             grew: false,
             diags: Vec::new(),
             image: Image::new(),
-            pc: i64::from(profile.default_origin),
+            pc: i64::from(profile.placement.default_origin),
             widths: Vec::new(),
             labels: BTreeSet::new(),
             listing: Vec::new(),
@@ -695,7 +695,7 @@ impl<'a> Pass<'a> {
             block_banks: true,
             block_bytes: 0,
             label_block: HashMap::new(),
-            region_start: i64::from(profile.default_origin),
+            region_start: i64::from(profile.placement.default_origin),
             free_events: Vec::new(),
             free_len: Vec::new(),
             free_count: 0,
@@ -722,7 +722,7 @@ impl<'a> Pass<'a> {
             align_state: 1,
         };
         pass.widths = vec![(true, true); stmts.len()];
-        if profile.track_widths {
+        if profile.sizing.track_widths {
             let found = crate::widths::analyse(stmts, symbols_in, !linear_widths, cpu);
             pass.widths = found.before;
             if last {
@@ -1057,7 +1057,7 @@ impl<'a> Pass<'a> {
     fn eval(&mut self, expr: &Expr, loc: Loc) -> Option<(i64, bool)> {
         let mut unresolved = false;
         let funcs = |name: &str, args: &[i64]| self.rom_function(name, args);
-        let split = self.profile.labels_split_bank;
+        let split = self.profile.placement.labels_split_bank;
         let env = Env {
             symbols: &self.symbols,
             pc: self.label_pc(),
@@ -1086,7 +1086,7 @@ impl<'a> Pass<'a> {
 
     /// The program counter as a label sees it: with its bank kept apart, the address in the slot.
     fn label_pc(&self) -> i64 {
-        if self.profile.labels_split_bank {
+        if self.profile.placement.labels_split_bank {
             self.pc & 0xFFFF
         } else {
             self.pc
@@ -1132,7 +1132,7 @@ impl<'a> Pass<'a> {
         } else if self.sec.active() {
             self.emit_banked(bytes, loc);
             return;
-        } else if self.profile.patch_rom {
+        } else if self.profile.placement.patch_rom {
             advance += self.emit_patched(bytes, loc);
         } else if self.last
             && !self
@@ -1156,7 +1156,7 @@ impl<'a> Pass<'a> {
             });
         }
         self.pc += advance;
-        if self.profile.patch_rom && self.bank_check.is_none() {
+        if self.profile.placement.patch_rom && self.bank_check.is_none() {
             self.region_start = self.pc; // nothing to cross while the check is off
         }
     }
@@ -1168,7 +1168,7 @@ impl<'a> Pass<'a> {
                 if let Some((id, _)) = self.in_block {
                     self.label_block.insert(name.clone(), id);
                 }
-                if self.profile.labels_split_bank {
+                if self.profile.placement.labels_split_bank {
                     self.define(name, self.pc & 0xFFFF, loc);
                     let slot = self.sec.slot_span();
                     let base = i64::from(self.sec.slot_and_base().1);
@@ -1196,7 +1196,7 @@ impl<'a> Pass<'a> {
                 }
             }
             Item::Assign(name, expr) => {
-                if self.profile.labels_split_bank {
+                if self.profile.placement.labels_split_bank {
                     if expr.uses_pc() {
                         // `name = * + 2` is an address here, like a label.
                         let slot = self.sec.slot_span();
@@ -1354,7 +1354,7 @@ impl<'a> Pass<'a> {
     /// the one chosen is evaluated (and any mistake in it reported) for real.
     fn peek(&self, expr: &Expr) -> Option<(i64, bool)> {
         let funcs = |name: &str, args: &[i64]| self.rom_function(name, args);
-        let split = self.profile.labels_split_bank;
+        let split = self.profile.placement.labels_split_bank;
         let env = Env {
             symbols: &self.symbols,
             pc: self.label_pc(),
@@ -1385,7 +1385,7 @@ impl<'a> Pass<'a> {
         let Some((value, unresolved)) = self.peek(expr) else {
             return true;
         };
-        if self.profile.size_by_spelling {
+        if self.profile.sizing.size_by_spelling {
             return !expr.any_name(&|_| true)
                 && (0..=0xFF).contains(&value)
                 && expr.literal_digits().is_none_or(|d| d <= 2);
@@ -1436,7 +1436,7 @@ impl<'a> Pass<'a> {
                 self.pc += length as i64;
                 return;
             };
-            let value = if self.profile.labels_split_bank && field.width == 3 {
+            let value = if self.profile.placement.labels_split_bank && field.width == 3 {
                 value + label_banks::bank_to_add(&self.symbols, &field.expr)
             } else {
                 value
@@ -1448,7 +1448,7 @@ impl<'a> Pass<'a> {
                 FieldKind::Value => {
                     let fits = (-(1i64 << (bits - 1))..(1i64 << bits)).contains(&value);
                     // asar writes the low bytes of a value that is too big (and warns).
-                    if !fits && !unresolved && self.profile.oversize_is_error && !reloc {
+                    if !fits && !unresolved && self.profile.sizing.oversize_is_error && !reloc {
                         self.error(
                             "E0012",
                             format!("{value} does not fit in a {}-byte operand", field.width),
@@ -1496,7 +1496,7 @@ impl<'a> Pass<'a> {
                         0
                     } else {
                         let distance = if short_is_distance
-                            && self.profile.size_by_spelling
+                            && self.profile.sizing.size_by_spelling
                             && self.is_short(&field.expr)
                         {
                             value
@@ -1712,7 +1712,7 @@ impl<'a> Pass<'a> {
                         bytes.extend(std::iter::repeat_n(0u8, usize::from(width)));
                         continue;
                     }
-                    let wraps = self.profile.named_data_wraps && expr.any_name(&|_| true);
+                    let wraps = self.profile.sizing.named_data_wraps && expr.any_name(&|_| true);
                     if !unresolved && !wraps && !(min..=max).contains(&value) {
                         self.error(
                             "E0012",
@@ -1720,7 +1720,7 @@ impl<'a> Pass<'a> {
                             loc,
                         );
                     }
-                    let value = if self.profile.labels_split_bank && width == 3 {
+                    let value = if self.profile.placement.labels_split_bank && width == 3 {
                         value + label_banks::bank_to_add(&self.symbols, expr)
                     } else {
                         value
@@ -1847,7 +1847,7 @@ impl<'a> Pass<'a> {
 
     /// asar: the size class a name in an operand gives it.
     fn label_class(&self, expr: &Expr) -> Option<u8> {
-        if !self.profile.size_by_spelling || expr.literal_digits().is_some() {
+        if !self.profile.sizing.size_by_spelling || expr.literal_digits().is_some() {
             return None;
         }
         let mut names = Vec::new();
@@ -1869,11 +1869,15 @@ impl<'a> Pass<'a> {
             digits: expr.literal_digits().filter(|_| self.width_hints),
             bank_relative: self.bank_relative && expr.any_name(&|n| self.relocatable.contains(n)),
             fixed_class: self.address_class(expr).or(label_class),
-            prefer_abs: self.profile.size_by_spelling
+            prefer_abs: self.profile.sizing.size_by_spelling
                 && expr.literal_digits().is_none()
                 && label_class.is_none(),
-            code_bank: self.profile.size_by_spelling.then_some(self.pc >> 16),
-            wrap_negative: self.profile.negative_addresses_wrap,
+            code_bank: self
+                .profile
+                .sizing
+                .size_by_spelling
+                .then_some(self.pc >> 16),
+            wrap_negative: self.profile.operands.negative_addresses_wrap,
         }
     }
 
@@ -1881,7 +1885,7 @@ impl<'a> Pass<'a> {
     /// written with more than two digits, or is over 255, is 16 bits whatever M and X say.
     fn immediate_widths(&self, index: usize, instr: &Instr, chosen: &Chosen) -> (bool, bool) {
         let (mut m8, mut x8) = self.widths[index];
-        if self.profile.size_by_spelling
+        if self.profile.sizing.size_by_spelling
             && let Operand::Immediate(expr) = &instr.operand
         {
             // A number is as wide as it was written; anything with a name in it is 16 bits.
@@ -1900,7 +1904,7 @@ impl<'a> Pass<'a> {
                 _ => {}
             }
         }
-        if self.profile.suffix_sets_immediate
+        if self.profile.sizing.suffix_sets_immediate
             && let Some(force) = instr.suffix
             && matches!(instr.operand, Operand::Immediate(_))
         {
@@ -2053,7 +2057,7 @@ impl<'a> Pass<'a> {
             );
             return;
         }
-        if self.profile.size_by_spelling
+        if self.profile.sizing.size_by_spelling
             && chosen.mode == Mode::Immediate8
             && let Operand::Immediate(expr) = &instr.operand
             && expr.literal_digits().is_some_and(|d| d > 2)
@@ -2070,7 +2074,7 @@ impl<'a> Pass<'a> {
         // A long operand that holds an address: the label is its 16-bit address, so the bank is added.
         let operand = match &instr.operand {
             Operand::Plain { expr, .. }
-                if self.profile.labels_split_bank
+                if self.profile.placement.labels_split_bank
                     && m65c816_isa::opcodes::length(opcode, m8, x8) == 4 =>
             {
                 chosen.operand + label_banks::bank_to_add(&self.symbols, expr)
@@ -2082,7 +2086,7 @@ impl<'a> Pass<'a> {
             chosen.mode,
             if reloc.is_some() {
                 0
-            } else if self.profile.size_by_spelling
+            } else if self.profile.sizing.size_by_spelling
                 && matches!(chosen.mode, Mode::ImmediateM | Mode::ImmediateX)
                 && let Operand::Immediate(expr) = &instr.operand
                 && expr.any_name(&|_| true)
@@ -2262,7 +2266,7 @@ impl<'a> Pass<'a> {
                     }
                     if has(mn, Mode::Relative) || has(mn, Mode::RelativeLong) {
                         let (target, unresolved) = value_of(self, expr)?;
-                        if self.profile.per_literal_is_operand
+                        if self.profile.operands.per_literal_is_operand
                             && mn == Mnemonic::PER
                             && expr.literal_digits().is_some()
                         {
@@ -2280,7 +2284,7 @@ impl<'a> Pass<'a> {
                             };
                             return chosen(mode, 0, u8::from(long), true);
                         }
-                        if self.profile.literal_branch_is_displacement
+                        if self.profile.operands.literal_branch_is_displacement
                             && !expr.any_name(&|_| true)
                             && !expr.uses_pc()
                         {

@@ -30,12 +30,20 @@ fn a_dialect_gives_a_profile_and_options_can_replace_it() {
     let native = Dialect::Native.profile();
     let asar = Dialect::Asar.profile();
     assert_ne!(native, asar);
-    assert!(native.track_widths && !native.patch_rom && native.default_origin == 0);
-    assert!(asar.size_by_spelling && asar.patch_rom && asar.default_origin == 0x8000);
+    assert!(
+        native.sizing.track_widths
+            && !native.placement.patch_rom
+            && native.placement.default_origin == 0
+    );
+    assert!(
+        asar.sizing.size_by_spelling
+            && asar.placement.patch_rom
+            && asar.placement.default_origin == 0x8000
+    );
     let mut options = Options::default();
     assert_eq!(options.profile(), native);
     let mut changed = native;
-    changed.default_origin = 0x1234;
+    changed.placement.default_origin = 0x1234;
     options.profile = Some(changed);
     assert_eq!(options.profile(), changed);
 }
@@ -50,7 +58,7 @@ fn the_oversize_switch_decides_between_an_error_and_the_low_bytes() {
         "{errors:?}"
     );
     let mut profile = Dialect::Native.profile();
-    profile.oversize_is_error = false;
+    profile.sizing.oversize_is_error = false;
     options.profile = Some(profile);
     let (out, errors) = run(".arch spc700\n mov a,#$1234\n", &options);
     assert!(errors.is_empty(), "{errors:?}");
@@ -64,7 +72,7 @@ fn the_size_by_spelling_switch_makes_an_immediate_as_wide_as_it_is_written() {
     let (_, errors) = run(" lda #$1234\n", &options);
     assert!(!errors.is_empty());
     let mut profile = Dialect::Native.profile();
-    profile.size_by_spelling = true;
+    profile.sizing.size_by_spelling = true;
     options.profile = Some(profile);
     let (out, errors) = run(" lda #$1234\n", &options);
     assert!(errors.is_empty(), "{errors:?}");
@@ -75,7 +83,7 @@ fn the_size_by_spelling_switch_makes_an_immediate_as_wide_as_it_is_written() {
 fn the_default_origin_switch_moves_where_code_starts() {
     let mut options = Options::default();
     let mut profile = Dialect::Native.profile();
-    profile.default_origin = 0x8000;
+    profile.placement.default_origin = 0x8000;
     options.profile = Some(profile);
     let (out, errors) = run("start: jmp start\n", &options);
     assert!(errors.is_empty(), "{errors:?}");
@@ -94,11 +102,11 @@ fn linear_widths_follow_rep_and_sep_in_the_order_written() {
 
     let mut linear = Options::default();
     let mut profile = linear.dialect.profile();
-    profile.linear_widths = true;
+    profile.sizing.linear_widths = true;
     linear.profile = Some(profile);
     let (bytes, errors) = run(source, &linear);
     assert!(errors.is_empty(), "{errors:?}");
     assert_eq!(&bytes[bytes.len() - 3..], &[0xA9, 0x01, 0x00]);
-    assert!(Dialect::Wla.profile().linear_widths);
-    assert!(!Dialect::Native.profile().linear_widths);
+    assert!(Dialect::Wla.profile().sizing.linear_widths);
+    assert!(!Dialect::Native.profile().sizing.linear_widths);
 }
