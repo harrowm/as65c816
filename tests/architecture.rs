@@ -53,6 +53,16 @@ fn files(dir: &str, prefix: &str) -> Vec<String> {
 
 #[test]
 fn the_wla_front_end_does_not_use_asar_state() {
+    for file in files("src/lower/ca65", "")
+        .into_iter()
+        .chain(["src/lower/ca65.rs".to_string()])
+    {
+        let text = squeezed(&file);
+        assert!(
+            !text.contains("self.asar.") && !text.contains("self.wla."),
+            "{file} uses another front end's state"
+        );
+    }
     for file in files("src/lower", "wla") {
         let text = squeezed(&file);
         assert!(
@@ -154,7 +164,7 @@ fn front_ends_do_not_reach_into_each_other() {
 fn the_common_lowerer_does_not_grow() {
     // A ratchet: lower these when the file shrinks, never raise them. New language-specific code
     // belongs in a front end's file.
-    const LIMIT: usize = 2250;
+    const LIMIT: usize = 1800;
     let lines = source("src/lower.rs").lines().count();
     assert!(
         lines <= LIMIT,
