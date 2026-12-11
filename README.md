@@ -593,6 +593,14 @@ bytes, and `tests/examples.rs` keeps ours equal and runs them on a CPU model):
   `.enum`, `.concat`, `.sprintf` and `.strat`; asar uses a `table` file (so a string is plain text
   with the Apple II's high bit set), a `namespace`, a `struct` and defines inside strings.
 
+The same programs are also written in WLA-DX's and Merlin 32's syntax (`*-wla.s`, `*-merlin.s`; not
+`toolbox`), as showcases of each. They build with `--dialect wla` or `--dialect merlin` (no layout
+file: the WLA-DX ones carry a `.MEMORYMAP`, the Merlin ones an `ORG`), to the same bytes as the
+native versions: the real `wla-65816` with `wlalink` and the real `merlin32` give those bytes from the
+same files too, and `tests/examples_dialects.rs` keeps ours equal. The WLA-DX versions use `.ENUM`,
+`.MACRO`, `.FUNCTION`, `.REPEAT ... INDEX`, `sin()` and `.ASCIITABLE`; the Merlin ones use `DUM`,
+`MAC`, `LUP` and `]` variables, with the tables that need functions worked out beforehand.
+
 `examples/build-disk.sh` builds every program and puts them on a ProDOS disk image for an emulator
 as system files (`NAME.N.SYSTEM` native, `.A.` asar, `.C.` ca65); `examples/prodos.py` writes the
 volume, and `-i disk.po` adds them to a copy of a bootable disk.

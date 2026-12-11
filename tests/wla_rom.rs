@@ -811,3 +811,22 @@ fn a_dstruct_is_padded_to_the_size_of_its_struct() {
         &[1, 2, 3, 0, 0, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0, 9]
     );
 }
+
+#[test]
+fn a_plus_label_does_not_end_the_scope_of_the_local_labels_before_it() {
+    // Real wla-65816/wlalink: `bne _r` finds the `_r` above the `+`.
+    let r = rom(
+        ".BANK 0 SLOT 0\n.ORG 0\n.SECTION \"a\" FORCE\n_r:\n nop\n beq +\n nop\n+\n inx\n bne _r\n.ENDS\n",
+    );
+    assert_eq!(&r[..7], &[0xEA, 0xF0, 0x01, 0xEA, 0xE8, 0xD0, 0xF9]);
+}
+
+#[test]
+fn the_same_local_label_twice_in_a_section_is_a_mistake() {
+    // Real wla-65816: `_x` belongs to the section, not to the label above it.
+    let e = build(&format!(
+        "{MAP}.BANK 0 SLOT 0\n.ORG 0\n.SECTION \"a\" FORCE\nA1:\n nop\n_x:\n bne _x\nA2:\n nop\n_x:\n bne _x\n.ENDS\n"
+    ))
+    .unwrap_err();
+    assert!(e.iter().any(|m| m.contains("already defined")), "{e:?}");
+}

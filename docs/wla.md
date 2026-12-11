@@ -34,3 +34,5 @@ the file's order. Checked byte for byte against the real `wla-65816` and `wlalin
   `.LIBRARY` is not a directive of WLA-DX 10.8, so there is nothing to support.
 * The `window`, `bitwindow`, `keep` and `span` rules of `[sections]`; other CPUs.
 * Floating point is worked out at assembly time, with fractions cut toward zero as the real tools do.
+
+Five showcase programs are in `examples/*/*-wla.s` (see the README).
