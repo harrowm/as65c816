@@ -1285,3 +1285,23 @@ fn count_and_value(args: &str) -> Vec<String> {
     }
     parts
 }
+
+#[cfg(test)]
+mod label_end_tests {
+    use super::label_end;
+
+    #[test]
+    fn a_leading_label_ends_at_its_colon() {
+        assert_eq!(label_end("abc: nop"), Some(3));
+        assert_eq!(label_end("a_b@c: x"), Some(5));
+        assert_eq!(label_end("_x:"), Some(2));
+        assert_eq!(label_end("A1:"), Some(2));
+        // Not labels: no colon, a space first, a digit first, nothing before the colon.
+        assert_eq!(label_end("abc nop"), None);
+        assert_eq!(label_end("ab cd:"), None);
+        assert_eq!(label_end("1a:"), None);
+        assert_eq!(label_end(": nop"), None);
+        assert_eq!(label_end(""), None);
+        assert_eq!(label_end("a-b:"), None);
+    }
+}
