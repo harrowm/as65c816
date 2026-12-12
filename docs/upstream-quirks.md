@@ -50,6 +50,60 @@ only file that changes for A-1, A-2 and A-4.
 
 ---
 
+### Asar 2.0: what it changes for our `asar` dialect (to come back to)
+
+Status checked 2026-12-12. There is **no 2.0 release on GitHub**: the latest release and tag is
+v1.91 (2024-03-13), the default branch is `asar_19`, and `docs/src/changelog.md` on `asar_2_beta`
+says `Release: ???`. The beta (`2.0.0pre`, commit `baee8a4`, last pushed 2026-10-27) was built at
+`scratchpad/asar2build` and each row below was run on it. Re-check for a tagged release before
+starting; the beta's rules may still move.
+
+Our `asar` dialect follows 1.91 and still works. The plan is a separate 2.0 mode next to it, not a
+change to it, because some results differ.
+
+**Features we do not support yet**
+
+| 2.0 feature | Beta | Ours |
+|---|---|---|
+| `;[[ ... ]]` multi-line comments | works | error (`unexpected text at the end of the line`) |
+| Nested macro definitions (a macro defined inside a macro) | in the changelog; my one test failed on the beta too, so the syntax needs checking | `unknown macro` |
+| `freespace_settings` (default options for later freespaces) | works | unknown instruction |
+| `lda a` (a label called `a`) | `Ebad_addr_mode`: it is the A addressing mode | "undefined symbol `a`" (different message) |
+| `--error-limit`, `--full-error-stack` | new options | not implemented |
+| Freespace options: no RATS tag, search in a bank or part of the ROM; the 125-block limit is gone | new | not checked, probably missing |
+| Clearer "invalid instruction" errors (tells you which addressing mode does not exist) | new | not matched |
+| `autoclean` with more instructions (`autoclean cmp label,x`) | new | not checked |
+| Better branch handling: wrap-around at bank borders accepted, some bad branches now rejected | new | not checked |
+| UTF-8 source files, in tables and math | new | not checked |
+
+**Where 2.0 gives a different result**
+
+- `if` is a normal expression: parentheses, string `==`, C precedence for `&&`/`||`, chained
+  comparisons (table above, A-1 to A-4).
+- Math: `db 1+2*3` is 9 on 1.91 (left to right, with a deprecation warning) and **7** on 2.0.
+  Spaces in math (`db 1 + 2 * 3`) are an error on 1.91 (`Eunknown_command`) and fine on 2.0. We
+  give 9 and also accept the spaces, so on 1.91 we are too lenient.
+- Asar no longer strips white space from defines, so define text can differ.
+- `org $xxxxxx : db $00` used to grow the ROM now lets the freespace finder use the new space.
+- In `norom`, `base` no longer gives bank-cross errors.
+- Removed (deprecated in 1.90 or earlier): `rep`, `table` (assign characters directly),
+  `spc700-inline`/`spc700-raw`, `warnpc` (use `assert pc() <= ...`), `if !cond` (`not()`),
+  single-line `if` without `: endif`, `fastrom`, `header`, xkas compatibility mode, numeric warning
+  and error IDs, `JMP.l`, `#` before numbers in `db`/`dw`, `;@command`, `freespace fixed`,
+  `freecode $ff` (use `freespacebyte`), `incbin file:0-F` and `incbin ... -> target`, `if a = b`,
+  quoted names in `sizeof("s")`, redefining a function, `math round`/`math pri`, Windows `\` paths,
+  non-UTF-8 files, `<math>` variadics (use `<...[math]>`), `startpos`.
+
+**Already supported (added in 1.90):** `for` loops, `endwhile`, `pushns`/`pullns`, `pc()` and
+`realbase()`, `freespacebyte`, `spcblock`, `<...[math]>`, `not()`, a struct used as a label.
+
+**Suggested order when we come back:** (1) multi-line comments, `freespace_settings`, the `lda a`
+error, and the condition and math rules; (2) nested macros and the freespace options; (3) the
+removed features become errors in the 2.0 mode. The condition rules are all in
+`src/lower/asar/conditions.rs`.
+
+---
+
 ## WLA-DX v10.8 (`wla-65816`, `wlalink`)
 
 ### W-1 `_local` labels belong to the section, not to the label before them
