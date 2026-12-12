@@ -9,13 +9,16 @@
 #                                      sin()), built with FOLDER.toml, and called CUBE.SIN.SYSTEM
 #   NAME-asar.asm                      built by this assembler in asar's dialect (`--asar`)
 #   NAME-ca65.s      with NAME.cfg     built by ca65 + ld65, if they are installed
-# (The three dialects of an example assemble to the same bytes, so any of them runs the same;
-# having all of them on the disk lets you check that on the machine.)
+#   NAME-wla.s                         built by this assembler in WLA-DX's dialect (`--dialect wla`)
+#   NAME-merlin.s                      built by this assembler in Merlin 32's dialect (`--dialect merlin`)
+# (The dialects of an example assemble to the same bytes, so any of them runs the same;
+# having all of them on the disk lets you check that on the machine. The WLA-DX ROM is padded out
+# to its bank size; it is cut to the size of the Merlin program when there is one.)
 #
 # Each program is a ProDOS 8 system file (type $FF, a name ending `.SYSTEM`, loaded and started at
 # $2000), so GS/OS and ProDOS 8 launch it: double-click it in the Finder, or choose it in a program
 # selector, or `-CUBE.N.SYSTEM` from BASIC. The name is the program's, then the dialect (N native, A asar,
-# C ca65): CUBE.N.SYSTEM. The programs end by asking ProDOS 8 to QUIT, back to whatever started them.
+# C ca65, W WLA-DX, M Merlin): CUBE.N.SYSTEM. The programs end by asking ProDOS 8 to QUIT, back to whatever started them.
 # `-i` adds the programs to a copy of a disk you already have (a ProDOS or GS/OS system disk) so the
 # result can be started directly; without it the volume is blank and not bootable: start the emulator
 # from your system disk and mount this one as a second drive.
@@ -89,6 +92,19 @@ for dir in "$here"/*/; do
   for src in "$dir"/*-asar.asm; do
     if "$asm" build "$src" --no-project --asar -o "$work/$folder-asar.bin" 2>"$work/err"; then
       from_2000 "$work/$folder-asar.bin"; add "$folder" A "$work/$folder-asar.bin"
+    else echo "  FAILED: $(basename "$src")"; head -5 "$work/err" | sed 's/^/    /'; fi
+  done
+  merlin_size=0
+  for src in "$dir"/*-merlin.s; do
+    if "$asm" build "$src" --no-project --dialect merlin -o "$work/$folder-merlin.bin" 2>"$work/err"; then
+      merlin_size=$(wc -c <"$work/$folder-merlin.bin")
+      from_2000 "$work/$folder-merlin.bin"; add "$folder" M "$work/$folder-merlin.bin"
+    else echo "  FAILED: $(basename "$src")"; head -5 "$work/err" | sed 's/^/    /'; fi
+  done
+  for src in "$dir"/*-wla.s; do
+    if "$asm" build "$src" --no-project --dialect wla -o "$work/$folder-wla.bin" 2>"$work/err"; then
+      [ "$merlin_size" -gt 0 ] && { head -c "$merlin_size" "$work/$folder-wla.bin" >"$work/$folder-wla.cut" && mv "$work/$folder-wla.cut" "$work/$folder-wla.bin"; }
+      from_2000 "$work/$folder-wla.bin"; add "$folder" W "$work/$folder-wla.bin"
     else echo "  FAILED: $(basename "$src")"; head -5 "$work/err" | sed 's/^/    /'; fi
   done
   for src in "$dir"/*-ca65.s; do
