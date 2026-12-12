@@ -14,6 +14,8 @@ banner/banner-ca65.s: 7ebb4e0faf905ffa 104 bytes
 banner/banner-merlin.s: 7ebb4e0faf905ffa 104 bytes
 banner/banner-wla.s: 5150c93715200dba 1024 bytes
 rainbow/rainbow-as65c816.s: 64d47668b72fccd7 1587 bytes
+rainbow/rainbow-asar.asm: 2ac1b299448b4cd7 9779 bytes
+rainbow/rainbow-ca65.s: 64d47668b72fccd7 1587 bytes
 rainbow/rainbow-merlin.s: 64d47668b72fccd7 1587 bytes
 rainbow/rainbow-wla.s: d3044c808d2736c5 2048 bytes
 rotozoom/rotozoom-as65c816.s: 2c010fc21486a1d7 1613 bytes

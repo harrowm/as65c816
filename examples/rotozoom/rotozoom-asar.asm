@@ -485,7 +485,7 @@ for i = 0..256
 endfor
 
 ; A colour wheel of 32 steps ($0RGB): each channel is a ramp up, a plateau and a ramp down.
-function channel(phase) = clamp((abs(phase % 192 - 96)-32)*15/32, 0, 15)
+function channel(phase) = clamp((max(phase%192-96,96-phase%192)-32)*15/32,0,15)
 
 RainbowLUT:
         for h = 0..32
@@ -495,7 +495,7 @@ RainbowLUT:
 ; The colour of a grid cell by (column + row), then the 8x8 font and the two lines of text.
 GridColour:
         for i = 0..15
-                db 1+(!i % 14)
+                db 1+(!i%14)
         endfor
 
 Font:   db %00000000,%00000000,%00000000,%00000000,%00000000,%00000000,%00000000,%00000000 ; (blank)

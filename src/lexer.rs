@@ -139,14 +139,52 @@ pub struct Token<'a> {
 }
 
 /// Split `source` into tokens.
+///
+/// `%` starts a binary number, and it is also the modulo operator. When it follows an operand with
+/// no space between (`5%14`, `)%2`, `n%192`) it is the operator, and what follows is a decimal number
+/// (the lexer alone would take `%1` as a binary number and then `4` as another).
 pub fn lex(source: &str) -> Vec<Token<'_>> {
-    Tok::lexer(source)
-        .spanned()
-        .map(|(result, span)| Token {
-            kind: result.map_or(SyntaxKind::Error, SyntaxKind::from),
+    let mut out: Vec<Token<'_>> = Vec::new();
+    let mut previous: Option<(SyntaxKind, usize)> = None; // kind and end of the last token
+    let mut skip_to = 0;
+    for (result, span) in Tok::lexer(source).spanned() {
+        if span.start < skip_to {
+            continue;
+        }
+        let kind = result.map_or(SyntaxKind::Error, SyntaxKind::from);
+        let after_operand = previous.is_some_and(|(k, end)| {
+            end == span.start
+                && matches!(
+                    k,
+                    SyntaxKind::Number
+                        | SyntaxKind::Ident
+                        | SyntaxKind::RParen
+                        | SyntaxKind::RBracket
+                )
+        });
+        if kind == SyntaxKind::Number && source[span.clone()].starts_with('%') && after_operand {
+            let digits_end = source[span.start + 1..]
+                .find(|c: char| !(c.is_ascii_digit() || c == '_'))
+                .map_or(source.len(), |n| span.start + 1 + n);
+            out.push(Token {
+                kind: SyntaxKind::Percent,
+                text: &source[span.start..span.start + 1],
+            });
+            out.push(Token {
+                kind: SyntaxKind::Number,
+                text: &source[span.start + 1..digits_end],
+            });
+            skip_to = digits_end;
+            previous = Some((SyntaxKind::Number, digits_end));
+            continue;
+        }
+        previous = Some((kind, span.end));
+        out.push(Token {
+            kind,
             text: &source[span],
-        })
-        .collect()
+        });
+    }
+    out
 }
 
 #[cfg(test)]
@@ -156,6 +194,16 @@ mod tests {
 
     fn kinds(source: &str) -> Vec<SyntaxKind> {
         lex(source).into_iter().map(|t| t.kind).collect()
+    }
+
+    #[test]
+    fn a_percent_after_an_operand_is_modulo() {
+        assert_eq!(kinds("5%14"), [Number, Percent, Number]);
+        assert_eq!(lex("5%14")[2].text, "14");
+        assert_eq!(kinds("n%192"), [Ident, Percent, Number]);
+        assert_eq!(kinds(")%2"), [RParen, Percent, Number]);
+        assert_eq!(kinds("lda %101"), [Ident, Whitespace, Number]);
+        assert_eq!(kinds("1,%101"), [Number, Comma, Number]);
     }
 
     #[test]

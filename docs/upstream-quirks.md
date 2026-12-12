@@ -33,6 +33,17 @@ already reported and already fixed in 2.0, so there is nothing to file; our `asa
 | A-4 | `&&` and `\|\|` share one rank and stop at the first term that decides; `0 && 0 \|\| 1` is false; `2 > 1 == 1` is "Broken if command" | Part of #62 / the 2.0 expression rewrite | Changed: C's order (`0 && 0 \|\| 1` is true, `1 \|\| 0 && 0` is true, chained comparison allowed) |
 | A-5 | Macro text with `<` and `>` inside a string, as in `assert 0 <= 1, "Well, 1 > 0, but..."`, is read as a parameter: "Invalid macro parameter name" | Yes: [#327](https://github.com/RPGHacker/asar/issues/327) (open; the fix is commit `66d9fbe`, in the 2.0 branch) | Fixed: assembles |
 
+Found while giving `rainbow` an asar version (our own leniency, not asar bugs; 1.91 and the 2.0 beta
+both behave this way):
+- asar has **no `abs()`** (`Function 'abs' wasn't found`; it is only an example in the 2.0 manual
+  built from `select`/`less`). Our dialect accepted it. Use `max(x,-x)`.
+- 1.91 allows **no spaces in math** (`db 1 + 2 * 3` is `Eunknown_command`; also inside a `function`
+  body or a `for` body). We accept them, so a file that builds with us can fail on 1.91.
+- An immediate that comes from a macro argument or a define is **8-bit if the value fits in a
+  byte**, whatever the register width (`adc #<centre>` with 160 is `69 A0`, not `69 A0 00`): write
+  `adc.w`. A value from a function call (`cpx #sizeof(Msg)`) is the other way, 16-bit: write `cpx.b`.
+- We lexed `5%14` as `5`, binary `%1`, `4`; fixed (a `%` right after an operand is modulo).
+
 Not bugs; retracted from the first version of this list:
 - `\"` is not an escape in asar (a quote is written `""`), so the "escaped quote" case was our mistake.
   Request for more escapes (`\n`, `\t`, `\<`) is [#191](https://github.com/RPGHacker/asar/issues/191) (open).

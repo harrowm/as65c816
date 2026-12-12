@@ -1,5 +1,5 @@
-//! The WLA-DX and Merlin 32 versions of the examples: each assembles to the bytes of the native
-//! program. (The real `wla-65816`, `wlalink` and `merlin32` were checked to give the same bytes
+//! The asar, WLA-DX and Merlin 32 versions of the examples: each assembles to the bytes of the native
+//! program. (The real `asar`, `wla-65816`, `wlalink` and `merlin32` were checked to give the same bytes
 //! from the same files; this keeps our readers equal to them.)
 
 use assert_cmd::Command;
@@ -42,7 +42,7 @@ fn example(folder: &str, file: &str) -> PathBuf {
 /// it (the native one may start with the direct page's zeros) and nothing after; the WLA-DX ROM is
 /// the program padded out to the size of its bank.
 #[test]
-fn the_wla_and_merlin_examples_are_the_native_program() {
+fn the_asar_wla_and_merlin_examples_are_the_native_program() {
     for (folder, stem) in [
         ("banner", "banner"),
         ("rainbow", "rainbow"),
@@ -66,6 +66,9 @@ fn the_wla_and_merlin_examples_are_the_native_program() {
             None,
         );
         assert!(native.ends_with(&merlin), "{stem}: Merlin differs");
+        let asar = example(folder, &format!("{stem}-asar.asm"));
+        let asar = build(&asar, Some("asar"), None);
+        assert!(asar.ends_with(&merlin), "{stem}: asar differs");
         assert!(wla.starts_with(&merlin), "{stem}: WLA-DX differs");
         assert!(
             wla[merlin.len()..].iter().all(|b| *b == 0),

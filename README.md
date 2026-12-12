@@ -593,8 +593,8 @@ bytes, and `tests/examples.rs` keeps ours equal and runs them on a CPU model):
   `.enum`, `.concat`, `.sprintf` and `.strat`; asar uses a `table` file (so a string is plain text
   with the Apple II's high bit set), a `namespace`, a `struct` and defines inside strings.
 
-The same programs are also written in WLA-DX's and Merlin 32's syntax (`*-wla.s`, `*-merlin.s`; not
-`toolbox`), as showcases of each. They build with `--dialect wla` or `--dialect merlin` (no layout
+The same programs are also written in asar's, ca65's, WLA-DX's and Merlin 32's syntax (`*-asar.asm`,
+`*-ca65.s`, `*-wla.s`, `*-merlin.s`; not `toolbox`), as showcases of each. They build with `--dialect wla` or `--dialect merlin` (no layout
 file: the WLA-DX ones carry a `.MEMORYMAP`, the Merlin ones an `ORG`), to the same bytes as the
 native versions: the real `wla-65816` with `wlalink` and the real `merlin32` give those bytes from the
 same files too, and `tests/examples_dialects.rs` keeps ours equal. The WLA-DX versions use `.ENUM`,
