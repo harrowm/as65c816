@@ -244,7 +244,8 @@ fn place_followers(
             };
             let Some(tp) = placed[t] else { continue };
             progress = true;
-            let org = tp.org + sections[t].size;
+            // (`AFTER "x" OFFSET n` leaves n bytes between the two.)
+            let org = tp.org + sections[t].size + if s.align == 0 { s.offset } else { 0 };
             let slot_start = map.slot(tp.slot).map_or(0, |sl| sl.start);
             let bank_size = map.bank_sizes[tp.bank as usize];
             let want = Want {
@@ -471,6 +472,17 @@ mod tests {
         assert_eq!(at(&placed, 3), (0, 0)); // priority first: bytes 0-2
         assert_eq!(at(&placed, 2), (0, 0x14)); // too big for the gap before A: after it
         assert_eq!(at(&placed, 1), (0, 3)); // the small one fills the gap
+    }
+
+    #[test]
+    fn alignment_with_an_offset_past_the_offset_goes_to_the_next_multiple() {
+        let mut b = sec("B", 1, Kind::Free);
+        b.align = 256;
+        b.offset = 32;
+        let filler = sec("F", 270, Kind::Free);
+        let placed = place(&map(), &[b, filler]).unwrap();
+        assert_eq!(at(&placed, 1), (0, 0));
+        assert_eq!(at(&placed, 0), (0, 256 + 32));
     }
 
     #[test]

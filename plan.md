@@ -19,9 +19,9 @@ server cover the 65816; SPC700 and Super FX are assembled as well.
 3. **Mutation sweep** on GitHub Actions only (never locally: it overloads the machine). The first
    partial sweep missed 556 mutants; the later code (front-end hooks, asar conditions, fixpoint,
    fuzz) has not been swept.
-4. **Native syntax:** `.warn` and `.print` are accepted and ignored.
-5. **WLA-DX:** object and library files written to disk, `.LIBRARY`, linker scripts beyond what the
-   corpus uses.
+4. ~~Native `.warn` and `.print`~~ done.
+5. ~~WLA-DX link files~~ done (`--linkfile`, libraries, sections, `-d`). Binary `.o`/`.lib` files are
+   not done; `.LIBRARY` is not a real directive.
 
 ## Parked (wanted, not started)
 

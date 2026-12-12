@@ -784,3 +784,49 @@ fn an_elif_chain_on_an_address_takes_the_first_branch_that_holds() {
     assert_eq!(r[0x8000], 4);
     assert_eq!(&r[0x10000..0x10004], &[4, 4, 3, 0]);
 }
+
+#[test]
+fn a_local_label_belongs_to_its_section() {
+    // Real wla-65816/wlalink: the same `_x` in two sections is two labels.
+    let r = rom(
+        ".BANK 0 SLOT 0\n.ORG 0\n.SECTION \"a\" FORCE\n_x: .db 1\n bra _x\n.ENDS\n.SECTION \"b\" FREE\n_x: .db 2\n bra _x\n.ENDS\n",
+    );
+    assert_eq!(&r[..6], &[1, 0x80, 0xFD, 2, 0x80, 0xFD]);
+}
+
+#[test]
+fn semisuperfree_takes_its_banks_list() {
+    let r = rom(".SECTION \"sf\" SEMISUPERFREE BANKS 1\n.db $77\n.ENDS\n");
+    assert_eq!((r[0], r[0x8000]), (0, 0x77));
+}
+
+#[test]
+fn a_dstruct_is_padded_to_the_size_of_its_struct() {
+    // Real wla-65816/wlalink: SIZE 8 pads each instance, and omitted members are zeros.
+    let r = rom(
+        ".BANK 0 SLOT 0\n.ORG 0\n.STRUCT P SIZE 8\na db\nmm dw\n.ENDST\n.STRUCT Q\na db\n.ENDST\n.SECTION \"m\" FORCE\n.DSTRUCT p1 INSTANCEOF P VALUES\na .db 1\nmm .dw $0302\n.ENDST\n.DSTRUCT p2 INSTANCEOF P VALUES\nmm .dw $0504\n.ENDST\n.DSTRUCT q1 INSTANCEOF Q VALUES\na .db 9\n.ENDST\n.ENDS\n",
+    );
+    assert_eq!(
+        &r[..17],
+        &[1, 2, 3, 0, 0, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0, 9]
+    );
+}
+
+#[test]
+fn a_plus_label_does_not_end_the_scope_of_the_local_labels_before_it() {
+    // Real wla-65816/wlalink: `bne _r` finds the `_r` above the `+`.
+    let r = rom(
+        ".BANK 0 SLOT 0\n.ORG 0\n.SECTION \"a\" FORCE\n_r:\n nop\n beq +\n nop\n+\n inx\n bne _r\n.ENDS\n",
+    );
+    assert_eq!(&r[..7], &[0xEA, 0xF0, 0x01, 0xEA, 0xE8, 0xD0, 0xF9]);
+}
+
+#[test]
+fn the_same_local_label_twice_in_a_section_is_a_mistake() {
+    // Real wla-65816: `_x` belongs to the section, not to the label above it.
+    let e = build(&format!(
+        "{MAP}.BANK 0 SLOT 0\n.ORG 0\n.SECTION \"a\" FORCE\nA1:\n nop\n_x:\n bne _x\nA2:\n nop\n_x:\n bne _x\n.ENDS\n"
+    ))
+    .unwrap_err();
+    assert!(e.iter().any(|m| m.contains("already defined")), "{e:?}");
+}

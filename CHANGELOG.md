@@ -1,5 +1,27 @@
 # Changelog
 
+## Unreleased
+
+* **Dialects refuse what is not theirs.** asar no longer takes `abs()`, `pow()`, `sign()`, the `<`, `>`
+  and `^` operators, `ina`/`blt`-style aliases, `jmp.l`, `pea #` or `mvn #`; ca65 takes none of the
+  asar/WLA functions, size suffixes (`lda.l`) or `.db`/`.dw`; WLA-DX no longer takes `arccos`, `log2`,
+  `blt`, bare `inc`, `jmp [x]` or ca65's directives; Merlin takes no functions and none of the
+  other assemblers' aliases. Each was checked against the real tool (`tests/dialect_boundaries.rs`).
+  Merlin now reads `INC A`, `BRK 1` and `LDA !L`, as merlin32 does.
+* `5%14` in asar is a modulo, not a binary number followed by `4`.
+* **WLA-DX and Merlin 32 versions of the examples** (`banner`, `rainbow`, `rotozoom`, `3dcube`,
+  `3dsolid`): each builds with its own dialect to the bytes of the native program, and with the real
+  `wla-65816`/`wlalink` or `merlin32` to the same bytes.
+* **WLA-DX fixes found by those:** a `+` or `-` label no longer starts a new parent for the `_local`
+  labels after it, and a `_local` belongs to its section, as in the real tool (the same `_name` twice
+  in a section is now an error, as `wla-65816` says).
+* **Native `.print` and `.warn`** (with `--rom-directives`) give a note or a warning: strings and
+  numbers, shown once. They were accepted and ignored before.
+* **WLA-DX link files:** `build --dialect wla --linkfile FILE` reads `[objects]`, `[libraries]` (with
+  bank, slot and base), `[definitions]`, `[header]`, `[footer]`, `[sections]` and `[ramsections]`;
+  `--discard-unused` is `wlalink -d`. Checked against the real linker. `AFTER ... OFFSET n` now
+  leaves the gap.
+
 ## 0.7.0 - 2026-12-10
 
 * **Merlin 32 dialect** (`--dialect merlin`): columns, `:local` labels, `]variables`, expressions

@@ -113,6 +113,8 @@ pub struct Inputs {
     pub objects: Vec<String>,
     /// asar's dialect patches a ROM: this is the file as it was, for `read1()` and the like.
     pub rom: Option<Vec<u8>>,
+    /// WLA-DX: what the program's link file says (libraries' banks and slots, sections that move).
+    pub link: Option<crate::wla_link::LinkPlan>,
 }
 
 /// How the result is laid out and linked.
@@ -264,6 +266,7 @@ pub fn assemble(
     cache.rom = options.inputs.rom.as_deref().map(Into::into);
     cache.text_defines = options.inputs.text_defines.clone();
     cache.auto_import = options.linking.auto_import && options.linking.object;
+    cache.plan = options.inputs.link.clone().map(std::rc::Rc::new);
     let mut diagnostics = Diagnostics::new();
     let (mut result, _, settled) = crate::fixpoint::settle(
         HashMap::<usize, i64>::new(),

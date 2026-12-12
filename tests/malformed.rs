@@ -98,7 +98,7 @@ fn malformed_ca65_is_refused_with_a_message() {
         (".define A(", "no `)`"),
         (".byte (1", "expected `)`"),
         (".byte 1)", "unexpected text"),
-        ("  lda.q $10", "unknown size suffix"),
+        ("  lda.q $10", "has no size suffix"),
         ("  nosuchop $10", "unknown instruction"),
         (".unknowndirective 1", "unknown directive"),
         (".ifdef", "needs a name"),

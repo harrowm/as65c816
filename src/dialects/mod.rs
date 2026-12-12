@@ -50,7 +50,8 @@ impl Dialect {
             hash_labels: asar,
             colonless_labels: !asar,
             any_name_calls: asar,
-            size_prefixes: self != Dialect::Wla,
+            call_names: self.call_names(),
+            size_prefixes: !matches!(self, Dialect::Wla | Dialect::Asar),
             expr: self.expr_rules(),
         }
     }
@@ -73,6 +74,8 @@ pub struct ParserRules {
     pub colonless_labels: bool,
     /// Any name followed by `(` in an expression is a call (asar's user functions).
     pub any_name_calls: bool,
+    /// Which names are calls when `any_name_calls` is not set.
+    pub call_names: CallNames,
     /// A `<`, `>` or `!` in front of an operand forces its size (direct page, long, absolute); in
     /// WLA-DX they are the low byte, high byte and `not` of an expression.
     pub size_prefixes: bool,
@@ -82,8 +85,11 @@ pub struct ParserRules {
 
 mod directives;
 mod expr_rules;
+mod functions;
 mod profile;
+mod spelling;
 
 pub use directives::{DIRECTIVES, DirectiveGroup, directive_group};
 pub use expr_rules::{BinaryOp, ExprRules, Prefix};
+pub use functions::{ASAR_FUNCTIONS, CallNames};
 pub use profile::{Operands, Placement, Profile, Sizing};

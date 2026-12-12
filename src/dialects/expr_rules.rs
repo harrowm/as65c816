@@ -132,16 +132,12 @@ static CA65_PREFIX: &[(SyntaxKind, Prefix)] = &[
     (SyntaxKind::Bang, Prefix::LogicalNot),
 ];
 
-/// asar's: ca65's, and `:label` is the bank of the label.
+/// asar's: only `-`, `+` and `~` (checked against asar: `<x`, `>x`, `^x`, `:x` and `!x` are errors
+/// there; the bank is `bank(x)`).
 static ASAR_PREFIX: &[(SyntaxKind, Prefix)] = &[
     (SyntaxKind::Minus, Prefix::Op(UnOp::Neg)),
     (SyntaxKind::Plus, Prefix::Op(UnOp::Plus)),
     (SyntaxKind::Tilde, Prefix::Op(UnOp::Not)),
-    (SyntaxKind::Lt, Prefix::Op(UnOp::Low)),
-    (SyntaxKind::Gt, Prefix::Op(UnOp::High)),
-    (SyntaxKind::Caret, Prefix::Op(UnOp::Bank)),
-    (SyntaxKind::Bang, Prefix::LogicalNot),
-    (SyntaxKind::Colon, Prefix::Op(UnOp::Bank)),
 ];
 
 /// WLA-DX's: `<` low byte, `>` high byte, `:` bank; `~` is not, and `^` is only a power.

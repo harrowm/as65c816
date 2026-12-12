@@ -25,6 +25,19 @@ pub(super) struct LowerRules {
     pub directive_prefix: &'static str,
     /// The `dotless` spelling of directives (`Options::dotless`) can be on: native syntax only.
     pub dotless_spelling: bool,
+    /// A language with a fixed list of functions: any other name is an error (unless the program
+    /// defined a function of that name). `None`: the evaluator's own, which is the superset.
+    pub builtin_functions: Option<&'static [&'static str]>,
+    /// The language's fixed list of directives (with the dot, lower case), if it has one.
+    pub directives: Option<&'static [&'static str]>,
+    /// The alias spellings of instructions the language reads (`ina`, `blt`).
+    pub aliases: &'static [&'static str],
+    /// `lda.l`, `lda.w`, `lda.b` are the language's.
+    pub size_suffixes: bool,
+    /// `brk 1`, `cop 1`, `wdm 1`: the signature byte may be written without a `#`.
+    pub bare_signature: bool,
+    /// Forms of instruction the language refuses (see `Dialect::refused_forms`).
+    pub refused_forms: &'static [&'static str],
 }
 
 /// The rules of the native syntax (ca65's), which WLA-DX's front end shares.
@@ -34,6 +47,14 @@ const NATIVE_RULES: LowerRules = LowerRules {
     string_widths_and_tables: false,
     directive_prefix: ".",
     dotless_spelling: false,
+    builtin_functions: None,
+    directives: None,
+    aliases: &[
+        "blt", "bge", "ina", "dea", "tad", "tda", "tas", "tsa", "swa", "cpa", "jmpl", "jsrl",
+    ],
+    size_suffixes: true,
+    bare_signature: true,
+    refused_forms: &[],
 };
 
 /// What a dialect makes of an instruction it has its own meaning for.
@@ -57,6 +78,9 @@ pub(super) trait Frontend {
 
     /// Before the first file is read.
     fn begin(&self, _lowerer: &mut Lowerer) {}
+
+    /// Before each of the files is read (the entry and then the others), by its name.
+    fn file_start(&self, _lowerer: &mut Lowerer, _name: &str) {}
 
     /// After the last file is read: what must have been closed by now.
     fn finish(&self, _lowerer: &mut Lowerer) {}
@@ -134,6 +158,23 @@ impl Frontend for NativeFrontend {
     fn rules(&self) -> LowerRules {
         LowerRules {
             dotless_spelling: self.dotless,
+            builtin_functions: None,
+            directives: if self.dotless {
+                None
+            } else {
+                Dialect::Ca65.directive_list()
+            },
+            aliases: if self.dotless {
+                NATIVE_RULES.aliases
+            } else {
+                Dialect::Ca65.instruction_aliases()
+            },
+            size_suffixes: self.dotless,
+            refused_forms: if self.dotless {
+                &[]
+            } else {
+                Dialect::Ca65.refused_forms()
+            },
             ..NATIVE_RULES
         }
     }
@@ -167,6 +208,12 @@ impl Frontend for AsarFrontend {
             string_widths_and_tables: true,
             directive_prefix: "",
             dotless_spelling: false,
+            builtin_functions: Some(crate::dialects::ASAR_FUNCTIONS),
+            directives: None,
+            aliases: Dialect::Asar.instruction_aliases(),
+            size_suffixes: true,
+            bare_signature: false,
+            refused_forms: Dialect::Asar.refused_forms(),
         }
     }
 
@@ -231,6 +278,8 @@ impl Frontend for MerlinFrontend {
     fn rules(&self) -> LowerRules {
         LowerRules {
             dotless_spelling: false,
+            builtin_functions: None,
+            aliases: Dialect::Merlin.instruction_aliases(),
             ..NATIVE_RULES
         }
     }
@@ -265,9 +314,26 @@ impl Frontend for MerlinFrontend {
 struct WlaFrontend;
 
 impl Frontend for WlaFrontend {
+    fn rules(&self) -> LowerRules {
+        LowerRules {
+            directives: Dialect::Wla.directive_list(),
+            aliases: Dialect::Wla.instruction_aliases(),
+            refused_forms: Dialect::Wla.refused_forms(),
+            ..NATIVE_RULES
+        }
+    }
+
     fn read(&self, lowerer: &mut Lowerer, id: FileId, text: String, name: &str) {
         lowerer.files.push(SourceFile::new(name.to_string(), text));
         lowerer.wla_file(id, name);
+    }
+
+    fn file_start(&self, lowerer: &mut Lowerer, name: &str) {
+        lowerer.library_place(name);
+    }
+
+    fn finish(&self, lowerer: &mut Lowerer) {
+        lowerer.discard_unused_sections();
     }
 }
 
