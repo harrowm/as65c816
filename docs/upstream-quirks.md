@@ -11,65 +11,42 @@ how to reproduce it, and what we do about it, so it can be turned into an issue 
 *Kind* is our opinion: **bug** (wrong or crashing), **inconsistent** (two similar things behave
 differently), **surprising** (documented or by design, but it caught us out).
 
-Tools and versions used: WLA-DX `wla-65816` v10.8 and `wlalink`; asar 1.91 (built from source);
+Tools and versions used: WLA-DX `wla-65816` v10.8 and `wlalink`; asar 1.91 (built from source) and the 2.0 beta;
 ca65/ld65 2.18 (Homebrew); merlin32 built from the checkout at commit `307bd5f`.
 Our own handling of each is in `src/lower/` (WLA-DX: `wla*.rs`, asar: `asar*.rs`, Merlin: `merlin*.rs`).
 
 ---
 
-## asar 1.91
+## asar
 
-### A-1 Parentheses in an `if` condition: "Mismatched parentheses"
-- Kind: bug (probably). Confidence: confirmed.
-- Source:
-  ```
-  lorom
-  org $8000
-  if (1 + 2) == 3
-    db 1
-  else
-    db 2
-  endif
-  ```
-- Actual: `error: (Emismatched_parentheses): Mismatched parentheses.`
-- Expected: `db 1`. The same expression works in `!x = (1 + 2)` and in `if stringsequal(...) == 1`,
-  so the condition parser splits on spaces before it looks at the parentheses.
-- Ours: we cut a condition into words at spaces except inside quotes and brackets
-  (`src/lower/asar/conditions.rs`, `words`), which accepts this. Decide before copying the error.
+Checked on 1.91 (latest release) and on the `asar_2_beta` branch (`2.0.0pre`, commit `baee8a4`,
+built locally), against the open and closed issues of https://github.com/RPGHacker/asar (302 of
+them read by title; the ones below read in full). Result: nothing here is new. Every real bug is
+already reported and already fixed in 2.0, so there is nothing to file; our `asar` dialect follows
+1.91, which is the release people use.
 
-### A-2 A string compared with `==` is "Invalid number"
-- Kind: inconsistent. Confidence: confirmed.
-- Source: `if "a b" == "a b"` (also `"a)" == "a)"`, `"(" == "("`, `"[" == "["`), then `db 1`.
-- Actual: `(Einvalid_number): Invalid number.` Comparing with `stringsequal("a b", "a b") == 1`
-  works, including with `(`, `)`, `[`, `&&`, `||` and spaces inside the quotes.
-- Note: the docs say strings are compared with `stringsequal()`, so this may be by design; the
-  error text is the problem (it names the number, not the string).
+| # | What 1.91 does | Raised upstream? | 2.0 beta |
+|---|---|---|---|
+| A-1 | `if (1 + 2) == 3` and `if (1+2)==3`: "Mismatched parentheses" / "Unknown operator"; `assert (1 \|\| 1)`: "Broken assert command" | Yes: [#329](https://github.com/RPGHacker/asar/issues/329) (closed 2025-02-21, `assert (1 \|\| 1)`); [#62](https://github.com/RPGHacker/asar/issues/62) (closed) is the general "if is not an expression"; #291 says `if` is meant to become a normal expression in 2.0 | Fixed: all three give `01` |
+| A-2 | `if "a b" == "a b"` is "Invalid number" | Same cause as #62 (string compare in `if`) | Fixed: `01` |
+| A-3 | `stringsequal("""", """")` (a quote written as `""`) is "Missing required function parameter" | Not found by search (`Erequire_parameter` only matches #358, a different matter); nearest are [#128](https://github.com/RPGHacker/asar/issues/128) and [#361](https://github.com/RPGHacker/asar/issues/361), both closed | Fixed: `01` |
+| A-4 | `&&` and `\|\|` share one rank and stop at the first term that decides; `0 && 0 \|\| 1` is false; `2 > 1 == 1` is "Broken if command" | Part of #62 / the 2.0 expression rewrite | Changed: C's order (`0 && 0 \|\| 1` is true, `1 \|\| 0 && 0` is true, chained comparison allowed) |
+| A-5 | Macro text with `<` and `>` inside a string, as in `assert 0 <= 1, "Well, 1 > 0, but..."`, is read as a parameter: "Invalid macro parameter name" | Yes: [#327](https://github.com/RPGHacker/asar/issues/327) (open; the fix is commit `66d9fbe`, in the 2.0 branch) | Fixed: assembles |
 
-### A-3 An escaped quote in a function argument: "Missing required function parameter"
-- Kind: bug (probably). Confidence: confirmed.
-- Source: `if stringsequal("\"", "\"") == 1`
-- Actual: `(Erequire_parameter): Missing required function parameter.`
-- Expected: a one-character string `"`, as in other places where `\"` is accepted. Check whether
-  `"` followed by `,` in the argument splitter ends the string early.
+Not bugs; retracted from the first version of this list:
+- `\"` is not an escape in asar (a quote is written `""`), so the "escaped quote" case was our mistake.
+  Request for more escapes (`\n`, `\t`, `\<`) is [#191](https://github.com/RPGHacker/asar/issues/191) (open).
+- `cpx #200` assembles as the 8-bit `E0 C8` by default; wanting 16 bits needs `cpx.w`. Asar warns
+  about guessing only with `warnings enable W1013` ([#239](https://github.com/RPGHacker/asar/issues/239), closed).
+- `#<<name>` (our macro-parameter port) is invalid in both: asar has no `<` low-byte operator.
 
-### A-4 `&&` and `||` have one rank and stop early
-- Kind: surprising. Confidence: confirmed (our `conditions.rs` has the rules and tests).
-- `0 && 0 || 1` is false; `1 || 0 && 0` is true (not C's order). Carrying on past a term with
-  the other operator, `1==1 && 1==0 || 1==1`, is an error. A comparison cannot be chained:
-  `2 > 1 == 1` is an error.
-- Worth an issue only as a documentation request.
+Left alone: `mov a,#$100` (SPC700) is a warning and assembles as `E8 00`, where a too-large
+immediate on the 65816 is an error. Not searched for upstream; low value.
 
-### A-5 Immediate values wider than the register: some are errors, some warnings
-- Kind: inconsistent. Confidence: recalled (the `mov a,#$100` case confirmed).
-- `mov a,#$100` (SPC700) assembles as `E8 00` with a warning. Immediates that are too large for
-  the 65816 width in use are range errors, and `cpx #200` needs `.w` unless the width is set
-  (asar does not follow `rep`/`sep` by itself).
-- Ours: we copy both.
-
-### A-6 Macro parameters written `<u` or `#<<center>`
-- Kind: surprising. Confidence: recalled.
-- Using `<`-prefixed names as macro parameters, as in `macro m(<u)` or `#<<center>`, gives
-  `Einvalid_number`. The `<` is read as the low-byte operator before the name is looked up.
+What this means for us: our `asar` dialect keeps the 1.91 rules (one-rank `&&`/`\|\|`, no
+parentheses in `if`, the `<` scan). When we add asar 2.0 as a mode, the five rows above are the
+list of differences to switch on. If you want the 2.0 behaviour sooner, `conditions.rs` is the
+only file that changes for A-1, A-2 and A-4.
 
 ---
 
