@@ -33,10 +33,10 @@ already reported and already fixed in 2.0, so there is nothing to file; our `asa
 | A-4 | `&&` and `\|\|` share one rank and stop at the first term that decides; `0 && 0 \|\| 1` is false; `2 > 1 == 1` is "Broken if command" | Part of #62 / the 2.0 expression rewrite | Changed: C's order (`0 && 0 \|\| 1` is true, `1 \|\| 0 && 0` is true, chained comparison allowed) |
 | A-5 | Macro text with `<` and `>` inside a string, as in `assert 0 <= 1, "Well, 1 > 0, but..."`, is read as a parameter: "Invalid macro parameter name" | Yes: [#327](https://github.com/RPGHacker/asar/issues/327) (open; the fix is commit `66d9fbe`, in the 2.0 branch) | Fixed: assembles |
 
-Found while giving `rainbow` an asar version (our own leniency, not asar bugs; 1.91 and the 2.0 beta
-both behave this way):
+Found while giving `rainbow` an asar version (our own bugs, not asar's; 1.91 and the 2.0 beta both
+behave this way). Our `abs()` bleeding in from the native syntax is fixed (see "Dialect bleed" below):
 - asar has **no `abs()`** (`Function 'abs' wasn't found`; it is only an example in the 2.0 manual
-  built from `select`/`less`). Our dialect accepted it. Use `max(x,-x)`.
+  built from `select`/`less`). Use `max(x,-x)`.
 - 1.91 allows **no spaces in math** (`db 1 + 2 * 3` is `Eunknown_command`; also inside a `function`
   body or a `for` body). We accept them, so a file that builds with us can fail on 1.91.
 - An immediate that comes from a macro argument or a define is **8-bit if the value fits in a
@@ -240,3 +240,41 @@ removed features become errors in the 2.0 mode. The condition rules are all in
 
 Re-run the repro on the newest release of the tool first (they were found on the versions above),
 cut it to the smallest source, and give the version and OS (macOS, arm64).
+
+## Dialect bleed: things one assembler has that another must refuse
+
+A dialect must read what its real assembler reads, and refuse the rest: a program that builds here
+has to build there. We had let the native syntax's extras and the other dialects' spellings leak
+into each language. Found by feeding every function, directive and instruction spelling of the four
+real tools (asar 1.91, wla-65816 10.8, ca65 2.18, merlin32) to each dialect and to the real tool,
+and comparing accept/reject. Fixed, with `tests/dialect_boundaries.rs` (each case run on the real
+tool first):
+
+| Dialect | What it wrongly took | Now |
+|---|---|---|
+| asar | `abs pow sign sinh cosh tanh atan2` (not in asar's function table); `<x >x ^x :x !x` operators (asar has only `- + ~`); `ina dea tad tda tas tsa swa cpa blt bge jmpl jsrl`; `jmp.l`; `pea #n`; `mvn #a,#b`; `brk 1` without `#` | refused |
+| ca65 | any `sin(`, `max(`, `pow(`... (ca65's functions are the dotted `.max`, `.sizeof`...); `lda.l`/`.w`/`.b` suffixes; `blt bge jmpl jsrl`; `pea #n`; directives `.db .dw .dl .dd .ds .long .incsrc .rept`... (anything not in ca65's own list) | refused |
+| WLA-DX | `arccos arcsin arctan log2`; `blt bge cpa jmpl jsrl`; bare `inc`/`dec` (WLA wants `inc a`); `jmp [x]`; `pea #n`; `mvn #a,#b`; ca65 directives such as `.asciiz .proc .scope .macpack .setcpu .zeropage` | refused |
+| Merlin | every function (`SIN(`, `MAX(`... : merlin32 says "can't be translated as a numeric expression"); `INA DEA TAD TDA TAS TSA SWA CPA JSRL` | refused |
+
+And Merlin was too strict in three places: `INC A`/`ASL A`... (the accumulator spelt `A`), `BRK 1`/`COP 1`/
+`WDM 1` (a signature byte without `#`), and `LDA !L` (`!` is a second spelling of `|`, absolute).
+
+The lists are data: `src/dialects/functions.rs` and `spelling.rs`.
+
+### Known leftovers (do the same real-tool comparison before changing)
+
+- **WLA-DX directives written for itself.** The front end lowers some lines to ca65-style directives
+  (`.byte`, `.res`, `.dword`, `.segment`, `.rombank`, `.set`, `.a8`...), so the gate has to let those
+  through, and a user can write them too. Real `wla-65816` accepts `.byte .word .long .faraddr`
+  and refuses `.res .dword .segment .rombank .set`. Fix: mark generated lines, then refuse in the
+  user's text.
+- **We are stricter than the real tool** (a conformance gap, not bleed): asar takes `bra.b`, `bne.w`,
+  `brl.w` and `lda $1000000`; WLA-DX takes `jsr.l`, `bra.b`, `brl.w`, `lda.w (1)` and
+  `lda $1000000`.
+- **We are laxer than the real tool**: ca65 rejects `lda #L` and `ldy #L` (a 16-bit label in an 8-bit
+  immediate: "Range error") and `lda L,s` with a 16-bit `L`; merlin32 rejects `lda $1000000`. We build
+  them (the value is cut).
+- **Not audited:** the native syntax's own list (it is the superset on purpose); `if`/`macro`
+  keywords of each dialect; asar's SPC700 and Super FX instruction sets; operand forms beyond the
+  ones in the probe (about 120 spellings per dialect).

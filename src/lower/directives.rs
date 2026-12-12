@@ -26,6 +26,16 @@ impl Lowerer<'_> {
             );
             return None;
         }
+        if let Some(known) = self.rules.directives
+            && !known.contains(&name.as_str())
+        {
+            self.error(
+                "E0002",
+                format!("unknown directive `{name}` (this language does not have it)"),
+                Some(loc),
+            );
+            return None;
+        }
         if name == ".define" {
             self.define(node, loc);
             return None;

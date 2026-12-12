@@ -661,11 +661,14 @@ impl Convert {
             }
         }
         let operand = operand.trim();
-        if operand.is_empty() {
+        // `INC A` is `INC`: the accumulator.
+        let accumulator = matches!(op, "INC" | "DEC" | "ASL" | "LSR" | "ROL" | "ROR")
+            && operand.eq_ignore_ascii_case("A");
+        if operand.is_empty() || accumulator {
             return lower;
         }
-        // `REP %00100000` with no `#` means the same as with one.
-        let bare = matches!(op, "REP" | "SEP") && !operand.starts_with('#');
+        // `REP %00100000` with no `#` means the same as with one (and so does `BRK 1`).
+        let bare = matches!(op, "REP" | "SEP" | "COP" | "BRK" | "WDM") && !operand.starts_with('#');
         let owned;
         let operand = if bare {
             owned = format!("#{operand}");
@@ -787,7 +790,7 @@ impl Convert {
 
 impl Convert {
     /// An address operand: `e`, `e,X`, `(e)`, `(e,X)`, `(e),Y`, `[e]`, `[e],Y`, `e,S`, `(e,S),Y`.
-    /// In front of a plain address `<` is direct page, `|` absolute, `>` long and `^` direct page
+    /// In front of a plain address `<` is direct page, `|` or `!` absolute, `>` long and `^` direct page
     /// holding the bank byte; with none, a number below 256 is direct page and the rest absolute
     /// (cut to 16 bits).
     fn address(&self, op: &str, operand: &str) -> Option<String> {
@@ -812,7 +815,7 @@ impl Convert {
             .map(|p| format!(",{}", p.trim()))
             .collect();
         let (prefix, rest) = match first.chars().next()? {
-            c @ ('<' | '>' | '^' | '|') => (Some(c), &first[1..]),
+            c @ ('<' | '>' | '^' | '|' | '!') => (Some(c), &first[1..]),
             _ => (None, first),
         };
         let e = expr(rest, Ctx::Byte)?;

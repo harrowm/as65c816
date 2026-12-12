@@ -99,12 +99,16 @@ fn print_can_show_a_decimal_fraction() {
 }
 
 #[test]
-fn a_number_that_cannot_be_worked_out_is_shown_as_a_question_mark() {
-    // Not an error: the message is information, and a function this assembler lacks must not stop
-    // a program that asar would assemble.
-    let source = "print \"v=\", nosuchfunction(1)";
-    assert_eq!(messages(source, Severity::Note), ["v=?"]);
-    assert!(messages(source, Severity::Error).is_empty());
+fn a_function_asar_does_not_have_is_an_error_in_print_too() {
+    // Real asar: `error: (Eunknown_variable): Unknown variable.` And a function of another
+    // assembler's (`abs`, `pow`, `sign`) is no better.
+    for name in ["nosuchfunction", "abs", "pow", "sinh"] {
+        let source = format!("print \"v=\", {name}(1)");
+        assert!(
+            !messages(&source, Severity::Error).is_empty(),
+            "{name} should be an error"
+        );
+    }
 }
 
 #[test]

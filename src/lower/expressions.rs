@@ -349,6 +349,14 @@ impl Lowerer<'_> {
             }
             Call => {
                 let name = first_significant(node)?.text().to_ascii_lowercase();
+                // (A function the language does not have is left for `call` to report.)
+                if self
+                    .rules
+                    .builtin_functions
+                    .is_some_and(|known| !known.contains(&name.as_str()))
+                {
+                    return None;
+                }
                 let args = node
                     .children()
                     .map(|a| self.float_tree(&a, truncate))
@@ -364,6 +372,27 @@ impl Lowerer<'_> {
         // asar does its math in floating point: a sum of decimals is worked out as one (and so is
         // a division, once `math round` is off: `7/2*2` is 7 there, and 6 with whole numbers).
         if matches!(node.kind(), Binary | Call | Paren | Unary) {
+            if let Some(known) = self.rules.builtin_functions {
+                // A function the language does not have is an error, whoever works the math out
+                // (unless the program defined one of that name).
+                for call in node.descendants().filter(|n| n.kind() == Call) {
+                    let name = first_significant(&call)?.text().to_ascii_lowercase();
+                    let texts: Vec<String> =
+                        call.children().map(|a| a.text().to_string()).collect();
+                    if !known.contains(&name.as_str())
+                        && frontend::for_dialect(self.cache.dialect)
+                            .function_text(self, &name, &texts)
+                            .is_none()
+                    {
+                        self.error(
+                            "E0016",
+                            format!("`{name}` is not a function of this language"),
+                            Some(loc),
+                        );
+                        return None;
+                    }
+                }
+            }
             let text = node.text().to_string();
             if let Some(f) = self.float_math(node) {
                 // A whole number (give or take rounding) is that; anything else is at least one

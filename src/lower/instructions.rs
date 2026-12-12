@@ -121,7 +121,10 @@ impl Lowerer<'_> {
         if self.machine.arch != Arch::W65816 {
             return self.other_cpu(node, name.text(), loc);
         }
-        let Some(resolved) = names::lookup(name.text()) else {
+        let word_lower = name.text().to_ascii_lowercase();
+        let alias_refused = Mnemonic::parse(name.text()).is_none()
+            && !self.rules.aliases.contains(&word_lower.as_str());
+        let Some(resolved) = names::lookup(name.text()).filter(|_| !alias_refused) else {
             let word = name.text().to_ascii_lowercase();
             let hint = if crate::dialect::DIRECTIVES.contains(&word.as_str()) && !self.dotless() {
                 format!(
@@ -137,6 +140,14 @@ impl Lowerer<'_> {
             );
             return None;
         };
+        if !self.rules.size_suffixes && token_of(node, SyntaxKind::DotIdent).is_some() {
+            self.error(
+                "E0003",
+                format!("`{}` has no size suffix in this language", name.text()),
+                Some(loc),
+            );
+            return None;
+        }
         let suffix = match token_of(node, SyntaxKind::DotIdent) {
             None => None,
             Some(t) => match t.text().to_ascii_lowercase().as_str() {
@@ -157,16 +168,50 @@ impl Lowerer<'_> {
             None => Operand::None,
             Some(op) => self.operand(&op, loc)?,
         };
+        // A form the language refuses (the real assembler does).
+        let form = {
+            let name = word_lower.as_str();
+            let suffixed = token_of(node, SyntaxKind::DotIdent).map_or(name.to_string(), |t| {
+                format!("{name}{}", t.text().to_ascii_lowercase())
+            });
+            let hash = node.text().to_string().contains('#');
+            [
+                Some(suffixed),
+                matches!(
+                    (&operand, resolved.mnemonic),
+                    (Operand::Immediate(_), Mnemonic::PEA)
+                        | (Operand::BlockMove(..), Mnemonic::MVN | Mnemonic::MVP)
+                )
+                .then_some(())
+                .filter(|_| hash)
+                .map(|_| format!("{name} #")),
+                matches!(operand, Operand::None).then(|| format!("{name} <none>")),
+                matches!(operand, Operand::IndirectLong { .. }).then(|| format!("{name} []")),
+            ]
+        };
+        if let Some(refused) = form
+            .into_iter()
+            .flatten()
+            .find(|f| self.rules.refused_forms.contains(&f.as_str()))
+        {
+            self.error(
+                "E0014",
+                format!("this language has no `{refused}`"),
+                Some(loc),
+            );
+            return None;
+        }
         // `brk`, `cop` and `wdm` take a signature byte, which ca65 writes without a `#`.
         let operand = match operand {
             Operand::Plain {
                 force: None,
                 expr,
                 index: None,
-            } if matches!(
-                resolved.mnemonic,
-                Mnemonic::BRK | Mnemonic::COP | Mnemonic::WDM
-            ) =>
+            } if self.rules.bare_signature
+                && matches!(
+                    resolved.mnemonic,
+                    Mnemonic::BRK | Mnemonic::COP | Mnemonic::WDM
+                ) =>
             {
                 Operand::Immediate(expr)
             }

@@ -699,7 +699,7 @@ impl<'a> Parser<'a> {
             }
             Some(Ident)
                 if (self.rules.any_name_calls
-                    || crate::expr::is_native_call(self.tokens[self.pos].text))
+                    || self.rules.call_names.is_call(self.tokens[self.pos].text))
                     && self
                         .tokens
                         .get(self.pos + 1)
