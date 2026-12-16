@@ -561,11 +561,16 @@ With one label, `cycles(Routine)` and `cycles_max(Routine)` run from the label t
 
 ## Unused names
 
+`W0046` says a 16-bit store (`sta`, or `stx`/`sty` with 16-bit X) goes to a label whose next label starts one
+byte on, so the second byte lands on that variable. It is quiet when the same run of code stores to
+that next name afterwards, and `stz` is left out, since one two-byte `stz` often clears two variables.
+
 `W0043` says a label is never used, and `W0044` that a variable is stored to (`sta Flag`) but never read.
 Any mention of a name counts as a use: `lda Buf+4`, `lda Table,x`, `ldx #Buf`, `pea Buf`, `.word Ptr`,
 `cycles(Routine)`. Taking an address counts too, since the pointer may be read from anywhere, so
 pointers and address maths do not cause false reports. Only a plain `sta`, `stz`, `stx` or `sty` of the
-name is a write. Labels you export, and the first label of each segment (the entry), are never
+name is a write. A variable that sits `n` bytes after an earlier label that is read as `Label + n`
+(`lda Dyn + 2` reads the third byte of `Dyn`) counts as read. Labels you export, and the first label of each segment (the entry), are never
 reported, and neither are constants (`name = value`, `define`).
 
 An unused `@local` label is always reported. `--warn-unused` (or `warn_unused = true` in the project
