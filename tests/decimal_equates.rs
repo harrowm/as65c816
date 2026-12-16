@@ -76,3 +76,19 @@ fn pi_is_built_in_unless_the_program_defines_it() {
     assert_eq!(bytes(" word round(pi * 100)\n"), [0x3A, 0x01]);
     assert_eq!(bytes("pi = 3\n word round(pi * 100)\n"), [0x2C, 0x01]);
 }
+
+#[test]
+fn a_constant_alone_or_in_whole_number_math_is_known_in_an_equate() {
+    // `TAU = 2 * pi` and `P = pi` were "undefined symbol" unless a decimal or a function was near.
+    let out = bytes("TAU = 2 * pi\nP = pi\n word round(TAU * 100)\n word P\n");
+    assert_eq!(out, [0x74, 0x02, 0x03, 0x00]);
+}
+
+#[test]
+fn tau_e_and_sqrt2_are_there_and_a_program_may_define_its_own() {
+    let out = bytes(" word round(tau * 100), round(e * 100), round(sqrt2 * 100)\n");
+    assert_eq!(out, [0x74, 0x02, 0x10, 0x01, 0x8D, 0x00]);
+    // A name the program defines wins, as `pi` always did.
+    let own = bytes("e = 5\ntau = 7\n word e, tau, e * 2\n");
+    assert_eq!(own, [5, 0, 7, 0, 10, 0]);
+}

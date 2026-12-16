@@ -436,7 +436,7 @@ code that runs at that address). The disassembler, formatter and language server
 
 Native expressions have floating point functions, worked out while assembling: `sin`, `cos`, `tan`,
 `asin`, `acos`, `atan`, `log`, `log2`, `log10`, `sqrt`, `pow(x, y)`, `round`, `floor` and `ceil`,
-and decimal numbers (`1.5`), and the constant `pi` (unless the program defines its own). A name
+and decimal numbers (`1.5`), and the constants `pi`, `tau` (2π), `e` and `sqrt2` (unless the program defines a name of its own). A name
 that is a constant by then (a `.repeat` counter, an equate) has its value, and an equate that holds
 a decimal (`TAU = 6.283185307179586`) keeps its fraction for the math that uses it; an integer field
 (`byte TAU`) takes the whole number. A result that is a whole number give or take rounding is that number; any other is cut

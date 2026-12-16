@@ -306,6 +306,15 @@ const NATIVE_MATH: &[&str] = &[
     "min", "max", "sign", "clamp",
 ];
 
+/// The constants the native syntax has for its floating point math, unless a program defines a
+/// name of its own.
+pub const NATIVE_CONSTANTS: &[(&str, f64)] = &[
+    ("pi", std::f64::consts::PI),
+    ("tau", std::f64::consts::TAU),
+    ("e", std::f64::consts::E),
+    ("sqrt2", std::f64::consts::SQRT_2),
+];
+
 pub fn calls_native_math(text: &str) -> bool {
     calls_any(text, NATIVE_MATH)
 }

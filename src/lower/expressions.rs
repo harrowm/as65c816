@@ -280,13 +280,29 @@ impl Lowerer<'_> {
         };
     }
 
-    /// Does the expression use a name that is a decimal equate (`TAU = 6.28`)?
+    /// The value of a constant the native syntax has (`pi`, `tau`, `e`, `sqrt2`), unless the
+    /// program defines the name itself.
+    fn builtin_constant(&self, name: &str) -> Option<f64> {
+        if !self.rules.native_float_math || self.names.known.contains(name) {
+            return None;
+        }
+        crate::expr::NATIVE_CONSTANTS
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, v)| *v)
+    }
+
+    /// Does the expression use a name that is a decimal equate (`TAU = 6.28`) or a built-in
+    /// constant (`pi`)? Either one makes it floating point math.
     fn uses_decimal_name(&self, node: &SyntaxNode) -> bool {
-        !self.names.decimals.is_empty()
-            && node
-                .descendants()
-                .filter(|n| n.kind() == SyntaxKind::NameRef)
-                .any(|n| self.names.decimals.contains_key(&self.resolved_name(&n)))
+        node.descendants()
+            .filter(|n| n.kind() == SyntaxKind::NameRef)
+            .any(|n| {
+                let name = self.resolved_name(&n);
+                self.names.decimals.contains_key(&name)
+                    || (!self.names.consts.contains_key(&name)
+                        && self.builtin_constant(&name).is_some())
+            })
     }
 
     /// The name a `NameRef` stands for: scoped, and the setting of it in force (`.set`).
@@ -352,13 +368,12 @@ impl Lowerer<'_> {
                 let name = self.resolved_name(node);
                 match self.names.decimals.get(&name) {
                     Some(decimal) => Some(*decimal),
-                    // (`pi` is there for the native syntax's math unless the program has its own.)
-                    None => self.names.consts.get(&name).map(|v| *v as f64).or_else(|| {
-                        (self.rules.native_float_math
-                            && name == "pi"
-                            && !self.names.known.contains("pi"))
-                        .then_some(std::f64::consts::PI)
-                    }),
+                    None => self
+                        .names
+                        .consts
+                        .get(&name)
+                        .map(|v| *v as f64)
+                        .or_else(|| self.builtin_constant(&name)),
                 }
             }
             Paren => self.float_tree(&node.children().next()?, truncate),
@@ -429,7 +444,11 @@ impl Lowerer<'_> {
         use SyntaxKind::*;
         // asar does its math in floating point: a sum of decimals is worked out as one (and so is
         // a division, once `math round` is off: `7/2*2` is 7 there, and 6 with whole numbers).
-        if matches!(node.kind(), Binary | Call | Paren | Unary) {
+        if matches!(node.kind(), Binary | Call | Paren | Unary)
+            || (node.kind() == NameRef
+                && self.rules.native_float_math
+                && self.uses_decimal_name(node))
+        {
             if let Some(known) = self.rules.builtin_functions {
                 // A function the language does not have is an error, whoever works the math out
                 // (unless the program defined one of that name).
