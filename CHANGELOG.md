@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.8.1 - 2026-12-16
+
+* **`pi` works in a whole-number equate** (`TAU = 2 * pi`, `P = pi` were "undefined symbol"), and the
+  native syntax has `tau`, `e` and `sqrt2` as well. A program's own name of the same spelling wins.
+
 ## 0.8.0 - 2026-12-16
 
 * **Closer to the real assemblers** (each checked by running the tool): asar and WLA-DX ignore a size
