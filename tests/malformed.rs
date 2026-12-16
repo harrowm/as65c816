@@ -46,7 +46,6 @@ fn malformed_asar_is_refused_with_a_message() {
         ("namespace", "namespace name"),
         ("incsrc \"nothing.asm\"", "file not found"),
         ("incbin \"nothing.bin\"", "file not found"),
-        ("lda $1000000", "24-bit"),
         ("lda.q $10", "unknown size suffix"),
         ("bne nowhere", "undefined symbol"),
         ("pad", "takes 1 argument"),

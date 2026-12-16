@@ -28,10 +28,6 @@ server cover the 65816; SPC700 and Super FX are assembled as well.
    `tests/dialect_boundaries.rs`:
    - WLA-DX: refuse the directives its front end writes for itself (`.res .dword .segment .rombank
      .set`...) when the user writes them: mark generated lines.
-   - Too strict, build what the real tool builds: asar `bra.b`, `bne.w`, `brl.w`, `lda $1000000`;
-     WLA-DX `jsr.l`, `bra.b`, `brl.w`, `lda.w (1)`, `lda $1000000`.
-   - Too lax, refuse what the real tool refuses: ca65 `lda #L` and `ldy #L` (16-bit label in an 8-bit
-     immediate) and `lda L,s` with a 16-bit `L`; merlin32 `lda $1000000`.
    - Not audited yet: `if`/`macro` keywords per dialect; asar SPC700 and Super FX instruction sets;
      operand forms beyond the ~120 probed.
 7. **Asar 2.0 mode** (waits for a tagged release): multi-line comments, `freespace_settings`, nested

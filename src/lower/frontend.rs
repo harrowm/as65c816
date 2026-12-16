@@ -36,6 +36,8 @@ pub(super) struct LowerRules {
     pub size_suffixes: bool,
     /// `brk 1`, `cop 1`, `wdm 1`: the signature byte may be written without a `#`.
     pub bare_signature: bool,
+    /// A size suffix on a branch (`bne.w`) is read and ignored (asar).
+    pub branch_suffix_ignored: bool,
     /// Forms of instruction the language refuses (see `Dialect::refused_forms`).
     pub refused_forms: &'static [&'static str],
 }
@@ -54,6 +56,7 @@ const NATIVE_RULES: LowerRules = LowerRules {
     ],
     size_suffixes: true,
     bare_signature: true,
+    branch_suffix_ignored: false,
     refused_forms: &[],
 };
 
@@ -213,6 +216,7 @@ impl Frontend for AsarFrontend {
             aliases: Dialect::Asar.instruction_aliases(),
             size_suffixes: true,
             bare_signature: false,
+            branch_suffix_ignored: true,
             refused_forms: Dialect::Asar.refused_forms(),
         }
     }
@@ -319,6 +323,7 @@ impl Frontend for WlaFrontend {
             directives: Dialect::Wla.directive_list(),
             aliases: Dialect::Wla.instruction_aliases(),
             refused_forms: Dialect::Wla.refused_forms(),
+            branch_suffix_ignored: true,
             ..NATIVE_RULES
         }
     }
@@ -326,6 +331,53 @@ impl Frontend for WlaFrontend {
     fn read(&self, lowerer: &mut Lowerer, id: FileId, text: String, name: &str) {
         lowerer.files.push(SourceFile::new(name.to_string(), text));
         lowerer.wla_file(id, name);
+    }
+
+    /// WLA-DX: `jsr.l` is `jsl`, and a `.w` or `.l` suffix makes a parenthesised operand a
+    /// parenthesised expression (`lda.w (1)` is `lda $0001`, `lda.w (1),y` is `lda $0001,y`).
+    fn pseudo_opcode(
+        &self,
+        _lowerer: &mut Lowerer,
+        mnemonic: Mnemonic,
+        mode: Option<Mode>,
+        suffix: Option<Force>,
+        operand: Operand,
+        _loc: Loc,
+    ) -> Pseudo {
+        let operand = match (operand, suffix) {
+            (
+                Operand::Indirect {
+                    expr,
+                    kind: IndirectKind::Plain,
+                },
+                Some(force @ (Force::Absolute | Force::Long)),
+            ) => Operand::Plain {
+                force: Some(force),
+                expr,
+                index: None,
+            },
+            (
+                Operand::Indirect {
+                    expr,
+                    kind: IndirectKind::Y,
+                },
+                Some(force @ Force::Absolute),
+            ) => Operand::Plain {
+                force: Some(force),
+                expr,
+                index: Some(Index::Y),
+            },
+            (other, _) => other,
+        };
+        match (mnemonic, suffix) {
+            (Mnemonic::JSR, Some(Force::Long)) => Pseudo::Done(Some(Item::Instr(Instr {
+                mnemonic: Mnemonic::JSL,
+                mode,
+                suffix,
+                operand,
+            }))),
+            _ => Pseudo::Plain(operand),
+        }
     }
 
     fn file_start(&self, lowerer: &mut Lowerer, name: &str) {

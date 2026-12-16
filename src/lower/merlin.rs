@@ -818,6 +818,10 @@ impl Convert {
             c @ ('<' | '>' | '^' | '|' | '!') => (Some(c), &first[1..]),
             _ => (None, first),
         };
+        // (merlin32 cannot encode an address past 24 bits.)
+        if eval(rest, &std::collections::HashMap::new(), None).is_some_and(|v| v > 0xFF_FFFF) {
+            return None;
+        }
         let e = expr(rest, Ctx::Byte)?;
         let wide = matches!(op, "JSL" | "JML");
         let text = match prefix {

@@ -165,3 +165,39 @@ fn asar_has_the_two_token_bank_shorthand_and_nothing_like_it() {
     accepted(Dialect::Asar, &[" lda #<:L", " db <:L"]);
     refused(Dialect::Asar, &[" lda #:L", " lda #<L", " lda #>:L"]);
 }
+
+#[test]
+fn what_the_real_asar_and_wla_build_we_build() {
+    // Each line was built by the real tool (asar 1.91, wla-65816 10.8).
+    accepted(
+        Dialect::Asar,
+        &[
+            " bra.b L",
+            " bne.w L",
+            " brl.w L",
+            " lda $1000000",
+            " lda.l $1000000",
+        ],
+    );
+    accepted(
+        Dialect::Wla,
+        &[
+            " jsr.l L",
+            " bra.b L",
+            " brl.w L",
+            " lda.w (1)",
+            " lda.w (1),y",
+            " lda.l (1)",
+            " lda $1000000",
+        ],
+    );
+}
+
+#[test]
+fn merlin_refuses_an_address_past_24_bits_and_keeps_16_bit_wrapping_below_it() {
+    refused(Dialect::Merlin, &[" lda $1000000"]);
+    accepted(
+        Dialect::Merlin,
+        &[" lda $10000", " lda $123456", " lda $FFFFFF"],
+    );
+}

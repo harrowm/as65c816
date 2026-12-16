@@ -269,12 +269,11 @@ The lists are data: `src/dialects/functions.rs` and `spelling.rs`.
   through, and a user can write them too. Real `wla-65816` accepts `.byte .word .long .faraddr`
   and refuses `.res .dword .segment .rombank .set`. Fix: mark generated lines, then refuse in the
   user's text.
-- **We are stricter than the real tool** (a conformance gap, not bleed): asar takes `bra.b`, `bne.w`,
-  `brl.w` and `lda $1000000`; WLA-DX takes `jsr.l`, `bra.b`, `brl.w`, `lda.w (1)` and
-  `lda $1000000`.
-- **We are laxer than the real tool**: ca65 rejects `lda #L` and `ldy #L` (a 16-bit label in an 8-bit
-  immediate: "Range error") and `lda L,s` with a 16-bit `L`; merlin32 rejects `lda $1000000`. We build
-  them (the value is cut).
+- **Conformance gaps, fixed** (each was checked against the real tool and has a case in
+  `tests/dialect_boundaries.rs`): asar's `bra.b`, `bne.w`, `brl.w` and `lda $1000000` (a suffix on a
+  branch is ignored; an address keeps its low 24 bits); WLA-DX's `jsr.l` (is `jsl`), `bra.b`,
+  `brl.w`, `lda.w (1)` and `lda $1000000`; merlin32 refuses `lda $1000000`. ca65's `lda #L`,
+  `ldy #L` and `lda L,s` with a 16-bit label were already refused.
 - **Not audited:** the native syntax's own list (it is the superset on purpose); `if`/`macro`
   keywords of each dialect; asar's SPC700 and Super FX instruction sets; operand forms beyond the
   ones in the probe (about 120 spellings per dialect).

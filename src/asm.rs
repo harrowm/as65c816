@@ -1908,6 +1908,7 @@ impl<'a> Pass<'a> {
                 .size_by_spelling
                 .then_some(self.pc >> 16),
             wrap_negative: self.profile.operands.negative_addresses_wrap,
+            wrap_big: self.profile.operands.big_addresses_wrap,
         }
     }
 
@@ -2457,6 +2458,8 @@ struct Hints {
     code_bank: Option<i64>,
     /// A negative value is its two's complement in the operand's width.
     wrap_negative: bool,
+    /// An address past 24 bits keeps its low 24 bits.
+    wrap_big: bool,
 }
 
 /// Pick the smallest form in `list` that holds `value` (never below `floor`), promoting
@@ -2473,6 +2476,11 @@ fn sized(
     if known && value < 0 && hints.fixed_class.is_none() && !hints.wrap_negative {
         return fail("E0012", format!("an address cannot be negative ({value})"));
     }
+    let value = if hints.wrap_big && value > 0xFF_FFFF {
+        value & 0xFF_FFFF
+    } else {
+        value
+    };
     if known && value > 0xFF_FFFF && hints.fixed_class.is_none() {
         return fail(
             "E0012",

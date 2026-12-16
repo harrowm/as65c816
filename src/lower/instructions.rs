@@ -164,6 +164,25 @@ impl Lowerer<'_> {
                 }
             },
         };
+        // asar reads a size suffix on a branch and ignores it.
+        let suffix = if self.rules.branch_suffix_ignored
+            && matches!(
+                resolved.mnemonic,
+                Mnemonic::BRA
+                    | Mnemonic::BRL
+                    | Mnemonic::BCC
+                    | Mnemonic::BCS
+                    | Mnemonic::BEQ
+                    | Mnemonic::BNE
+                    | Mnemonic::BMI
+                    | Mnemonic::BPL
+                    | Mnemonic::BVC
+                    | Mnemonic::BVS
+            ) {
+            None
+        } else {
+            suffix
+        };
         let operand = match node.children().find(|c| !is_expr(c.kind())) {
             None => Operand::None,
             Some(op) => self.operand(&op, loc)?,
