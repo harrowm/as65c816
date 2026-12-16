@@ -48,13 +48,7 @@ server cover the 65816; SPC700 and Super FX are assembled as well.
       and `prodos.py` goes; README and docs.
    Not done: boot blocks, files over 128 KB, a subdirectory over 12 files (it errors).
 
-10. **From the Firebird port's notes** (the rest of them were fixed or are answered): a warning for a
-    `sta` in 16-bit M to a label that overlaps the next label (a two-byte store into a one-byte
-    variable); `--warn-unused` calls a variable written-never-read when it is read only as
-    `Other + n` from a label before it (treat a label as read when an earlier label in the same
-    section, at most n bytes before it, is read at `+ n`); a `proc` that left an 8-bit accumulator
-    after `jsr` (E0012) could not be reproduced: a `php`/`sep`/`plp` callee gives the caller its own
-    width, and one that ends in `sep` gives the caller 8 bits by design: ask for the code.
+10. **From the Firebird port's notes**: all done (W0046, unused names read as `Label + n`, the `proc` width bug, the RDVBLBAR comment, the `--omf-entry` message).
 
 ## Parked (wanted, not started)
 

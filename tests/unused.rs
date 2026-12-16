@@ -13,7 +13,9 @@ fn warnings(source: &str, all: bool) -> Vec<(&'static str, String)> {
     options.checks.warn_unused = all;
     assemble("main.s", &loader, &mut sink, &options);
     sink.iter()
-        .filter(|d| d.severity == Severity::Warning && matches!(d.code, "W0043" | "W0044" | "W0046"))
+        .filter(|d| {
+            d.severity == Severity::Warning && matches!(d.code, "W0043" | "W0044" | "W0046")
+        })
         .map(|d| (d.code, d.message.clone()))
         .collect()
 }
