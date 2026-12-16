@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+* **`as65c816 disk`** (issue #17): `new`, `add`, `mkdir` and `ls` make a ProDOS disk image and put
+  programs on it, with folders, upper-case names, the file type (`$B3` for a `.s16`) and a Finder icon
+  in `/ICONS` (a built-in picture; `--icon FILE.icn` or `--no-icon`). `new --from SYSTEM.po` copies a
+  bootable disk to add to. `examples/prodos.py` is gone: `build-disk.sh` uses the subcommand.
+  `examples/icon.py` draws an icon of your own.
+
 ## 0.8.1 - 2026-12-16
 
 * **`pi` works in a whole-number equate** (`TAU = 2 * pi`, `P = pi` were "undefined symbol"), and the

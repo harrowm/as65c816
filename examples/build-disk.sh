@@ -120,7 +120,7 @@ for dir in "$here"/*/; do
 done
 
 if [ ${#files[@]} -eq 0 ]; then echo "nothing was built" >&2; exit 1; fi
-if [ -n "$base" ]; then cp "$base" "$out"; else python3 -I "$here/prodos.py" new "$out" --name "$volume"; fi
-python3 -I "$here/prodos.py" add "$out" "${files[@]}"
+if [ -n "$base" ]; then "$asm" disk new "$out" --from "$base"; else "$asm" disk new "$out" --name "$volume"; fi
+"$asm" disk add "$out" "${files[@]}"
 echo "wrote $out"
-python3 -I "$here/prodos.py" ls "$out"
+"$asm" disk ls "$out"

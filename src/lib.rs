@@ -30,6 +30,7 @@ pub mod expr;
 mod fixpoint;
 pub mod format;
 pub mod freespace;
+pub mod icon;
 pub mod ihex;
 pub mod layout;
 pub mod lexer;
@@ -47,6 +48,7 @@ pub mod output;
 pub mod parser;
 pub mod placement;
 #[cfg(feature = "config")]
+pub mod prodos;
 pub mod project;
 pub mod report;
 pub mod rom;
