@@ -69,6 +69,8 @@ fn the_folder_entry_and_header_point_at_each_other() {
     let header = key * BLOCK + 4;
     assert_eq!(image[header] >> 4, 0xE);
     assert_eq!(name(image, header), "ICONS");
+    assert_eq!(image[header + 0x10], 0x76, "reserved");
+    assert_eq!(image[header + 0x1E], 0xE3, "access");
     assert_eq!(image[header + 0x1F], 0x27, "entry length");
     assert_eq!(image[header + 0x20], 13, "entries per block");
     assert_eq!(w(image, header + 0x21), 1, "one file in it");

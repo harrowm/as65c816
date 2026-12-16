@@ -349,8 +349,10 @@ impl Volume {
         let header = at + 4;
         self.data[header] = 0xE0 | name.len() as u8;
         self.data[header + 1..header + 1 + name.len()].copy_from_slice(name.as_bytes());
-        self.data[header + 0x10] = 0x75; // (reserved; what ProDOS writes)
-        self.data[header + 0x1E] = 0xC3; // access
+        // (The first reserved byte of a folder header is $76, and its access $E3: as written by
+        // the tool the Finder was tested with.)
+        self.data[header + 0x10] = 0x76;
+        self.data[header + 0x1E] = 0xE3;
         self.data[header + 0x1F] = ENTRY as u8;
         self.data[header + 0x20] = PER_BLOCK as u8;
         self.data[header + 0x23..header + 0x25].copy_from_slice(&(block as u16).to_le_bytes());
