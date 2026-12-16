@@ -34,6 +34,20 @@ server cover the 65816; SPC700 and Super FX are assembled as well.
 8. **File upstream issues** from `docs/upstream-quirks.md` (WLA-DX first: W-1, W-6, W-9) after
    re-running each repro on the newest release.
 
+9. **`as65c816 disk`** (issue #17), in one go:
+   1. `src/prodos.rs` (library, std only): a ProDOS volume in memory: new, open, `mkdir`, `add` (path,
+      upper-cased and checked names, type, aux), `ls`; subdirectories (key block, header with parent
+      pointer and entry length, entry in the parent); port of `examples/prodos.py`.
+   2. `src/icon.rs`: the Finder icon file (type `$CA`) written as the Firebird port's `icon_art.py`
+      does (layout from that script), with a generic default: black "LDA" and "JMP" on white.
+   3. `disk new|add|mkdir|ls` in the command line; `add` of a `.s16` or type `$B3` defaults the type
+      to `$B3` and puts the default icon in `/ICONS` (`--icon FILE.icn` replaces it, `--no-icon`
+      leaves it out); `new --from SYSTEM.po` copies a disk to add to.
+   4. Tests that read the written image back as GS/OS does (name case, header counts, parent pointer,
+      icon type and match record); `examples/icon.py` (replace the icon); `build-disk.sh` uses `disk`
+      and `prodos.py` goes; README and docs.
+   Not done: boot blocks, files over 128 KB, a subdirectory over 12 files (it errors).
+
 ## Parked (wanted, not started)
 
 Branch relaxation; width scopes (`with a16`); `.pstr` and fixed-point data; macro default and named

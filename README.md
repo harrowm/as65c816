@@ -314,8 +314,30 @@ Options: `--omf-segment NAME=kind,attributes,...` (kinds `code`, `data`, `jump-t
 none|compact|super` for `RELOC`/`INTERSEG` (every loader), `cRELOC`/`cINTERSEG`, or `SUPER`
 records (GS/OS 5 and later; the smallest). Sections named `DATA`, `BSS` and `RODATA` are data
 segments, the rest code. The file is plain OMF: the ProDOS file type (`$B3` for an S16
-application) is for you to set when you copy it to a disk image. Not written: symbol records,
+application) is set when you copy it to a disk image, which `as65c816 disk` does (below). Not written: symbol records,
 library files, or a symbol file from `link` (`--symbols` is ignored with `--omf`).
+
+### A disk image with the program and its icon
+
+```
+as65c816 build game.s --omf -o dist/GAME.s16
+as65c816 disk new dist/GAME.po --name GAME
+as65c816 disk add dist/GAME.po GAME:dist/GAME.s16
+as65c816 disk ls  dist/GAME.po
+```
+
+`disk new` makes an empty ProDOS volume (`--blocks N`, 1600 by default; `--from SYSTEM.po` starts from
+a copy of a bootable disk instead). `disk add` takes `NAME:FILE[:TYPE[:AUX]]` (`DIR/NAME` puts the
+file in a folder); TYPE and AUX are `$B3`, `0xB3`, `B3` (a letter a to f makes it hexadecimal) or
+decimal. A file that ends in `.s16` is type `$B3` unless you say; anything else is `$06` with the
+address `$2000`. `disk mkdir PATH` makes a folder and `disk ls IMAGE [PATH]` lists one. Names are
+written in upper case (GS/OS cannot open a folder stored in lower case) and a name that is not a
+ProDOS name is refused. A new disk has no boot code; a folder holds 12 files at most.
+
+A program of type `$B3` also gets a Finder icon: `disk add` makes the folder `ICONS` if need be and
+puts an icon file (type `$CA`) there, matched to the program's name and type. The built-in picture
+is a white page with "LDA" and "JMP" on it. `--no-icon` leaves it out and `--icon FILE.icn` uses your
+own; `examples/icon.py` draws one from text, with the 640-mode colours explained.
 
 ## Running ca65, asar and WLA-DX source
 
@@ -604,7 +626,7 @@ same files too, and `tests/examples_dialects.rs` keeps ours equal. The WLA-DX ve
 `MAC`, `LUP` and `]` variables, with the tables that need functions worked out beforehand.
 
 `examples/build-disk.sh` builds every program and puts them on a ProDOS disk image for an emulator
-as system files (`NAME.N.SYSTEM` native, `.A.` asar, `.C.` ca65); `examples/prodos.py` writes the
+as system files (`NAME.N.SYSTEM` native, `.A.` asar, `.C.` ca65); `as65c816 disk` writes the
 volume, and `-i disk.po` adds them to a copy of a bootable disk.
 
 ## Differences from other assemblers

@@ -1,5 +1,7 @@
 //! The `as65c816` command line.
 
+mod disk_cmd;
+
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -104,6 +106,8 @@ enum Command {
     Disasm(DisasmArgs),
     /// Format source files in the one house style.
     Fmt(FmtArgs),
+    /// Make a ProDOS disk image and put programs, folders and Finder icons on it.
+    Disk(disk_cmd::DiskArgs),
     /// Run the language server on standard input and output.
     Lsp,
 }
@@ -543,6 +547,7 @@ fn main() -> ExitCode {
         Command::Link(args) => link(&args),
         Command::Disasm(args) => disasm(&args),
         Command::Fmt(args) => fmt(&args),
+        Command::Disk(args) => disk_cmd::disk(args),
         Command::Lsp => lsp(),
     }
 }
