@@ -224,7 +224,7 @@ macro project(coord, centre, dest)
         clc
         adc <coord>
         clc
-        adc #<centre>
+        adc.w #<centre>
         sta <dest>,y
 endmacro
 

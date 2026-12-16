@@ -19,9 +19,20 @@ server cover the 65816; SPC700 and Super FX are assembled as well.
 3. **Mutation sweep** on GitHub Actions only (never locally: it overloads the machine). The first
    partial sweep missed 556 mutants; the later code (front-end hooks, asar conditions, fixpoint,
    fuzz) has not been swept.
-4. **Native syntax:** `.warn` and `.print` are accepted and ignored.
-5. **WLA-DX:** object and library files written to disk, `.LIBRARY`, linker scripts beyond what the
-   corpus uses.
+4. ~~Native `.warn` and `.print`~~ done.
+5. ~~WLA-DX link files~~ done (`--linkfile`, libraries, sections, `-d`). Binary `.o`/`.lib` files are
+   not done; `.LIBRARY` is not a real directive.
+
+6. **Dialect bleed leftovers** (details and the real-tool results in `docs/upstream-quirks.md`, "Dialect
+   bleed"). Each is fixed by comparing with the real tool first, then a case in
+   `tests/dialect_boundaries.rs`:
+   - Not audited yet: `if`/`macro` keywords per dialect; asar SPC700 and Super FX instruction sets;
+     operand forms beyond the ~120 probed.
+7. **Asar 2.0 mode** (waits for a tagged release): multi-line comments, `freespace_settings`, nested
+   macros, C-order `if` conditions, the removed features. See the end of the asar section of
+   `docs/upstream-quirks.md`.
+8. **File upstream issues** from `docs/upstream-quirks.md` (WLA-DX first: W-1, W-6, W-9) after
+   re-running each repro on the newest release.
 
 ## Parked (wanted, not started)
 

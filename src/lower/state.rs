@@ -23,6 +23,9 @@ pub(super) struct Scopes {
 pub(super) struct Names {
     /// Constants known while reading (`-D`, and `=` equates that need no labels): what `.if` can see.
     pub(super) consts: HashMap<String, i64>,
+    /// The equates whose value is a decimal (`TAU = 6.28...`): the whole number in `consts` is the
+    /// value cut for an integer field, and this keeps the fraction for math that uses the name.
+    pub(super) decimals: HashMap<String, f64>,
     /// Every name defined so far (for `.ifdef`).
     pub(super) known: HashSet<String>,
     /// Symbols that can be set again (`name .set v`, `name := v`): how many times so far.

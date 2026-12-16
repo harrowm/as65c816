@@ -74,3 +74,5 @@ files; same-named and unnamed segments; long names.
   segment too (`DW FAR,START`), and `LDA #FAR+2` loses the `+2` in the relocation record. A branch
   into another segment (`BRA FAR`) is written as `80 FE` there and is an error here.
 * `LUP` nested in `LUP` (the real tool refuses it too).
+
+Five showcase programs are in `examples/*/*-merlin.s` (see the README); the real `merlin32` builds them to the same bytes.

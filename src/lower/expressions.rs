@@ -229,7 +229,10 @@ impl Lowerer<'_> {
         let text = node.text().to_string();
         let text = text.as_str();
         if self.rules.native_float_math {
-            if !(has_decimal_point(text) || crate::expr::calls_native_math(text)) {
+            if !(has_decimal_point(text)
+                || crate::expr::calls_native_math(text)
+                || self.uses_decimal_name(node))
+            {
                 return None;
             }
             return self.float_tree(node, false);
@@ -243,6 +246,59 @@ impl Lowerer<'_> {
             return self.float_tree(node, mode.truncate);
         }
         self.float_math_text(text)
+    }
+
+    /// A name with a whole value, known from now on and emitted as an assignment.
+    pub(super) fn define_const(&mut self, name: &str, value: i64, loc: Loc) {
+        self.names.known.insert(name.to_string());
+        self.names.consts.insert(name.to_string(), value);
+        let item = Item::Assign(
+            name.to_string(),
+            Expr::Num {
+                value,
+                digits: None,
+            },
+        );
+        self.stmts.push(Stmt { loc, item });
+    }
+
+    /// The fractional value of an equate's expression (a decimal stays a decimal for the math that
+    /// names it; the whole number is what an integer field takes).
+    pub(super) fn decimal_value(&self, node: &SyntaxNode) -> Option<f64> {
+        if self.rules.native_float_math {
+            self.float_math(node).filter(|f| f.fract() != 0.0)
+        } else {
+            None
+        }
+    }
+
+    /// Remember (or forget) that `name` holds a decimal.
+    pub(super) fn set_decimal(&mut self, name: &str, decimal: Option<f64>) {
+        match decimal {
+            Some(f) => self.names.decimals.insert(name.to_string(), f),
+            None => self.names.decimals.remove(name),
+        };
+    }
+
+    /// Does the expression use a name that is a decimal equate (`TAU = 6.28`)?
+    fn uses_decimal_name(&self, node: &SyntaxNode) -> bool {
+        !self.names.decimals.is_empty()
+            && node
+                .descendants()
+                .filter(|n| n.kind() == SyntaxKind::NameRef)
+                .any(|n| self.names.decimals.contains_key(&self.resolved_name(&n)))
+    }
+
+    /// The name a `NameRef` stands for: scoped, and the setting of it in force (`.set`).
+    fn resolved_name(&self, node: &SyntaxNode) -> String {
+        let whole: String = node
+            .children_with_tokens()
+            .filter_map(|e| e.into_token())
+            .filter(|t| !t.kind().is_trivia())
+            .map(|t| t.text().to_string())
+            .collect();
+        let name = self.scoped(&whole);
+        self.names.alias.get(&name).cloned().unwrap_or(name)
     }
 
     /// Is this number true, when it is a fraction? asar casts a value to a whole number, but a test
@@ -293,15 +349,17 @@ impl Lowerer<'_> {
                 Some(if truncate { value.trunc() } else { value })
             }
             NameRef => {
-                let whole: String = node
-                    .children_with_tokens()
-                    .filter_map(|e| e.into_token())
-                    .filter(|t| !t.kind().is_trivia())
-                    .map(|t| t.text().to_string())
-                    .collect();
-                let name = self.scoped(&whole);
-                let name = self.names.alias.get(&name).cloned().unwrap_or(name);
-                self.names.consts.get(&name).map(|v| *v as f64)
+                let name = self.resolved_name(node);
+                match self.names.decimals.get(&name) {
+                    Some(decimal) => Some(*decimal),
+                    // (`pi` is there for the native syntax's math unless the program has its own.)
+                    None => self.names.consts.get(&name).map(|v| *v as f64).or_else(|| {
+                        (self.rules.native_float_math
+                            && name == "pi"
+                            && !self.names.known.contains("pi"))
+                        .then_some(std::f64::consts::PI)
+                    }),
+                }
             }
             Paren => self.float_tree(&node.children().next()?, truncate),
             Unary => {
@@ -349,6 +407,14 @@ impl Lowerer<'_> {
             }
             Call => {
                 let name = first_significant(node)?.text().to_ascii_lowercase();
+                // (A function the language does not have is left for `call` to report.)
+                if self
+                    .rules
+                    .builtin_functions
+                    .is_some_and(|known| !known.contains(&name.as_str()))
+                {
+                    return None;
+                }
                 let args = node
                     .children()
                     .map(|a| self.float_tree(&a, truncate))
@@ -364,6 +430,27 @@ impl Lowerer<'_> {
         // asar does its math in floating point: a sum of decimals is worked out as one (and so is
         // a division, once `math round` is off: `7/2*2` is 7 there, and 6 with whole numbers).
         if matches!(node.kind(), Binary | Call | Paren | Unary) {
+            if let Some(known) = self.rules.builtin_functions {
+                // A function the language does not have is an error, whoever works the math out
+                // (unless the program defined one of that name).
+                for call in node.descendants().filter(|n| n.kind() == Call) {
+                    let name = first_significant(&call)?.text().to_ascii_lowercase();
+                    let texts: Vec<String> =
+                        call.children().map(|a| a.text().to_string()).collect();
+                    if !known.contains(&name.as_str())
+                        && frontend::for_dialect(self.cache.dialect)
+                            .function_text(self, &name, &texts)
+                            .is_none()
+                    {
+                        self.error(
+                            "E0016",
+                            format!("`{name}` is not a function of this language"),
+                            Some(loc),
+                        );
+                        return None;
+                    }
+                }
+            }
             let text = node.text().to_string();
             if let Some(f) = self.float_math(node) {
                 // A whole number (give or take rounding) is that; anything else is at least one

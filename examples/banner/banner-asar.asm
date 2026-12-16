@@ -43,7 +43,7 @@ Main:
         pla
         tax
         inx
-        cpx #sizeof(Msg)    ; how many messages there are
+        cpx.b #sizeof(Msg)  ; how many messages there are
         bcc .each
         jsr RDKEY            ; wait for a key, so the messages can be read
         jsr MLI             ; ProDOS 8: QUIT, back to the program that started this one

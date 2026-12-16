@@ -170,7 +170,19 @@ impl Lowerer<'_> {
         if let Some((name, mut def, size)) = self.wla.types.open_struct.take() {
             if lower.starts_with(".endst") {
                 if let Some(size) = size {
-                    // (`SIZE n` makes the struct at least that big.)
+                    // (`SIZE n` pads the struct out to that size; the members may not be bigger.)
+                    if let (Size::Num(a), Size::Num(b)) = (&def.size, &size)
+                        && a > b
+                    {
+                        let id = plain.id;
+                        self.wla_error(
+                            id,
+                            line,
+                            format!(
+                                ".STRUCT \"{name}\"'s calculated size is {a}, but explicitly given SIZE is {b} -> make SIZE larger!"
+                            ),
+                        );
+                    }
                     def.size = match (&def.size, &size) {
                         (Size::Num(a), Size::Num(b)) => Size::Num(*a.max(b)),
                         _ => size,
@@ -348,11 +360,6 @@ impl Lowerer<'_> {
         let Some((members, size)) = self.wla_line_members(plain, line, stmt, &Size::Num(0)) else {
             return false;
         };
-        let named = members
-            .iter()
-            .any(|m| !m.name.contains('.') && stmt.to_ascii_lowercase().contains("instanceof"))
-            || !stmt.to_ascii_lowercase().contains("instanceof");
-        let _ = named;
         for m in &members {
             let name = self.wla_define_dotted(&m.name);
             self.wla_plain(plain, line, &format!("{name} = * + {}", m.offset));

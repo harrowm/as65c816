@@ -276,6 +276,12 @@ fn balanced_pushes_and_the_rts_trick_are_not_warned_about() {
 }
 
 #[test]
+fn an_rti_with_nothing_left_pushed_is_not_warned_about() {
+    assert!(warnings(" jsr f\n rts\nf: pha\n pla\n rti\n").is_empty());
+    assert!(warnings("f: rti\n").is_empty());
+}
+
+#[test]
 fn paths_with_different_numbers_of_pushes_are_a_warning() {
     let found = warnings("f: lda #1\n beq skip\n pha\nskip: nop\n pla\n rts\n");
     assert!(

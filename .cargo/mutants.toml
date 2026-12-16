@@ -58,6 +58,14 @@ exclude_re = [
     # collection ends at the `.endmacro`, and the depth is thrown away with it.
     'src/lower\.rs:1209:50: replace && with \|\| in Lowerer<[^>]+>::run',
     'src/lower\.rs:1216:38: replace match guard rept with true in Lowerer<[^>]+>::run',
+    # The default `Frontend` answers for `filesize()`, `objectsize()` and the like are only asked
+    # where the parser lets such a call through, and only asar's does.
+    'src/lower/frontend\.rs:(95|114):9: replace Frontend::(reads_files|struct_sizes) ',
+    # An alignment of 1 moves nothing, so `align > 1` and `align >= 1` say the same.
+    'src/placement\.rs:187:27: replace > with >= in Used::find',
+    # asar never looks at whether an `else` was seen (only the other front ends report a branch
+    # after it), and its `while` bodies run at one depth whatever the count says.
+    'src/lower/asar\.rs:(490:54|515:49): replace (==|\+) with (!=|\*) in Lowerer<[^>]+>::(asar_conditional|asar_while)',
 ]
 # Do not mutate test code.
 exclude_globs = ["**/tests/**"]

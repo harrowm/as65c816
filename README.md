@@ -436,10 +436,12 @@ code that runs at that address). The disassembler, formatter and language server
 
 Native expressions have floating point functions, worked out while assembling: `sin`, `cos`, `tan`,
 `asin`, `acos`, `atan`, `log`, `log2`, `log10`, `sqrt`, `pow(x, y)`, `round`, `floor` and `ceil`,
-and decimal numbers (`1.5`). A name that is a constant by then (a `.repeat` counter, an equate) has
-its value. A result that is a whole number give or take rounding is that number; any other is cut
+and decimal numbers (`1.5`), and the constant `pi` (unless the program defines its own). A name
+that is a constant by then (a `.repeat` counter, an equate) has its value, and an equate that holds
+a decimal (`TAU = 6.283185307179586`) keeps its fraction for the math that uses it; an integer field
+(`byte TAU`) takes the whole number. A result that is a whole number give or take rounding is that number; any other is cut
 off toward zero, so use `round()` when you want it rounded:
-`.repeat 64, i` `.word round(sin(i * 2 * 3.14159265 / 64) * 256)` `.endrepeat`.
+`.repeat 64, i` `.word round(sin(i * 2 * pi / 64) * 256)` `.endrepeat`.
 
 ## Hardware packages
 
@@ -592,6 +594,14 @@ bytes, and `tests/examples.rs` keeps ours equal and runs them on a CPU model):
 * `banner/`: a text-mode program that prints three messages. Native and ca65 use `.scope`, `.proc`,
   `.enum`, `.concat`, `.sprintf` and `.strat`; asar uses a `table` file (so a string is plain text
   with the Apple II's high bit set), a `namespace`, a `struct` and defines inside strings.
+
+The same programs are also written in asar's, ca65's, WLA-DX's and Merlin 32's syntax (`*-asar.asm`,
+`*-ca65.s`, `*-wla.s`, `*-merlin.s`; not `toolbox`), as showcases of each. They build with `--dialect wla` or `--dialect merlin` (no layout
+file: the WLA-DX ones carry a `.MEMORYMAP`, the Merlin ones an `ORG`), to the same bytes as the
+native versions: the real `wla-65816` with `wlalink` and the real `merlin32` give those bytes from the
+same files too, and `tests/examples_dialects.rs` keeps ours equal. The WLA-DX versions use `.ENUM`,
+`.MACRO`, `.FUNCTION`, `.REPEAT ... INDEX`, `sin()` and `.ASCIITABLE`; the Merlin ones use `DUM`,
+`MAC`, `LUP` and `]` variables, with the tables that need functions worked out beforehand.
 
 `examples/build-disk.sh` builds every program and puts them on a ProDOS disk image for an emulator
 as system files (`NAME.N.SYSTEM` native, `.A.` asar, `.C.` ca65); `examples/prodos.py` writes the

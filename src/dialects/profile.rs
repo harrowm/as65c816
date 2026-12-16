@@ -34,6 +34,8 @@ pub struct Operands {
     /// A negative address as an operand is its two's complement in the width of the operand
     /// (`lda -2` is `A5 FE`, `lda.w -2` is `AD FE FF`), not an error.
     pub negative_addresses_wrap: bool,
+    /// An address past 24 bits keeps its low 24 bits (asar, WLA-DX); elsewhere it is an error.
+    pub big_addresses_wrap: bool,
 }
 
 /// Where code and labels go.
@@ -85,6 +87,7 @@ impl Dialect {
                     per_literal_is_operand: false,
                     literal_branch_is_displacement: false,
                     negative_addresses_wrap: false,
+                    big_addresses_wrap: false,
                 },
                 placement: Placement {
                     patch_rom: false,
@@ -108,6 +111,7 @@ impl Dialect {
                     per_literal_is_operand: false,
                     literal_branch_is_displacement: false,
                     negative_addresses_wrap: true,
+                    big_addresses_wrap: false,
                 },
                 placement: Placement {
                     patch_rom: false,
@@ -131,6 +135,7 @@ impl Dialect {
                     per_literal_is_operand: false,
                     literal_branch_is_displacement: true,
                     negative_addresses_wrap: true,
+                    big_addresses_wrap: true,
                 },
                 placement: Placement {
                     patch_rom: false,
@@ -154,6 +159,7 @@ impl Dialect {
                     per_literal_is_operand: true,
                     literal_branch_is_displacement: false,
                     negative_addresses_wrap: false,
+                    big_addresses_wrap: true,
                 },
                 placement: Placement {
                     patch_rom: true,

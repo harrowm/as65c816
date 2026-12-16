@@ -113,6 +113,8 @@ pub struct Inputs {
     pub objects: Vec<String>,
     /// asar's dialect patches a ROM: this is the file as it was, for `read1()` and the like.
     pub rom: Option<Vec<u8>>,
+    /// WLA-DX: what the program's link file says (libraries' banks and slots, sections that move).
+    pub link: Option<crate::wla_link::LinkPlan>,
 }
 
 /// How the result is laid out and linked.
@@ -264,6 +266,7 @@ pub fn assemble(
     cache.rom = options.inputs.rom.as_deref().map(Into::into);
     cache.text_defines = options.inputs.text_defines.clone();
     cache.auto_import = options.linking.auto_import && options.linking.object;
+    cache.plan = options.inputs.link.clone().map(std::rc::Rc::new);
     let mut diagnostics = Diagnostics::new();
     let (mut result, _, settled) = crate::fixpoint::settle(
         HashMap::<usize, i64>::new(),
@@ -1905,6 +1908,7 @@ impl<'a> Pass<'a> {
                 .size_by_spelling
                 .then_some(self.pc >> 16),
             wrap_negative: self.profile.operands.negative_addresses_wrap,
+            wrap_big: self.profile.operands.big_addresses_wrap,
         }
     }
 
@@ -2454,6 +2458,8 @@ struct Hints {
     code_bank: Option<i64>,
     /// A negative value is its two's complement in the operand's width.
     wrap_negative: bool,
+    /// An address past 24 bits keeps its low 24 bits.
+    wrap_big: bool,
 }
 
 /// Pick the smallest form in `list` that holds `value` (never below `floor`), promoting
@@ -2470,6 +2476,11 @@ fn sized(
     if known && value < 0 && hints.fixed_class.is_none() && !hints.wrap_negative {
         return fail("E0012", format!("an address cannot be negative ({value})"));
     }
+    let value = if hints.wrap_big && value > 0xFF_FFFF {
+        value & 0xFF_FFFF
+    } else {
+        value
+    };
     if known && value > 0xFF_FFFF && hints.fixed_class.is_none() {
         return fail(
             "E0012",

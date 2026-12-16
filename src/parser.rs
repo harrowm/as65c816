@@ -22,7 +22,7 @@
 
 use rowan::{Checkpoint, GreenNode, GreenNodeBuilder, TextRange, TextSize};
 
-use crate::dialects::{Dialect, ParserRules};
+use crate::dialects::{Dialect, ParserRules, Prefix};
 use crate::lexer::{Token, lex};
 use crate::syntax::{SyntaxKind, SyntaxNode};
 
@@ -686,8 +686,15 @@ impl<'a> Parser<'a> {
                 }
                 self.finish();
             }
-            Some(kind) if self.rules.expr.prefix_op(kind).is_some() => {
+            Some(kind)
+                if self.rules.expr.prefix_op(kind).is_some()
+                    && (self.rules.expr.prefix_op(kind) != Some(Prefix::BankShorthand)
+                        || self.tokens.get(self.pos + 1).map(|t| t.kind) == Some(Colon)) =>
+            {
                 self.start_at(checkpoint, Unary);
+                if self.rules.expr.prefix_op(kind) == Some(Prefix::BankShorthand) {
+                    self.bump();
+                }
                 self.bump();
                 self.expr_bp(PREFIX_BP);
                 self.finish();
@@ -699,7 +706,7 @@ impl<'a> Parser<'a> {
             }
             Some(Ident)
                 if (self.rules.any_name_calls
-                    || crate::expr::is_native_call(self.tokens[self.pos].text))
+                    || self.rules.call_names.is_call(self.tokens[self.pos].text))
                     && self
                         .tokens
                         .get(self.pos + 1)

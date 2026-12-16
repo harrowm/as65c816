@@ -2,7 +2,7 @@
 //!
 //! * `name` is global; `@child` belongs to the last global label, `@@grandchild` to the last
 //!   `@child`, and `Parent@Child` names one from anywhere.
-//! * `_name` is local: to the last global label, and to the section or isolated macro it is in.
+//! * `_name` is local: to the section or isolated macro it is in.
 //! * `__` is an unnamed label, `_b` the nearest one before and `_f` the next.
 //!
 //! Pure text and counters, so it is tested on its own. The names it makes are ordinary
@@ -51,13 +51,19 @@ impl Labels {
         if self.local_names.contains(name) {
             return self.local(name);
         }
+        // (`+` and `-` labels are not parents of anything.)
+        if name.bytes().all(|b| b == b'+') || name.bytes().all(|b| b == b'-') {
+            return name.to_string();
+        }
         self.global = name.to_string();
         self.cheap.clear();
         name.to_string()
     }
 
     fn local(&self, name: &str) -> String {
-        format!("wla_l{}_{}{name}", self.local_scope, self.global)
+        // (WLA-DX: a `_name` belongs to its section or isolated macro, and not to the global label
+        // before it: the same `_name` twice in one section is a mistake.)
+        format!("wla_l{}_{name}", self.local_scope)
     }
 
     /// The native name for a word that refers to a label, if it is one of the kinds that are
@@ -163,15 +169,25 @@ mod tests {
     }
 
     #[test]
-    fn locals_are_local_to_their_global_and_their_scope() {
+    fn a_plus_or_minus_label_is_not_the_parent_of_the_locals_after_it() {
+        let mut l = labels();
+        l.define("G");
+        let first = l.define("_x");
+        assert_eq!(l.define("+"), "+");
+        assert_eq!(l.define("--"), "--");
+        assert_eq!(l.reference("_x").unwrap(), first);
+    }
+
+    #[test]
+    fn locals_are_local_to_their_scope_not_to_the_global_label_before_them() {
         let mut l = labels();
         l.define("G");
         let first = l.define("_x");
         assert_eq!(l.reference("_x").unwrap(), first);
+        l.define("H");
+        assert_eq!(l.reference("_x").unwrap(), first);
         l.new_local_scope(2);
         assert_ne!(l.reference("_x").unwrap(), first);
-        l.define("H");
-        assert!(l.reference("_x").unwrap().contains("_H"));
         assert_eq!(l.reference("_y"), None);
     }
 

@@ -1143,7 +1143,7 @@ impl Lowerer<'_> {
 
     /// The arguments of `print` or `warn`: strings, and numbers (`hex(x)`, `hex(x,4)`, `dec(x)`,
     /// `bin(x)`, `double(x[,places])`, or an expression, which is written in decimal).
-    fn message_pieces(&mut self, rest: &str, loc: Loc) -> Option<Vec<MessagePiece>> {
+    pub(super) fn message_pieces(&mut self, rest: &str, loc: Loc) -> Option<Vec<MessagePiece>> {
         let mut pieces = Vec::new();
         for arg in Self::split_args(rest) {
             if arg.is_empty() {

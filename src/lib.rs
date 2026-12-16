@@ -56,6 +56,7 @@ pub mod syntax;
 pub mod testrun;
 mod unused;
 pub(crate) mod widths;
+pub mod wla_link;
 
 pub use asm::{Assembly, Options, assemble};
 pub use dialects::Dialect;

@@ -18,7 +18,7 @@ fn fnv(bytes: &[u8]) -> u64 {
     hash
 }
 
-fn build(source: &Path, config: Option<&Path>, asar: bool) -> String {
+fn build(source: &Path, config: Option<&Path>, asar: bool, dialect: Option<&str>) -> String {
     let out = std::env::temp_dir().join(format!(
         "as65c816-golden-{}-{}.bin",
         std::process::id(),
@@ -31,6 +31,9 @@ fn build(source: &Path, config: Option<&Path>, asar: bool) -> String {
     }
     if asar {
         command.arg("--asar");
+    }
+    if let Some(dialect) = dialect {
+        command.args(["--dialect", dialect]);
     }
     let result = command.arg("-o").arg(&out).output().unwrap();
     if !result.status.success() {
@@ -76,10 +79,16 @@ fn current() -> String {
                 })
                 .find(|p| p.exists());
             let asar = name.ends_with("-asar.asm");
+            // (The WLA-DX and Merlin versions carry their own memory map, and no layout file.)
+            let dialect = [("-wla.s", "wla"), ("-merlin.s", "merlin")]
+                .iter()
+                .find(|(suffix, _)| name.ends_with(suffix))
+                .map(|(_, d)| *d);
+            let config = config.filter(|_| dialect.is_none());
             if !(asar || name.ends_with(".s")) {
                 continue;
             }
-            let result = build(&file, config.as_deref(), asar);
+            let result = build(&file, config.as_deref(), asar, dialect);
             writeln!(report, "{folder_name}/{name}: {result}").unwrap();
         }
     }

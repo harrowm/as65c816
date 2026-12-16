@@ -7,7 +7,8 @@
 //! `stx`, `sty`) is a write, so a variable is called write-only only when every mention of it is one.
 
 use crate::expr::Expr;
-use crate::lower::{DataItem, Item, LinkKind, MessagePiece, Operand, RomItem, Stmt};
+use crate::lower::{DataItem, Item, LinkKind, MessagePiece, Operand, RomItem, SectionItem, Stmt};
+use crate::placement::Kind;
 use m65c816_isa::opcodes::Mnemonic;
 use std::collections::{HashMap, HashSet};
 
@@ -73,6 +74,92 @@ fn plain(name: &str) -> &str {
         Some(rest) => rest.split_once(':').map_or(rest, |(_, n)| n),
         None => name,
     }
+}
+
+/// `wlalink -d`: leave out the sections that nothing refers to. A `FORCE` or `OVERWRITE` section,
+/// and anything outside a section, is always kept, and so is every section holding a name that a
+/// kept one mentions (so on, to the end).
+pub(crate) fn discard_unreferenced(stmts: &mut Vec<Stmt>) {
+    // The statement ranges `[begin, end]` of the sections that may go, and the names each one holds.
+    let mut groups: Vec<(usize, usize, bool, HashSet<String>)> = Vec::new();
+    let mut open: Option<usize> = None;
+    for (i, stmt) in stmts.iter().enumerate() {
+        match &stmt.item {
+            Item::Section(SectionItem::Begin(decl)) => {
+                let may_go = !matches!(decl.kind, Kind::Force | Kind::Overwrite);
+                groups.push((i, i, may_go, HashSet::new()));
+                open = Some(groups.len() - 1);
+            }
+            Item::Section(SectionItem::End) => {
+                if let Some(g) = open.take() {
+                    groups[g].1 = i;
+                }
+            }
+            Item::Label(name) | Item::Assign(name, _) => {
+                if let Some(g) = open {
+                    groups[g].3.insert(name.clone());
+                }
+            }
+            _ => {}
+        }
+    }
+    let mentions = |range: std::ops::Range<usize>| -> HashSet<String> {
+        let mut out = HashSet::new();
+        for stmt in &stmts[range] {
+            for e in exprs(&stmt.item) {
+                let mut names = Vec::new();
+                e.names(&mut names);
+                for n in names {
+                    out.extend(n.split('\u{2}').map(|c| plain(c).to_string()));
+                }
+            }
+        }
+        out
+    };
+    let mut kept = vec![false; groups.len()];
+    let mut wanted: HashSet<String> = HashSet::new();
+    let mut inside = vec![false; stmts.len()];
+    for g in &groups {
+        for flag in &mut inside[g.0..=g.1] {
+            *flag = true;
+        }
+    }
+    // Everything outside a section is a root.
+    let mut start = 0;
+    for (i, flag) in inside.iter().enumerate() {
+        if *flag {
+            wanted.extend(mentions(start..i));
+            start = i + 1;
+        }
+    }
+    wanted.extend(mentions(start..stmts.len()));
+    loop {
+        let mut grew = false;
+        for (k, g) in groups.iter().enumerate() {
+            if kept[k] || (g.2 && g.3.is_disjoint(&wanted)) {
+                continue;
+            }
+            kept[k] = true;
+            grew = true;
+            wanted.extend(mentions(g.0..g.1 + 1));
+        }
+        if !grew {
+            break;
+        }
+    }
+    let mut drop = vec![false; stmts.len()];
+    for (k, g) in groups.iter().enumerate() {
+        if !kept[k] {
+            for flag in &mut drop[g.0..=g.1] {
+                *flag = true;
+            }
+        }
+    }
+    let mut index = 0;
+    stmts.retain(|_| {
+        index += 1;
+        !drop[index - 1]
+    });
 }
 
 /// What to say about names that nothing uses: `(statement index, code, message)`. With `all` off,

@@ -635,6 +635,17 @@ fn segments_without_a_layout_are_not_the_users_mistake() {
 }
 
 #[test]
+fn a_segment_without_a_layout_alone_says_nothing() {
+    use std::collections::HashMap;
+    let docs = HashMap::from([(
+        "/x/a.s".to_string(),
+        ".segment \"CODE\"\n nop\n".to_string(),
+    )]);
+    let by_file = as65c816::lsp::diagnostics("/x/a.s", &docs);
+    assert!(by_file["/x/a.s"].is_empty(), "{:?}", by_file["/x/a.s"]);
+}
+
+#[test]
 fn rename_to_a_name_that_differs_only_in_case_is_a_new_name_for_a_label_not_a_macro() {
     use as65c816::lsp::rename;
     use lsp_types::Position;

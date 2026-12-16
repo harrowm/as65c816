@@ -209,6 +209,16 @@ struct BuildArgs {
     /// Ignore any `as65c816.toml` project file.
     #[arg(long)]
     no_project: bool,
+    /// WLA-DX: the input is a link file (what `wlalink` reads). Its objects and libraries are the
+    /// sources of the same names (`main.o` is `main.s`), in its order; its `[definitions]`,
+    /// `[header]`, `[footer]`, `[sections]` and `[ramsections]` are acted on.
+    #[arg(long)]
+    linkfile: bool,
+    /// With `--linkfile`: leave out the sections that nothing refers to (`wlalink -d`).
+    #[arg(long, requires = "linkfile")]
+    discard_unused: bool,
+    #[arg(skip)]
+    plan: Option<as65c816::wla_link::LinkPlan>,
     /// Size operands the way ca65 does: by value alone (`lda $0012` is direct page, not absolute
     /// because it was written with four digits), and a label in a `--config` segment is an address
     /// within its bank (`jsr label` stays a `jsr` even above $FFFF).
@@ -442,10 +452,94 @@ fn parse_define(text: &str) -> Result<(String, i64), String> {
         .map_err(|_| format!("`{value}` is not a number"))
 }
 
+/// With `--linkfile`: the input is a link file, so the sources, definitions and the rest come from
+/// it.
+fn prepare_linkfile(args: &mut BuildArgs) -> Result<(), ExitCode> {
+    if !args.linkfile {
+        return Ok(());
+    }
+    let fail = |message: String| {
+        eprintln!("error: {message}");
+        ExitCode::from(2)
+    };
+    let text = std::fs::read_to_string(&args.input)
+        .map_err(|e| fail(format!("cannot read `{}`: {e}", args.input.display())))?;
+    let mut plan = as65c816::wla_link::LinkPlan::parse(&text)
+        .map_err(|e| fail(format!("{}: {e}", args.input.display())))?;
+    if let Some(group) = plan.unsupported.first() {
+        return Err(fail(format!(
+            "{}: `{group}` is not acted on here",
+            args.input.display()
+        )));
+    }
+    plan.discard_unused = args.discard_unused;
+    let mut sources = Vec::new();
+    for file in plan
+        .objects
+        .iter()
+        .chain(plan.libraries.iter().map(|l| &l.file))
+    {
+        let source =
+            as65c816::wla_link::source_for(file, |c| Path::new(c).is_file()).ok_or_else(|| {
+                fail(format!(
+                    "no source for `{file}` (looked for `.s` and `.asm`)"
+                ))
+            })?;
+        sources.push(PathBuf::from(source));
+    }
+    if sources.is_empty() {
+        return Err(fail(format!("{} lists no files", args.input.display())));
+    }
+    for (name, value) in &plan.definitions {
+        let (name, value) = parse_define(&format!("{name}={value}")).map_err(&fail)?;
+        if !args.define.iter().any(|(n, _)| *n == name) {
+            args.define.push((name, value));
+        }
+    }
+    if args.output.is_none() {
+        args.output = Some(args.input.with_extension("rom"));
+    }
+    let mut sources = sources.into_iter();
+    args.input = sources.next().expect("a source was found");
+    args.more = sources.collect();
+    args.plan = Some(plan);
+    Ok(())
+}
+
+/// With a link file: its header goes before the program and its footer after.
+fn with_header_and_footer(args: &BuildArgs, mut bytes: Vec<u8>) -> Result<Vec<u8>, ExitCode> {
+    let Some(plan) = &args.plan else {
+        return Ok(bytes);
+    };
+    let read = |names: &[String]| -> Result<Vec<u8>, ExitCode> {
+        let mut all = Vec::new();
+        for name in names {
+            match std::fs::read(name) {
+                Ok(part) => all.extend(part),
+                Err(e) => {
+                    eprintln!("error: cannot read `{name}`: {e}");
+                    return Err(ExitCode::from(2));
+                }
+            }
+        }
+        Ok(all)
+    };
+    let (head, foot) = (read(&plan.header)?, read(&plan.footer)?);
+    bytes.splice(0..0, head);
+    bytes.extend(foot);
+    Ok(bytes)
+}
+
 fn main() -> ExitCode {
     match Cli::parse().command {
-        Command::Build(args) => build(&args),
-        Command::Test(args) => test(&args),
+        Command::Build(mut args) => match prepare_linkfile(&mut args) {
+            Ok(()) => build(&args),
+            Err(code) => code,
+        },
+        Command::Test(mut args) => match prepare_linkfile(&mut args) {
+            Ok(()) => test(&args),
+            Err(code) => code,
+        },
         Command::Link(args) => link(&args),
         Command::Disasm(args) => disasm(&args),
         Command::Fmt(args) => fmt(&args),
@@ -669,6 +763,7 @@ fn assemble_args(args: &BuildArgs) -> Result<as65c816::asm::Assembly, ExitCode> 
         options.inputs.defines.retain(|(n, _)| n != name);
         options.inputs.defines.push((name.clone(), *value));
     }
+    options.inputs.link.clone_from(&args.plan);
     options.inputs.objects = args
         .more
         .iter()
@@ -763,7 +858,11 @@ fn build(args: &BuildArgs) -> ExitCode {
             .output
             .clone()
             .unwrap_or_else(|| args.input.with_extension("bin"));
-        if let Err(code) = write_file(&output, rom) {
+        let rom = match with_header_and_footer(args, rom.clone()) {
+            Ok(rom) => rom,
+            Err(code) => return code,
+        };
+        if let Err(code) = write_file(&output, &rom) {
             return code;
         }
     } else {
@@ -773,6 +872,10 @@ fn build(args: &BuildArgs) -> ExitCode {
             eprintln!("error: {e}");
             return ExitCode::from(1);
         }
+        let bytes = match with_header_and_footer(args, bytes) {
+            Ok(bytes) => bytes,
+            Err(code) => return code,
+        };
         let output = args
             .output
             .clone()
