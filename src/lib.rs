@@ -47,8 +47,8 @@ pub mod opcodes_ext;
 pub mod output;
 pub mod parser;
 pub mod placement;
-#[cfg(feature = "config")]
 pub mod prodos;
+#[cfg(feature = "config")]
 pub mod project;
 pub mod report;
 pub mod rom;

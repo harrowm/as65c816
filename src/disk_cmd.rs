@@ -80,16 +80,34 @@ fn save(image: &PathBuf, volume: &Volume) -> Result<(), String> {
         .map_err(|e| format!("cannot write `{}`: {e}", image.display()))
 }
 
+fn split_spec(spec: &str) -> Result<Vec<&str>, String> {
+    let bad = || format!("`{spec}`: write NAME:FILE[:TYPE[:AUX]]");
+    let (name, rest) = spec.split_once(':').ok_or_else(bad)?;
+    // (A Windows path such as `C:\game.s16` has a colon of its own.)
+    let drive = {
+        let b = rest.as_bytes();
+        b.len() > 2 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'\\' | b'/')
+    };
+    let split_at = rest[if drive { 2 } else { 0 }..]
+        .find(':')
+        .map(|i| i + if drive { 2 } else { 0 });
+    let (file, tail) = match split_at {
+        Some(i) => (&rest[..i], rest[i + 1..].split(':').collect::<Vec<_>>()),
+        None => (rest, Vec::new()),
+    };
+    if name.is_empty() || file.is_empty() || tail.len() > 2 {
+        return Err(bad());
+    }
+    Ok([name, file].into_iter().chain(tail).collect())
+}
+
 fn add_one(
     volume: &mut Volume,
     spec: &str,
     icon: Option<&PathBuf>,
     no_icon: bool,
 ) -> Result<(), String> {
-    let parts: Vec<&str> = spec.split(':').collect();
-    if parts.len() < 2 || parts.len() > 4 || parts[0].is_empty() {
-        return Err(format!("`{spec}`: write NAME:FILE[:TYPE[:AUX]]"));
-    }
+    let parts = split_spec(spec)?;
     let (name, file) = (parts[0], parts[1]);
     let program = file.to_ascii_lowercase().ends_with(".s16");
     let field = |at: usize| parts.get(at).filter(|t| !t.is_empty());
@@ -180,5 +198,30 @@ pub fn disk(args: DiskArgs) -> ExitCode {
             eprintln!("error: {message}");
             ExitCode::from(1)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_spec_is_name_file_type_aux_and_a_drive_letter_is_part_of_the_file() {
+        assert_eq!(split_spec("A:f.s16").unwrap(), ["A", "f.s16"]);
+        assert_eq!(split_spec("A:f:$B3:0").unwrap(), ["A", "f", "$B3", "0"]);
+        assert_eq!(split_spec("A:C:\\x\\f.s16").unwrap(), ["A", "C:\\x\\f.s16"]);
+        assert_eq!(split_spec("A:C:/x/f:B3").unwrap(), ["A", "C:/x/f", "B3"]);
+        for bad in ["A", ":f", "A:", "A:f:1:2:3"] {
+            assert!(split_spec(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn numbers_are_hexadecimal_with_a_sign_or_a_letter() {
+        assert_eq!(number("$B3"), Ok(0xB3));
+        assert_eq!(number("0xb3"), Ok(0xB3));
+        assert_eq!(number("B3"), Ok(0xB3));
+        assert_eq!(number("10"), Ok(10));
+        assert!(number("zz").is_err());
     }
 }
