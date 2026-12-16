@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.0 - 2026-12-16
 
 * **Closer to the real assemblers** (each checked by running the tool): asar and WLA-DX ignore a size
   suffix on a branch (`bne.w`, `bra.b`), keep the low 24 bits of a bigger address, and WLA-DX reads
