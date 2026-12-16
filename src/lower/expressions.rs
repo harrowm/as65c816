@@ -229,7 +229,10 @@ impl Lowerer<'_> {
         let text = node.text().to_string();
         let text = text.as_str();
         if self.rules.native_float_math {
-            if !(has_decimal_point(text) || crate::expr::calls_native_math(text)) {
+            if !(has_decimal_point(text)
+                || crate::expr::calls_native_math(text)
+                || self.uses_decimal_name(node))
+            {
                 return None;
             }
             return self.float_tree(node, false);
@@ -243,6 +246,59 @@ impl Lowerer<'_> {
             return self.float_tree(node, mode.truncate);
         }
         self.float_math_text(text)
+    }
+
+    /// A name with a whole value, known from now on and emitted as an assignment.
+    pub(super) fn define_const(&mut self, name: &str, value: i64, loc: Loc) {
+        self.names.known.insert(name.to_string());
+        self.names.consts.insert(name.to_string(), value);
+        let item = Item::Assign(
+            name.to_string(),
+            Expr::Num {
+                value,
+                digits: None,
+            },
+        );
+        self.stmts.push(Stmt { loc, item });
+    }
+
+    /// The fractional value of an equate's expression (a decimal stays a decimal for the math that
+    /// names it; the whole number is what an integer field takes).
+    pub(super) fn decimal_value(&self, node: &SyntaxNode) -> Option<f64> {
+        if self.rules.native_float_math {
+            self.float_math(node).filter(|f| f.fract() != 0.0)
+        } else {
+            None
+        }
+    }
+
+    /// Remember (or forget) that `name` holds a decimal.
+    pub(super) fn set_decimal(&mut self, name: &str, decimal: Option<f64>) {
+        match decimal {
+            Some(f) => self.names.decimals.insert(name.to_string(), f),
+            None => self.names.decimals.remove(name),
+        };
+    }
+
+    /// Does the expression use a name that is a decimal equate (`TAU = 6.28`)?
+    fn uses_decimal_name(&self, node: &SyntaxNode) -> bool {
+        !self.names.decimals.is_empty()
+            && node
+                .descendants()
+                .filter(|n| n.kind() == SyntaxKind::NameRef)
+                .any(|n| self.names.decimals.contains_key(&self.resolved_name(&n)))
+    }
+
+    /// The name a `NameRef` stands for: scoped, and the setting of it in force (`.set`).
+    fn resolved_name(&self, node: &SyntaxNode) -> String {
+        let whole: String = node
+            .children_with_tokens()
+            .filter_map(|e| e.into_token())
+            .filter(|t| !t.kind().is_trivia())
+            .map(|t| t.text().to_string())
+            .collect();
+        let name = self.scoped(&whole);
+        self.names.alias.get(&name).cloned().unwrap_or(name)
     }
 
     /// Is this number true, when it is a fraction? asar casts a value to a whole number, but a test
@@ -293,15 +349,17 @@ impl Lowerer<'_> {
                 Some(if truncate { value.trunc() } else { value })
             }
             NameRef => {
-                let whole: String = node
-                    .children_with_tokens()
-                    .filter_map(|e| e.into_token())
-                    .filter(|t| !t.kind().is_trivia())
-                    .map(|t| t.text().to_string())
-                    .collect();
-                let name = self.scoped(&whole);
-                let name = self.names.alias.get(&name).cloned().unwrap_or(name);
-                self.names.consts.get(&name).map(|v| *v as f64)
+                let name = self.resolved_name(node);
+                match self.names.decimals.get(&name) {
+                    Some(decimal) => Some(*decimal),
+                    // (`pi` is there for the native syntax's math unless the program has its own.)
+                    None => self.names.consts.get(&name).map(|v| *v as f64).or_else(|| {
+                        (self.rules.native_float_math
+                            && name == "pi"
+                            && !self.names.known.contains("pi"))
+                        .then_some(std::f64::consts::PI)
+                    }),
+                }
             }
             Paren => self.float_tree(&node.children().next()?, truncate),
             Unary => {

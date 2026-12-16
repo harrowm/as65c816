@@ -1060,6 +1060,7 @@ impl Lowerer<'_> {
         mutable: bool,
         loc: Loc,
     ) -> Option<Item> {
+        let decimal = self.decimal_value(value);
         let value = self.expr(value, loc)?;
         if mutable {
             if self.names.known.contains(&name) && !self.names.mutables.contains_key(&name) {
@@ -1076,15 +1077,20 @@ impl Lowerer<'_> {
             *count += 1;
             let internal = format!("{name}#{count}");
             self.names.consts.insert(internal.clone(), known);
+            self.set_decimal(&internal, decimal);
             self.names.known.insert(name.clone());
             self.names.known.insert(internal.clone());
             self.names.alias.insert(name, internal.clone());
-            let value = Expr::Num {
-                value: known,
-                digits: None,
-            };
-            return Some(Item::Assign(internal, value));
+            let digits = None;
+            return Some(Item::Assign(
+                internal,
+                Expr::Num {
+                    value: known,
+                    digits,
+                },
+            ));
         }
+        self.set_decimal(&name, decimal);
         self.names.known.insert(name.clone());
         let env = Env {
             symbols: &self.names.consts,
@@ -1469,19 +1475,6 @@ impl Lowerer<'_> {
             block: None,
             counter: None,
         }
-    }
-
-    fn define_const(&mut self, name: &str, value: i64, loc: Loc) {
-        self.names.known.insert(name.to_string());
-        self.names.consts.insert(name.to_string(), value);
-        let item = Item::Assign(
-            name.to_string(),
-            Expr::Num {
-                value,
-                digits: None,
-            },
-        );
-        self.stmts.push(Stmt { loc, item });
     }
 
     /// The address to use for `*` in something evaluated while reading. It is not known yet, so

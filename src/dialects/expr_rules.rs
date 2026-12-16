@@ -19,6 +19,8 @@ pub enum Prefix {
     Op(UnOp),
     /// `!e`: 1 when `e` is 0.
     LogicalNot,
+    /// `<:e`: two tokens that together are the bank of `e` (asar; neither is a prefix alone).
+    BankShorthand,
 }
 
 /// The operators of a dialect's expressions as data: the parser reads the precedence from it and
@@ -132,12 +134,13 @@ static CA65_PREFIX: &[(SyntaxKind, Prefix)] = &[
     (SyntaxKind::Bang, Prefix::LogicalNot),
 ];
 
-/// asar's: only `-`, `+` and `~` (checked against asar: `<x`, `>x`, `^x`, `:x` and `!x` are errors
-/// there; the bank is `bank(x)`).
+/// asar's: `-`, `+`, `~` and the two-token `<:x` (checked against asar: `<x`, `>x`, `^x`, `:x` and
+/// `!x` are errors there; the bank is `bank(x)`).
 static ASAR_PREFIX: &[(SyntaxKind, Prefix)] = &[
     (SyntaxKind::Minus, Prefix::Op(UnOp::Neg)),
     (SyntaxKind::Plus, Prefix::Op(UnOp::Plus)),
     (SyntaxKind::Tilde, Prefix::Op(UnOp::Not)),
+    (SyntaxKind::Lt, Prefix::BankShorthand),
 ];
 
 /// WLA-DX's: `<` low byte, `>` high byte, `:` bank; `~` is not, and `^` is only a power.

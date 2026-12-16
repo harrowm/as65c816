@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+* **A decimal equate keeps its fraction** (issue #15): `TAU = 6.283185307179586` then
+  `round(TAU * 100)` is 628, not 600, and so for `.set` and for equates made from other decimal
+  equates. An integer field (`byte TAU`) still takes the whole number. The native syntax also has
+  `pi`.
 * **Dialects refuse what is not theirs.** asar no longer takes `abs()`, `pow()`, `sign()`, the `<`, `>`
   and `^` operators, `ina`/`blt`-style aliases, `jmp.l`, `pea #` or `mvn #`; ca65 takes none of the
   asar/WLA functions, size suffixes (`lda.l`) or `.db`/`.dw`; WLA-DX no longer takes `arccos`, `log2`,

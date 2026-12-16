@@ -159,3 +159,9 @@ fn merlin_has_no_functions_and_none_of_the_other_aliases() {
         ],
     );
 }
+
+#[test]
+fn asar_has_the_two_token_bank_shorthand_and_nothing_like_it() {
+    accepted(Dialect::Asar, &[" lda #<:L", " db <:L"]);
+    refused(Dialect::Asar, &[" lda #:L", " lda #<L", " lda #>:L"]);
+}
