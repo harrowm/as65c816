@@ -417,3 +417,16 @@ fn a_return_address_pushed_by_hand_returns_to_the_label() {
     assert!(errors.is_empty(), "{errors:?}");
     assert!(bytes.windows(3).any(|w| w == [0xA9, 0x34, 0x12]));
 }
+
+#[test]
+fn a_routine_nothing_calls_is_named_when_it_makes_a_width_unknown() {
+    let (_, errors) = run(
+        "    org $8000\nStart:\n    rep #$30\n    jsr Shared\n    rts\nOrphan:\n    jsr Shared\n    rts\nShared:\n    lda #$1234\n    rts\n",
+    );
+    let e = errors.iter().find(|(c, _)| *c == "E0040").expect("E0040");
+    assert!(
+        e.1.contains("`jsr Shared`, in `Orphan`, which nothing"),
+        "{}",
+        e.1
+    );
+}
