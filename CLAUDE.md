@@ -40,6 +40,23 @@ Other CPUs (SPC700, Super FX) are `arch/` modules. Sibling repo `~/m65c816` is t
 - Never put placeholder or junk lines in tests. `cargo fmt` reflows code, so re-read a file before a
   scripted replacement. Unary operators must bind tighter than binary ones (`PREFIX_BP`).
 
+## Release routine and lessons
+
+Bump `Cargo.toml` and rename the CHANGELOG `## Unreleased` heading (check it exists first: a silent
+no-op once mislabelled 0.9.1), PR, wait for six green checks (`until ! gh pr checks N | grep -q pending;
+do sleep 20; done`; a cancelled macOS runner gets `gh run rerun --failed`), `gh pr merge --merge`,
+annotated tag, `gh release create --notes-file` (notes from the CHANGELOG section), `cargo publish`.
+Stale binary after `cargo build`: `cargo clean -p as65c816`. BSD `sed -i` needs a suffix; use python for
+edits. Never leave `*.bak` files in the tree. `ASAR_TESTS_DIR` is the checkout root, not `tests/`.
+
+## State at 0.9.3 (2026-12-16)
+
+Released 0.8.0 to 0.9.3 (decimal equates, `pi`/`tau`/`e`/`sqrt2`, `disk` subcommand with Finder icons,
+W0046, `proc` width fix, W0042 `pea`/pull fix, E0040 names an uncalled caller). Open: `plan.md`
+(audit `if`/`macro` keywords per dialect, SPC700/Super FX gaps, asar 2.0 mode, file upstream issues,
+WLA-DX first). Known limits: `pea L-1` + direct `jmp Sub` is not followed as a call (only indirect
+jumps); the default LDA/JMP icon from `disk` has not been seen in a real Finder.
+
 ## Commands
 
 cargo may not be on PATH: `export PATH="$HOME/.rustup/toolchains/stable-aarch64-apple-darwin/bin:$PATH"`.
