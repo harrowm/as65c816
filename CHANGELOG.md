@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+* **Fixed: W0042 on a balanced `pea`/pull** in a routine called from a loop (new in 0.9.1: the pull
+  was counted and the `pea` was not). A `pea` is two bytes pushed; the `pea`/`rts` jump is still quiet.
+* **A return address pushed by hand** (`pea Back-1` then `jmp (Vec)`) is a call that returns to
+  `Back`, so the register widths are followed there instead of being unknown.
+
 ## 0.9.1 - 2026-12-16
 
 * **Fixed: an unconditional `bra` or `jmp` inside a `proc` hid the register widths after a call to it**

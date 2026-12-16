@@ -377,3 +377,43 @@ fn an_unconditional_branch_inside_a_proc_does_not_hide_the_width_after_the_call(
         assert!(bytes.windows(3).any(|w| w == [0xA9, 0x34, 0x12]), "{body}");
     }
 }
+
+fn warnings_of(source: &str) -> Vec<String> {
+    let mut loader = MemoryLoader::new();
+    loader.insert("main.s", source.as_bytes());
+    let mut sink = Diagnostics::new();
+    let assembly = assemble("main.s", &loader, &mut sink, &Options::default());
+    assert!(
+        assembly.succeeded(),
+        "{:?}",
+        sink.iter().map(|d| d.message.clone()).collect::<Vec<_>>()
+    );
+    sink.iter()
+        .filter(|d| d.severity == Severity::Warning)
+        .map(|d| format!("{} {}", d.code, d.message))
+        .collect()
+}
+
+#[test]
+fn a_pea_that_a_pull_undoes_is_balanced_in_a_routine_called_from_a_loop() {
+    // 0.9.1 counted the pull and not the `pea`, so the caller's stack differed on the second visit.
+    let source = ".setcpu \"65816\"\nStart:\n rep #$30\n lda #3\n@f:\n jsr Step\n dec\n bpl @f\n rts\n\
+                  Step:\n pea $0200\n pld\n rts\n";
+    assert_eq!(warnings_of(source), Vec::<String>::new());
+}
+
+#[test]
+fn the_pea_rts_jump_is_not_a_push_left_on_the_stack() {
+    let trick = ".setcpu \"65816\"\nStart:\n rep #$30\n pea Target-1\n rts\nTarget:\n rts\n";
+    assert_eq!(warnings_of(trick), Vec::<String>::new());
+}
+
+#[test]
+fn a_return_address_pushed_by_hand_returns_to_the_label() {
+    // `pea @back-1` then `jmp (Vec)`: the routine ends in `rts`, which comes back to `@back`.
+    let source = ".setcpu \"65816\"\nStart:\n rep #$30\n pea @back-1\n jmp (Vec)\n@back:\n lda #$1234\n rts\n\
+                  Vec: .word Target\nTarget:\n rts\n";
+    let (bytes, errors) = run(source);
+    assert!(errors.is_empty(), "{errors:?}");
+    assert!(bytes.windows(3).any(|w| w == [0xA9, 0x34, 0x12]));
+}
