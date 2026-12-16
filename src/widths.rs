@@ -20,7 +20,7 @@ use std::collections::HashMap;
 
 use m65c816_isa::opcodes::Mnemonic;
 
-use crate::expr::{Env, Expr};
+use crate::expr::{BinOp, Env, Expr};
 use crate::lower::{Instr, Item, Operand, Stmt, WidthChange};
 
 /// The width of one register at some point.
@@ -341,7 +341,15 @@ impl Analysis<'_> {
                     self.preds_add(next, Pred::Fall(p));
                     self.preds_add(target, Pred::Branch(p));
                 }
-                End::Jump => self.preds_add(target, Pred::Branch(p)),
+                End::Jump => {
+                    self.preds_add(target, Pred::Branch(p));
+                    // `pea Back-1` then `jmp (Vec)`: a call by hand; the routine returns to `Back`.
+                    if target.is_none()
+                        && let Some(back) = self.pushed_return(p)
+                    {
+                        self.preds_add(Some(back), Pred::Return(p));
+                    }
+                }
                 End::Call => {
                     self.preds_add(target, Pred::Call(p));
                     self.preds_add(next, Pred::Return(p));
@@ -407,6 +415,35 @@ impl Analysis<'_> {
             returns.sort_unstable();
             self.returns.insert(routine, returns);
         }
+    }
+
+    /// The block a hand-made call returns to: the label `L` of a `pea L-1` in block `p`, when the
+    /// block ends in a jump (the called routine's `rts` comes back to `L`).
+    fn pushed_return(&self, p: usize) -> Option<usize> {
+        let block = &self.blocks[p];
+        let operand = (block.start..block.end.saturating_sub(1))
+            .rev()
+            .filter_map(|i| self.instr(i))
+            .find(|i| i.mnemonic == Mnemonic::PEA)
+            .map(|i| &i.operand)?;
+        let Operand::Plain {
+            expr: Expr::Binary(BinOp::Sub, name, one),
+            ..
+        } = operand
+        else {
+            return None;
+        };
+        let (Expr::Name(name), Expr::Num { value: 1, .. }) = (&**name, &**one) else {
+            return None;
+        };
+        name.split('\u{2}').find_map(|candidate| {
+            self.blocks.iter().position(|b| {
+                self.stmts[b.start..b.end]
+                    .iter()
+                    .take_while(|s| matches!(s.item, Item::Label(_)))
+                    .any(|s| matches!(&s.item, Item::Label(l) if l == candidate))
+            })
+        })
     }
 
     fn preds_add(&mut self, to: Option<usize>, pred: Pred) {
@@ -808,8 +845,13 @@ impl Analysis<'_> {
                             PLD => 2,
                             _ => 1,
                         }),
-                        // Addresses pushed for a jump through `rts`: not counted either way.
-                        PEA | PEI | PER => {}
+                        // Two bytes pushed: a `pea` that a pull undoes is balanced, and addresses
+                        // pushed for a jump through `rts` are the "trick" below.
+                        PEA | PEI | PER => stack.pushes.push(Push {
+                            by: instr.mnemonic,
+                            bytes: 2,
+                            immediate: true,
+                        }),
                         // A call: what the routine did to the stack (a routine that takes its
                         // arguments off pulls them from this one's pushes).
                         JSR | JSL
@@ -827,7 +869,10 @@ impl Analysis<'_> {
                         RTS | RTL | RTI if known => {
                             let trick = instr.mnemonic != RTI
                                 && !stack.pushes.is_empty()
-                                && stack.pushes.iter().all(|p| p.by == PHA && p.immediate);
+                                && stack
+                                    .pushes
+                                    .iter()
+                                    .all(|p| matches!(p.by, PHA | PEA | PEI | PER) && p.immediate);
                             if instr.mnemonic != RTI && !trick {
                                 ways_out.push(Some(stack.net()));
                             }
