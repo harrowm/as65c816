@@ -844,8 +844,13 @@ impl Lowerer<'_> {
                     &format!(".assert {condition}, {action}, \"assertion failed\""),
                 );
             }
-            "db" | "byte" | "asc" | "ascii" | "dw" | "word" | "addr" | "dl" | "long" | "dd"
-            | "dword" => {
+            // (WLA-DX has `.dd`; `.dword` is what its front end writes for it.)
+            "dword" => self.wla_error(
+                id,
+                line,
+                "unknown directive `.dword` (this language does not have it)",
+            ),
+            "db" | "byte" | "asc" | "ascii" | "dw" | "word" | "addr" | "dl" | "long" | "dd" => {
                 let native = match word {
                     "db" | "byte" | "asc" | "ascii" => ".byte",
                     "dw" | "word" | "addr" => ".word",
@@ -952,6 +957,14 @@ impl Lowerer<'_> {
             "print" | "printt" | "printv" => {}
             "accu" | "index" | "8bit" | "16bit" | "24bit" | "wdc" | "nowdc" => {
                 self.wla_width(plain, line, word, args, current);
+            }
+            // The directives the front end writes for itself are not the user's to write.
+            _ if crate::dialects::WLA_INTERNAL_ONLY.contains(&format!(".{word}").as_str()) => {
+                self.wla_error(
+                    id,
+                    line,
+                    format!("unknown directive `.{word}` (this language does not have it)"),
+                );
             }
             _ => self.wla_plain(plain, line, stmt),
         }

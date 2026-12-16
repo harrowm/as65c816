@@ -267,8 +267,8 @@ The lists are data: `src/dialects/functions.rs` and `spelling.rs`.
 - **WLA-DX directives written for itself.** The front end lowers some lines to ca65-style directives
   (`.byte`, `.res`, `.dword`, `.segment`, `.rombank`, `.set`, `.a8`...), so the gate has to let those
   through, and a user can write them too. Real `wla-65816` accepts `.byte .word .long .faraddr`
-  and refuses `.res .dword .segment .rombank .set`. Fix: mark generated lines, then refuse in the
-  user's text.
+  and refuses `.res .dword .segment .rombank .set`. Fixed: we refuse those five in the user's
+  text (`WLA_INTERNAL_ONLY`); the front end's own lines never pass through that check.
 - **Conformance gaps, fixed** (each was checked against the real tool and has a case in
   `tests/dialect_boundaries.rs`): asar's `bra.b`, `bne.w`, `brl.w` and `lda $1000000` (a suffix on a
   branch is ignored; an address keeps its low 24 bits); WLA-DX's `jsr.l` (is `jsl`), `bra.b`,

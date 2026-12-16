@@ -201,3 +201,19 @@ fn merlin_refuses_an_address_past_24_bits_and_keeps_16_bit_wrapping_below_it() {
         &[" lda $10000", " lda $123456", " lda $FFFFFF"],
     );
 }
+
+#[test]
+fn wla_refuses_the_directives_its_own_front_end_writes() {
+    // The real wla-65816 10.8 rejects each of these; ours writes them for itself.
+    refused(
+        Dialect::Wla,
+        &[
+            " .res 4",
+            " .dword 1",
+            " .set 1",
+            " .segment \"x\"",
+            " .rombank 0",
+        ],
+    );
+    accepted(Dialect::Wla, &[" .byte 1", " .long 1", " .word 1"]);
+}

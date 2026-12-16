@@ -141,6 +141,10 @@ pub const CA65_DIRECTIVES: &[&str] = &[
     ".zeropage",
 ];
 
+/// Directives the WLA-DX front end writes for itself that the real `wla-65816` refuses in a
+/// program (checked against 10.8).
+pub const WLA_INTERNAL_ONLY: &[&str] = &[".res", ".dword", ".segment", ".rombank", ".set"];
+
 /// WLA-DX's directives for the 65816 (its manual), and the ones its front end writes for itself when
 /// it lowers a line (`.res`, `.byte`, `.a8`, ...).
 pub const WLA_DIRECTIVES: &[&str] = &[

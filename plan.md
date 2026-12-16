@@ -26,8 +26,6 @@ server cover the 65816; SPC700 and Super FX are assembled as well.
 6. **Dialect bleed leftovers** (details and the real-tool results in `docs/upstream-quirks.md`, "Dialect
    bleed"). Each is fixed by comparing with the real tool first, then a case in
    `tests/dialect_boundaries.rs`:
-   - WLA-DX: refuse the directives its front end writes for itself (`.res .dword .segment .rombank
-     .set`...) when the user writes them: mark generated lines.
    - Not audited yet: `if`/`macro` keywords per dialect; asar SPC700 and Super FX instruction sets;
      operand forms beyond the ~120 probed.
 7. **Asar 2.0 mode** (waits for a tagged release): multi-line comments, `freespace_settings`, nested

@@ -5,7 +5,8 @@
 * **Closer to the real assemblers** (each checked by running the tool): asar and WLA-DX ignore a size
   suffix on a branch (`bne.w`, `bra.b`), keep the low 24 bits of a bigger address, and WLA-DX reads
   `jsr.l` as `jsl` and `lda.w (1)` as `lda $0001`; asar keeps its two-token `<:label` bank shorthand;
-  Merlin refuses an address past 24 bits.
+  Merlin refuses an address past 24 bits. WLA-DX refuses `.res`, `.dword`, `.set`, `.segment` and
+  `.rombank` in a program, as the real tool does.
 * **A decimal equate keeps its fraction** (issue #15): `TAU = 6.283185307179586` then
   `round(TAU * 100)` is 628, not 600, and so for `.set` and for equates made from other decimal
   equates. An integer field (`byte TAU`) still takes the whole number. The native syntax also has

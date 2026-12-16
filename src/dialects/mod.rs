@@ -93,3 +93,4 @@ pub use directives::{DIRECTIVES, DirectiveGroup, directive_group};
 pub use expr_rules::{BinaryOp, ExprRules, Prefix};
 pub use functions::{ASAR_FUNCTIONS, CallNames};
 pub use profile::{Operands, Placement, Profile, Sizing};
+pub use spelling::WLA_INTERNAL_ONLY;
