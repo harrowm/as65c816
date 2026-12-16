@@ -309,7 +309,7 @@ Options: `--omf-segment NAME=kind,attributes,...` (kinds `code`, `data`, `jump-t
 `init`, `dp-stack`; attributes `dynamic`, `private`, `position-independent`, `reloadable`,
 `absolute-bank`, `no-special-memory`, `bank-relative`, `skip`; also `align=none|page|bank`,
 `org=ADDR`, `load-name=NAME`); `--omf-stack SIZE` (adds a direct page and stack segment);
-`--omf-entry NAME` (where the program starts); `--omf-merlin` (write the file as Merlin 32 does, for its link scripts: `docs/merlin.md`); `--omf-load-name`; `--omf-version 2.0|2.1`
+`--omf-entry NAME` (where the program starts; the name has to be exported, `.export NAME`); `--omf-merlin` (write the file as Merlin 32 does, for its link scripts: `docs/merlin.md`); `--omf-load-name`; `--omf-version 2.0|2.1`
 (2.1 adds `TEMPORG` and the bank-relative and skip attributes); and `--omf-compress
 none|compact|super` for `RELOC`/`INTERSEG` (every loader), `cRELOC`/`cINTERSEG`, or `SUPER`
 records (GS/OS 5 and later; the smallest). Sections named `DATA`, `BSS` and `RODATA` are data
@@ -561,11 +561,16 @@ With one label, `cycles(Routine)` and `cycles_max(Routine)` run from the label t
 
 ## Unused names
 
+`W0046` says a 16-bit store (`sta`, or `stx`/`sty` with 16-bit X) goes to a label whose next label starts one
+byte on, so the second byte lands on that variable. It is quiet when the same run of code stores to
+that next name afterwards, and `stz` is left out, since one two-byte `stz` often clears two variables.
+
 `W0043` says a label is never used, and `W0044` that a variable is stored to (`sta Flag`) but never read.
 Any mention of a name counts as a use: `lda Buf+4`, `lda Table,x`, `ldx #Buf`, `pea Buf`, `.word Ptr`,
 `cycles(Routine)`. Taking an address counts too, since the pointer may be read from anywhere, so
 pointers and address maths do not cause false reports. Only a plain `sta`, `stz`, `stx` or `sty` of the
-name is a write. Labels you export, and the first label of each segment (the entry), are never
+name is a write. A variable that sits `n` bytes after an earlier label that is read as `Label + n`
+(`lda Dyn + 2` reads the third byte of `Dyn`) counts as read. Labels you export, and the first label of each segment (the entry), are never
 reported, and neither are constants (`name = value`, `define`).
 
 An unused `@local` label is always reported. `--warn-unused` (or `warn_unused = true` in the project

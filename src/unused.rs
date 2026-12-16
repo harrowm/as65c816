@@ -162,11 +162,44 @@ pub(crate) fn discard_unreferenced(stmts: &mut Vec<Stmt>) {
     });
 }
 
+/// Record `Name + n` (or `n + Name`) in `reach`.
+fn offsets<'e>(e: &'e Expr, reach: &mut HashMap<&'e str, i64>) {
+    use crate::expr::BinOp;
+    match e {
+        Expr::Binary(BinOp::Add, a, b) => {
+            match (&**a, &**b) {
+                (Expr::Name(n), Expr::Num { value, .. })
+                | (Expr::Num { value, .. }, Expr::Name(n)) => {
+                    let far = reach.entry(n.as_str()).or_insert(0);
+                    *far = (*far).max(*value);
+                }
+                _ => {}
+            }
+            offsets(a, reach);
+            offsets(b, reach);
+        }
+        Expr::Binary(_, a, b) => {
+            offsets(a, reach);
+            offsets(b, reach);
+        }
+        Expr::Unary(_, a) => offsets(a, reach),
+        Expr::Func(_, args) => args.iter().for_each(|a| offsets(a, reach)),
+        _ => {}
+    }
+}
+
 /// What to say about names that nothing uses: `(statement index, code, message)`. With `all` off,
 /// only the `@local` labels are looked at, which are never an entry point from outside; with it on,
 /// every label but the first of a segment, and the write-only variables.
-pub(crate) fn check(stmts: &[Stmt], all: bool) -> Vec<(usize, &'static str, String)> {
+pub(crate) fn check(
+    stmts: &[Stmt],
+    all: bool,
+    addresses: &HashMap<String, i64>,
+) -> Vec<(usize, &'static str, String)> {
     let mut mentions: HashMap<&str, Vec<Use>> = HashMap::new();
+    // How far past a label something is read: `lda Dyn + 2` reads the byte two on, which belongs to
+    // the label that starts there (`Name` -> the largest such offset).
+    let mut reach: HashMap<&str, i64> = HashMap::new();
     let mut exported: HashSet<&str> = HashSet::new();
     for stmt in stmts {
         if let Item::Link {
@@ -194,7 +227,14 @@ pub(crate) fn check(stmts: &[Stmt], all: bool) -> Vec<(usize, &'static str, Stri
             }
             _ => None,
         };
+        let stores = matches!(&stmt.item, Item::Instr(i) if matches!(
+            i.mnemonic,
+            Mnemonic::STA | Mnemonic::STZ | Mnemonic::STX | Mnemonic::STY
+        ));
         for e in exprs(&stmt.item) {
+            if !stores {
+                offsets(e, &mut reach);
+            }
             let mut names = Vec::new();
             e.names(&mut names);
             for n in names {
@@ -240,6 +280,16 @@ pub(crate) fn check(stmts: &[Stmt], all: bool) -> Vec<(usize, &'static str, Stri
             Some((_, bare)) => format!("@{bare}"),
             None => name.clone(),
         };
+        // A variable that is read as `Earlier + n`, with `n` reaching it, is used.
+        if let Some(&at) = addresses.get(name.as_str())
+            && reach.iter().any(|(other, far)| {
+                addresses
+                    .get(*other)
+                    .is_some_and(|&a| a < at && at <= a + far)
+            })
+        {
+            continue;
+        }
         match mentions.get(name.as_str()) {
             None => out.push((i, "W0043", format!("`{shown}` is never used"))),
             Some(uses) if all && uses.iter().all(|u| *u == Use::Write) => out.push((

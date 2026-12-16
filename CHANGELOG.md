@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.9.0 - 2026-12-16
+## 0.9.1 - 2026-12-16
 
 * **`as65c816 disk`** (issue #17): `new`, `add`, `mkdir` and `ls` make a ProDOS disk image and put
   programs on it, with folders, upper-case names, the file type (`$B3` for a `.s16`) and a Finder icon

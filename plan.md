@@ -48,6 +48,8 @@ server cover the 65816; SPC700 and Super FX are assembled as well.
       and `prodos.py` goes; README and docs.
    Not done: boot blocks, files over 128 KB, a subdirectory over 12 files (it errors).
 
+10. **From the Firebird port's notes**: all done (W0046, unused names read as `Label + n`, the `proc` width bug, the RDVBLBAR comment, the `--omf-entry` message).
+
 ## Parked (wanted, not started)
 
 Branch relaxation; width scopes (`with a16`); `.pstr` and fixed-point data; macro default and named

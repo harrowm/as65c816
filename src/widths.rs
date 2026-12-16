@@ -319,7 +319,9 @@ impl Analysis<'_> {
                         expr: Expr::Name(name),
                         index: None,
                         ..
-                    } => labels.get(name.as_str()).copied(),
+                    } => name
+                        .split('\u{2}')
+                        .find_map(|candidate| labels.get(candidate).copied()),
                     _ => None,
                 });
             self.blocks[b].target = target;
@@ -421,7 +423,7 @@ impl Analysis<'_> {
                     Operand::Plain {
                         expr: Expr::Name(name),
                         ..
-                    } => format!(" {}", name),
+                    } => format!(" {}", name.rsplit('\u{2}').next().unwrap_or(name)),
                     _ => String::new(),
                 };
                 format!("`{}{target}`", format!("{:?}", i.mnemonic).to_lowercase())

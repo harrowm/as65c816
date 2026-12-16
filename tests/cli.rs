@@ -1023,6 +1023,30 @@ fn a_load_file_that_cannot_be_made_is_an_error() {
 }
 
 #[test]
+fn an_entry_that_is_a_label_but_not_exported_says_to_export_it() {
+    let dir = Scratch::new("omf-entry");
+    let source = dir.file("one.s", ".segment CODE\nstart: rts\n");
+    let out = as65c816()
+        .arg("build")
+        .arg(&source)
+        .args(["--omf", "--omf-entry", "start"])
+        .assert()
+        .failure();
+    assert!(
+        stderr_of(&out).contains(".export start"),
+        "{}",
+        stderr_of(&out)
+    );
+    let exported = dir.file("two.s", ".export start\n.segment CODE\nstart: rts\n");
+    as65c816()
+        .arg("build")
+        .arg(&exported)
+        .args(["--omf", "--omf-entry", "start"])
+        .assert()
+        .success();
+}
+
+#[test]
 fn dotless_is_the_default_and_can_be_turned_off() {
     let dir = Scratch::new("dotless");
     let source = dir.file("d.s", "  byte 1, 2\n");

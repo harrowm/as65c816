@@ -521,6 +521,11 @@ struct Pass<'a> {
     /// The widths of M and X at each statement, from `widths::analyse`.
     widths: Vec<(bool, bool)>,
     labels: BTreeSet<String>,
+    /// Every label of the program, known before the statements are read (for forward ones).
+    all_labels: BTreeSet<String>,
+    /// For a store, the names stored to later in the same straight run of code (a `stz` that
+    /// clears two variables with one two-byte store, then the second one by name, is meant).
+    stored_after: HashMap<usize, Vec<String>>,
     listing: Vec<ListEntry>,
     /// Segment bases for this pass, from the sizes found by the last one.
     bases: HashMap<String, i64>,
@@ -704,6 +709,8 @@ impl<'a> Pass<'a> {
             pc: i64::from(profile.placement.default_origin),
             widths: Vec::new(),
             labels: BTreeSet::new(),
+            all_labels: BTreeSet::new(),
+            stored_after: HashMap::new(),
             listing: Vec::new(),
             bases: bases.unwrap_or_default(),
             sizes: HashMap::new(),
@@ -756,6 +763,14 @@ impl<'a> Pass<'a> {
             stmt_index: 0,
             align_state: 1,
         };
+        pass.all_labels = stmts
+            .iter()
+            .filter_map(|s| match &s.item {
+                Item::Label(name) => Some(name.clone()),
+                _ => None,
+            })
+            .collect();
+        pass.stored_after = stores_after(stmts);
         pass.widths = vec![(true, true); stmts.len()];
         if profile.sizing.track_widths {
             let found = crate::widths::analyse(stmts, symbols_in, !linear_widths, cpu);
@@ -764,7 +779,7 @@ impl<'a> Pass<'a> {
                 for (i, code, message) in found.warnings {
                     pass.warning(code, message, stmts[i].loc);
                 }
-                for (i, code, message) in crate::unused::check(stmts, warn_unused) {
+                for (i, code, message) in crate::unused::check(stmts, warn_unused, symbols_in) {
                     pass.warning(code, message, stmts[i].loc);
                 }
                 for (i, message) in found.errors {
@@ -1963,9 +1978,52 @@ impl<'a> Pass<'a> {
             .filter(|_| !unresolved)
     }
 
+    /// A 16-bit store (`sta` with M 16 bits; `stx`, `sty` with X 16 bits) to a label whose
+    /// next label starts one byte on: the second byte lands on that variable (W0046).
+    fn check_overlap(&mut self, index: usize, instr: &Instr, loc: Loc) {
+        let (m8, x8) = self.widths[index];
+        let wide = match instr.mnemonic {
+            // (`stz` is left out: clearing a run of variables with one two-byte `stz` is common.)
+            Mnemonic::STA => !m8,
+            Mnemonic::STX | Mnemonic::STY => !x8,
+            _ => false,
+        };
+        let Operand::Plain {
+            expr: Expr::Name(name),
+            index: None,
+            ..
+        } = &instr.operand
+        else {
+            return;
+        };
+        if !wide || !self.last || !self.all_labels.contains(name) {
+            return;
+        }
+        let Some(&at) = self.symbols.get(name) else {
+            return;
+        };
+        let next = self
+            .all_labels
+            .iter()
+            .find(|other| *other != name && self.symbols.get(*other) == Some(&(at + 1)));
+        if let Some(next) = next
+            && !self
+                .stored_after
+                .get(&index)
+                .is_some_and(|names| names.contains(next))
+        {
+            let message = format!(
+                "`{}` stores two bytes at `{name}`, but `{next}` is the next byte: the second one lands on it",
+                format!("{:?}", instr.mnemonic).to_ascii_lowercase()
+            );
+            self.warning("W0046", message, loc);
+        }
+    }
+
     /// Follow what the code puts in the direct page and data bank registers, in a straight line
     /// (`lda #$4300` `tcd`; `lda #$80` `pha` `plb`), and warn when it is not what `.assume` says.
     fn check_assumptions(&mut self, index: usize, instr: &Instr, loc: Loc) {
+        self.check_overlap(index, instr, loc);
         let (m8, _) = self.widths[index];
         let push = self.known_push.take();
         match (instr.mnemonic, &instr.operand) {
@@ -2460,6 +2518,66 @@ struct Hints {
     wrap_negative: bool,
     /// An address past 24 bits keeps its low 24 bits.
     wrap_big: bool,
+}
+
+/// For each store to a bare name, the names stored to afterwards in the same run of code: up to the
+/// next label, section change, branch, jump, call or return.
+fn stores_after(stmts: &[Stmt]) -> HashMap<usize, Vec<String>> {
+    use Mnemonic::*;
+    let store = |item: &Item| match item {
+        Item::Instr(Instr {
+            mnemonic: STA | STZ | STX | STY,
+            operand:
+                Operand::Plain {
+                    expr: Expr::Name(n),
+                    index: None,
+                    ..
+                },
+            ..
+        }) => Some(n.clone()),
+        _ => None,
+    };
+    let mut out = HashMap::new();
+    for (i, stmt) in stmts.iter().enumerate() {
+        if store(&stmt.item).is_none() {
+            continue;
+        }
+        let mut later = Vec::new();
+        for next in &stmts[i + 1..] {
+            match &next.item {
+                Item::Label(_) | Item::Segment(_) => break,
+                Item::Instr(instr)
+                    if matches!(
+                        instr.mnemonic,
+                        BRA | BRL
+                            | BCC
+                            | BCS
+                            | BEQ
+                            | BNE
+                            | BMI
+                            | BPL
+                            | BVC
+                            | BVS
+                            | JMP
+                            | JML
+                            | JSR
+                            | JSL
+                            | RTS
+                            | RTL
+                            | RTI
+                            | BRK
+                            | COP
+                            | STP
+                    ) =>
+                {
+                    break;
+                }
+                item => later.extend(store(item)),
+            }
+        }
+        out.insert(i, later);
+    }
+    out
 }
 
 /// Pick the smallest form in `list` that holds `value` (never below `floor`), promoting

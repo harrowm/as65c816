@@ -1,4 +1,5 @@
-//! W0043 (a name nothing uses) and W0044 (a variable that is only written to).
+//! W0043 (a name nothing uses), W0044 (a variable that is only written to) and W0046 (a two-byte store
+//! onto the next variable).
 
 use as65c816::diag::{Diagnostics, Severity};
 use as65c816::source::MemoryLoader;
@@ -12,7 +13,9 @@ fn warnings(source: &str, all: bool) -> Vec<(&'static str, String)> {
     options.checks.warn_unused = all;
     assemble("main.s", &loader, &mut sink, &options);
     sink.iter()
-        .filter(|d| d.severity == Severity::Warning && matches!(d.code, "W0043" | "W0044"))
+        .filter(|d| {
+            d.severity == Severity::Warning && matches!(d.code, "W0043" | "W0044" | "W0046")
+        })
         .map(|d| (d.code, d.message.clone()))
         .collect()
 }
@@ -128,4 +131,53 @@ fn plb_that_disagrees_with_assume_dbr_is_reported() {
 fn a_label_forgets_what_the_accumulator_held() {
     let src = format!("{HEAD}.assume dp, $4300\n rep #$20\n lda #$4200\nagain:\n tcd\n rts\n");
     assert!(assumption_warnings(&src).is_empty());
+}
+
+#[test]
+fn a_variable_read_as_an_offset_from_the_label_before_it_is_used() {
+    // `lda Dyn + 1` reads `DynL`, `lda 2 + Dyn` reads `DynM`; `DynR` (3 on) is not read that way.
+    let src = format!(
+        "{HEAD}start:\n lda Dyn\n lda Dyn + 1\n lda 2 + Dyn\n sta DynM\n stz DynR\n rts\n\
+         Dyn: .byte 0\nDynL: .byte 0\nDynM: .byte 0\nDynR: .byte 0\nFar: .byte 0\n"
+    );
+    let found = warnings(&src, true);
+    let names: Vec<&str> = found.iter().map(|(_, m)| m.as_str()).collect();
+    assert_eq!(found.len(), 2, "{found:?}");
+    assert!(names.iter().any(|m| m.contains("DynR")), "{found:?}");
+    assert!(names.iter().any(|m| m.contains("Far")), "{found:?}");
+}
+
+#[test]
+fn a_two_byte_store_onto_the_next_variable_is_a_warning() {
+    let src = format!(
+        "{HEAD}.a16\n.i16\nstart:\n rep #$30\n sta Score\n rts\nmore:\n.i16\n stx Lives\n sep #$20\n sta Lives\n rts\n\
+         Score: .byte 0\nLives: .byte 0\nWide: .word 0\n"
+    );
+    let found: Vec<_> = warnings(&src, false)
+        .into_iter()
+        .filter(|(c, _)| *c == "W0046")
+        .collect();
+    assert_eq!(found.len(), 2, "{found:?}");
+    assert!(found[0].1.contains("`Score`") && found[0].1.contains("`Lives`"));
+    assert!(found[1].1.contains("`Lives`") && found[1].1.contains("`Wide`"));
+    // A two-byte variable, or an 8-bit store, is quiet.
+    let fine = format!(
+        "{HEAD}.a16\nstart:\n rep #$30\n sta Pair\n sep #$20\n sta One\n rts\nPair: .word 0\nOne: .byte 0\nTwo: .byte 0\n"
+    );
+    assert!(warnings(&fine, false).iter().all(|(c, _)| *c != "W0046"));
+}
+
+#[test]
+fn stz_and_a_store_that_is_followed_by_one_to_the_next_name_are_left_alone() {
+    // `stz` clears runs of variables on purpose; so does `sta A` then `sta B`.
+    let src = format!(
+        "{HEAD}.a16\nstart:\n rep #$30\n stz AngX\n stz AngY\n sta AngX\n sta AngY\n rts\nAngX: .byte 0\nAngY: .byte 0\nAngZ: .byte 0\n"
+    );
+    let found: Vec<_> = warnings(&src, false)
+        .into_iter()
+        .filter(|(c, _)| *c == "W0046")
+        .collect();
+    // (Only the last `sta AngY` lands on something that is not stored to after it.)
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].1.contains("`AngY`") && found[0].1.contains("`AngZ`"));
 }

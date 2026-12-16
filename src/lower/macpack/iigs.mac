@@ -5,7 +5,7 @@
 ; Soft switches and hardware registers (bank $E0). Many have two names in use; both are here.
 KBD         = $E0C000       ; keyboard data (bit 7: a key is waiting)
 KBDSTRB     = $E0C010       ; keyboard strobe: any access clears the key
-RDVBLBAR    = $E0C019       ; bit 7 is 0 during the vertical blank
+RDVBLBAR    = $E0C019       ; bit 7 is 1 during the vertical blank (the reverse of the IIe)
 MONOCOLOR   = $E0C021       ; monochrome or colour
 TBCOLOR     = $E0C022       ; text and background colour
 VGCINT      = $E0C023       ; video interrupt register

@@ -781,7 +781,9 @@ pub fn link_omf(objects: &[Object], options: &OmfOptions) -> Result<Vec<u8>, Vec
                 seg: Some(s), off, ..
             }) if u32::try_from(*off).is_ok() => segs[*s].entry = *off as u32,
             Some(_) => errors.push(format!("the entry `{name}` is not an address")),
-            None => errors.push(format!("the entry `{name}` is not defined")),
+            None => errors.push(format!(
+                "the entry `{name}` is not defined (an entry has to be a name the program exports: write `.export {name}`)"
+            )),
         }
     }
     for name in options.segments.keys() {

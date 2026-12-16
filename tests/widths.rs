@@ -359,3 +359,21 @@ fn an_instruction_that_only_names_a_label_is_not_a_way_into_it() {
     assert!(errors.is_empty(), "{errors:?}");
     assert!(out.ends_with(&[0x60, 0xA9, 0x01]), "{out:02X?}");
 }
+
+#[test]
+fn an_unconditional_branch_inside_a_proc_does_not_hide_the_width_after_the_call() {
+    // A name inside a `proc` is looked up under the proc's name first; the width analysis used to
+    // look only for the name as written, lost the jump's target and gave the caller 8 bits.
+    for body in [
+        " bra @x\n@x:\n rts",
+        " jmp @x\n@x:\n rts",
+        "@loop: bcs @done\n bra @loop\n@done: rts",
+    ] {
+        let source = format!(
+            ".setcpu \"65816\"\nStart:\n rep #$30\n jsr Draw\n lda #$1234\n rts\nproc Draw\n{body}\nendproc\n"
+        );
+        let (bytes, errors) = run(&source);
+        assert!(errors.is_empty(), "{body}: {errors:?}");
+        assert!(bytes.windows(3).any(|w| w == [0xA9, 0x34, 0x12]), "{body}");
+    }
+}
