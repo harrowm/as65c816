@@ -2,6 +2,18 @@
 
 ## 0.9.1 - 2026-12-16
 
+* **Fixed: an unconditional `bra` or `jmp` inside a `proc` hid the register widths after a call to it**
+  (the caller saw an 8-bit accumulator, and `lda #$1234` after `jsr` was E0012). The width analysis
+  looked a branch target up by the name as written and not under the proc's name.
+* **W0046**: a 16-bit `sta`, `stx` or `sty` to a label whose next label is one byte on warns that the
+  second byte lands on it (quiet when the same run of code stores to that next name; `stz` is left out).
+  **`--warn-unused`** no longer calls a variable unused when it is read as `Earlier + n` from the label
+  before it.
+* The `RDVBLBAR` comment in `macpack iigs` is corrected (bit 7 is 1 in the blank), and `--omf-entry`
+  says to `.export` a name that is only a label.
+
+## 0.9.0 - 2026-12-16
+
 * **`as65c816 disk`** (issue #17): `new`, `add`, `mkdir` and `ls` make a ProDOS disk image and put
   programs on it, with folders, upper-case names, the file type (`$B3` for a `.s16`) and a Finder icon
   in `/ICONS` (a built-in picture; `--icon FILE.icn` or `--no-icon`). `new --from SYSTEM.po` copies a
