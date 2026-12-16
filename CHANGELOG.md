@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.9.2 - 2026-12-16
 
 * **Fixed: W0042 on a balanced `pea`/pull** in a routine called from a loop (new in 0.9.1: the pull
   was counted and the `pea` was not). A `pea` is two bytes pushed; the `pea`/`rts` jump is still quiet.
