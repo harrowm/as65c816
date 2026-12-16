@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.9.3 - 2026-12-16
+
+* **E0040 names the routine that nothing calls.** When a routine's width is unknown only because
+  one of its callers is code that nothing branches or calls (a routine that is there to be tested),
+  the error now says `it is reached by `jsr Shared`, in `Orphan`, which nothing in this program
+  branches or calls`, instead of saying nothing branches or calls the routine that does have callers.
+* The README says that `define` is text, so an argument that is an expression needs parentheses.
+
 ## 0.9.2 - 2026-12-16
 
 * **Fixed: W0042 on a balanced `pea`/pull** in a routine called from a loop (new in 0.9.1: the pull

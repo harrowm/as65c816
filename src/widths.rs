@@ -33,7 +33,7 @@ enum Flag {
     /// Two paths arrive with different widths: what each is.
     Conflict(String, String),
     /// Cannot be known, and why.
-    Unknown(&'static str),
+    Unknown(String),
 }
 
 const EXTERNAL: &str = "nothing in this program branches or calls here";
@@ -484,6 +484,29 @@ impl Analysis<'_> {
         }
     }
 
+    /// Why a width is unknown when it came from code that nothing branches or calls: say which
+    /// routine that is, not just that the way in is missing.
+    fn orphan_reason(&self, pred: Pred, why: &str) -> String {
+        let from = match pred {
+            Pred::Fall(p) | Pred::Branch(p) | Pred::Call(p) | Pred::Stale(p) | Pred::Return(p) => p,
+            Pred::Start | Pred::External => return EXTERNAL.into(),
+        };
+        let routine = (0..self.blocks[from].end)
+            .rev()
+            .find_map(|i| match &self.stmts[i].item {
+                Item::Label(l) => Some(l.rsplit('\u{2}').next().unwrap_or(l).to_string()),
+                _ => None,
+            });
+        match routine {
+            Some(r) => format!(
+                "it is reached by {why}, in `{r}`, which nothing in this program branches or calls"
+            ),
+            None => format!(
+                "it is reached by {why}, in code that nothing in this program branches or calls"
+            ),
+        }
+    }
+
     /// The state arriving by one way into a block.
     fn arriving(&self, pred: Pred, exits: &[State]) -> State {
         let routine_return = |p: usize| -> State {
@@ -505,7 +528,10 @@ impl Analysis<'_> {
                 emulation: Some(true),
                 ..State::new(Flag::Is(true), Flag::Is(true))
             },
-            Pred::External => State::new(Flag::Unknown(EXTERNAL), Flag::Unknown(EXTERNAL)),
+            Pred::External => State::new(
+                Flag::Unknown(EXTERNAL.into()),
+                Flag::Unknown(EXTERNAL.into()),
+            ),
             Pred::Fall(p) | Pred::Branch(p) | Pred::Stale(p) => exits[p].clone(),
             Pred::Call(p) => {
                 let mut state = exits[p].clone();
@@ -525,7 +551,18 @@ impl Analysis<'_> {
     fn entry_of(&self, b: usize, exits: &[State]) -> State {
         let from: Vec<(State, String)> = self.preds[b]
             .iter()
-            .map(|&p| (self.arriving(p, exits), self.describe(p)))
+            .map(|&p| {
+                let mut state = self.arriving(p, exits);
+                if !matches!(p, Pred::External) {
+                    let why = self.describe(p);
+                    for flag in [&mut state.m, &mut state.x] {
+                        if matches!(flag, Flag::Unknown(r) if r == EXTERNAL) {
+                            *flag = Flag::Unknown(self.orphan_reason(p, &why));
+                        }
+                    }
+                }
+                (state, self.describe(p))
+            })
             .filter(|(s, _)| s.reached)
             .collect();
         let mut state = join(&from);
@@ -580,8 +617,8 @@ impl Analysis<'_> {
                             }
                         }
                         None => {
-                            state.m = Flag::Unknown(BAD_REP);
-                            state.x = Flag::Unknown(BAD_REP);
+                            state.m = Flag::Unknown(BAD_REP.into());
+                            state.x = Flag::Unknown(BAD_REP.into());
                         }
                     }
                 }
@@ -600,8 +637,8 @@ impl Analysis<'_> {
                         state.x = Flag::Is(true);
                     }
                     None => {
-                        state.m = Flag::Unknown(BAD_PLP);
-                        state.x = Flag::Unknown(BAD_PLP);
+                        state.m = Flag::Unknown(BAD_PLP.into());
+                        state.x = Flag::Unknown(BAD_PLP.into());
                     }
                 },
                 Mnemonic::XCE => {
@@ -625,8 +662,8 @@ impl Analysis<'_> {
                         state.m = Flag::Is(true);
                         state.x = Flag::Is(true);
                     } else if !native_keeps {
-                        state.m = Flag::Unknown(AFTER_XCE);
-                        state.x = Flag::Unknown(AFTER_XCE);
+                        state.m = Flag::Unknown(AFTER_XCE.into());
+                        state.x = Flag::Unknown(AFTER_XCE.into());
                     }
                     state.emulation = to_emulation;
                 }
@@ -1072,7 +1109,7 @@ fn join(inputs: &[(State, String)]) -> State {
         for (state, why) in inputs {
             match pick(state) {
                 Flag::Unseen => {}
-                Flag::Unknown(r) => return Flag::Unknown(r),
+                Flag::Unknown(r) => return Flag::Unknown(r.clone()),
                 Flag::Conflict(a, b) => return Flag::Conflict(a.clone(), b.clone()),
                 Flag::Is(w) => match first {
                     None => first = Some((*w, why)),
