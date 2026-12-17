@@ -908,3 +908,36 @@ fn block_move_banks_that_the_loader_decides_are_relocated() {
     let objects = [object("main.s", main), object("lib.s", LIB)];
     all_modes(&objects, &[("CODE", 0x02_2000), ("DATA", 0x05_3400)]);
 }
+
+#[test]
+fn a_field_defined_later_keeps_its_offset_in_a_relocated_address_inside_a_proc_or_scope() {
+    // `S::b` is not known on the first pass and is reached through the scope: it is still the
+    // constant 2 added to the address of `Base`.
+    let source = "\
+.segment \"DATA\"
+Base: .res $100
+.segment \"CODE\"
+proc P
+ lda.l Base+S::b
+ rts
+endproc
+scope Q
+ lda.l Base+S::b
+endscope
+struct S
+ a: word
+ b: word
+endstruct
+";
+    let objects = [object("p.s", source)];
+    for compress in [Compress::None, Compress::Compact, Compress::Super] {
+        let options = OmfOptions {
+            compress,
+            ..Default::default()
+        };
+        let segs = same_as_linker(&objects, &[("CODE", 0x2000), ("DATA", 0x3400)], &options);
+        let memory = load(&segs, &[0x2000, 0x3400]);
+        let code: Vec<u8> = (0x2000..0x2009).map(|a| memory[&a]).collect();
+        assert_eq!(code, [0xAF, 0x02, 0x34, 0x00, 0x60, 0xAF, 0x02, 0x34, 0x00]);
+    }
+}
