@@ -74,7 +74,7 @@ dependencies = [
 
 [[package]]
 name = "as65c816"
-version = "0.9.4"
+version = "0.9.5"
 dependencies = [
  "annotate-snippets",
  "assert_cmd",

@@ -920,10 +920,30 @@ impl<'a> Pass<'a> {
     fn mentions_address(&self, expr: &Expr) -> bool {
         expr.uses_pc()
             || expr.any_name(&|n| {
+                let n = self.candidate(n);
                 self.sec_of_label.contains_key(n)
                     || self.imports.contains_key(n)
                     || self.symex.contains_key(n)
             })
+    }
+
+    /// A name used inside a `.scope` before it is defined stands for several candidates, joined
+    /// by `\u{2}` and innermost first (see `lookup`). The one the program defines is the name.
+    fn candidate<'n>(&self, name: &'n str) -> &'n str {
+        if !name.contains('\u{2}') {
+            return name;
+        }
+        let mut all = name.split('\u{2}');
+        let first = all.next().unwrap_or(name);
+        std::iter::once(first)
+            .chain(all)
+            .find(|c| {
+                self.symbols.contains_key(*c)
+                    || self.sec_of_label.contains_key(*c)
+                    || self.imports.contains_key(*c)
+                    || self.symex.contains_key(*c)
+            })
+            .unwrap_or(first)
     }
 
     /// The address size an expression was written for, if it depends on an address: the
@@ -934,6 +954,7 @@ impl<'a> Pass<'a> {
         }
         let class = std::cell::Cell::new(0u8);
         expr.any_name(&|n: &str| {
+            let n = self.candidate(n);
             let c = if let Some(size) = self.imports.get(n) {
                 *size as u8
             } else if let Some(&s) = self.sec_of_label.get(n) {
@@ -954,12 +975,13 @@ impl<'a> Pass<'a> {
             Expr::Num { value, .. } => Ex::Num(*value),
             Expr::Pc => Ex::Section(self.cur as u32, self.pc),
             Expr::Name(name) => {
+                let name = self.candidate(name);
                 if let Some(ex) = self.symex.get(name) {
                     ex.clone()
                 } else if let Some(&section) = self.sec_of_label.get(name) {
                     Ex::Section(section as u32, self.symbols.get(name).copied().unwrap_or(0))
                 } else if self.imports.contains_key(name) {
-                    Ex::Sym(name.clone())
+                    Ex::Sym(name.to_string())
                 } else {
                     Ex::Num(self.symbols.get(name).copied().unwrap_or(0))
                 }
@@ -2305,6 +2327,7 @@ impl<'a> Pass<'a> {
     /// file)?
     fn external(&self, expr: &Expr) -> bool {
         expr.any_name(&|n| {
+            let n = self.candidate(n);
             self.imports.contains_key(n)
                 || self.symex.contains_key(n)
                 || self.sec_of_label.get(n).is_some_and(|s| *s != self.cur)

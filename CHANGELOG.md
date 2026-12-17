@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.9.5 - 2026-12-17
+
+* **A struct field defined later no longer loses its offset in a relocated address inside a
+  `proc` or `scope`.** In an object or `--omf` build, `lda.l Base+S::b` with `struct S` after the
+  use gave the address of `Base` (offset 0, no error) when written inside a `proc` or a named
+  `scope`: the name stood for its scope candidates, and only the evaluator looked those up. The
+  object code now picks the defined one too.
+
 ## 0.9.4 - 2026-12-17
 
 * **A short forward `bra` is no longer left as `BRL`.** In a large program a `bra` could look out
