@@ -11,8 +11,13 @@ const BLOCK: usize = 512;
 /// A directory entry is 39 bytes.
 const ENTRY: usize = 0x27;
 const PER_BLOCK: usize = 13;
-/// The bytes of a file a "sapling" (one index block) holds: 256 blocks.
-const MAX_FILE: usize = 256 * BLOCK;
+/// The data blocks one index block points to.
+const PER_INDEX: usize = 256;
+/// The bytes of a file a "sapling" (one index block) holds: 256 blocks, 128 KB.
+const SAPLING: usize = PER_INDEX * BLOCK;
+/// A "tree" file has a master index block of up to 128 index blocks: 16 MB less a byte (the end
+/// of file is three bytes).
+const MAX_FILE: usize = 0xFF_FFFF;
 
 /// What can go wrong with a disk.
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -29,7 +34,7 @@ pub enum DiskError {
     Missing(String),
     #[error("`{0}` is not a directory")]
     NotDirectory(String),
-    #[error("`{0}` is too big for this tool (over 128 KB)")]
+    #[error("`{0}` is too big for this tool (over 16 MB)")]
     TooBig(String),
     #[error("the disk is full")]
     Full,
@@ -373,6 +378,28 @@ impl Volume {
         Ok(())
     }
 
+    /// Block `n` holds `bytes` (at most a block), then zeros.
+    fn put_block(&mut self, n: usize, bytes: &[u8]) {
+        self.data[n * BLOCK..(n + 1) * BLOCK].fill(0);
+        self.data[n * BLOCK..n * BLOCK + bytes.len()].copy_from_slice(bytes);
+    }
+
+    /// `content` in the blocks `blocks`, a block's worth each.
+    fn put_data(&mut self, blocks: &[usize], content: &[u8]) {
+        for (&block, chunk) in blocks.iter().zip(content.chunks(BLOCK)) {
+            self.put_block(block, chunk);
+        }
+    }
+
+    /// An index block: the low bytes of the block numbers, then the high bytes.
+    fn put_index(&mut self, index: usize, blocks: &[usize]) {
+        self.put_block(index, &[]);
+        for (i, &b) in blocks.iter().enumerate() {
+            self.data[index * BLOCK + i] = b as u8;
+            self.data[index * BLOCK + PER_INDEX + i] = (b >> 8) as u8;
+        }
+    }
+
     /// Add a file at `path` (`NAME`, or `DIR/NAME`).
     pub fn add(
         &mut self,
@@ -398,22 +425,26 @@ impl Volume {
         let result = (|| {
             let (storage, key, used) = if data_blocks == 1 {
                 let key = self.allocate(1)?[0];
-                self.data[key * BLOCK..key * BLOCK + BLOCK].fill(0);
-                self.data[key * BLOCK..key * BLOCK + content.len()].copy_from_slice(content);
+                self.put_block(key, content);
                 (1, key, 1)
-            } else {
+            } else if content.len() <= SAPLING {
                 let blocks = self.allocate(data_blocks + 1)?;
                 let key = blocks[0];
-                self.data[key * BLOCK..key * BLOCK + BLOCK].fill(0);
-                for (i, &b) in blocks[1..].iter().enumerate() {
-                    let chunk = &content[i * BLOCK..content.len().min((i + 1) * BLOCK)];
-                    self.data[b * BLOCK..b * BLOCK + BLOCK].fill(0);
-                    self.data[b * BLOCK..b * BLOCK + chunk.len()].copy_from_slice(chunk);
-                    // The index block: low bytes, then high bytes.
-                    self.data[key * BLOCK + i] = b as u8;
-                    self.data[key * BLOCK + 256 + i] = (b >> 8) as u8;
-                }
+                self.put_data(&blocks[1..], content);
+                self.put_index(key, &blocks[1..]);
                 (2, key, data_blocks + 1)
+            } else {
+                // A tree: the master index block points to index blocks, which point to data.
+                let indexes = data_blocks.div_ceil(PER_INDEX);
+                let blocks = self.allocate(1 + indexes + data_blocks)?;
+                let (master, rest) = blocks.split_first().expect("a master block");
+                let (index_blocks, data) = rest.split_at(indexes);
+                self.put_data(data, content);
+                for (index, chunk) in index_blocks.iter().zip(data.chunks(PER_INDEX)) {
+                    self.put_index(*index, chunk);
+                }
+                self.put_index(*master, index_blocks);
+                (3, *master, blocks.len())
             };
             self.enter(
                 dir,

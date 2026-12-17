@@ -46,7 +46,7 @@ server cover the 65816; SPC700 and Super FX are assembled as well.
    4. Tests that read the written image back as GS/OS does (name case, header counts, parent pointer,
       icon type and match record); `examples/icon.py` (replace the icon); `build-disk.sh` uses `disk`
       and `prodos.py` goes; README and docs.
-   Not done: boot blocks, files over 128 KB, a subdirectory over 12 files (it errors).
+   Not done: boot blocks, a subdirectory over 12 files (it errors).
 
 10. **From the Firebird port's notes**: all done (W0046, unused names read as `Label + n`, the `proc` width bug, the RDVBLBAR comment, the `--omf-entry` message).
 

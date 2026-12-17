@@ -44,3 +44,23 @@ fn a_program_goes_on_a_disk_with_the_default_icon() {
     run(&["disk", "ls", copy.to_str().unwrap(), "a"]).success();
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_file_over_128_kb_goes_on_a_disk_as_a_tree_file() {
+    let dir = std::env::temp_dir().join(format!("as65c816-disk-big-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let (po, s16) = (dir.join("g.po"), dir.join("game.s16"));
+    fs::write(&s16, vec![0x5A; 143 * 1024]).unwrap();
+    let (po, s16) = (po.to_str().unwrap(), s16.to_str().unwrap());
+    run(&["disk", "new", po, "--name", "game"]).success();
+    run(&["disk", "add", po, &format!("game:{s16}")]).success();
+    let root = run(&["disk", "ls", po]).success();
+    let root = String::from_utf8_lossy(&root.get_output().stdout).into_owned();
+    // 143 KB is 286 data blocks, 2 index blocks and the master.
+    assert!(
+        root.contains("146432 bytes") && root.contains("289 blocks"),
+        "{root}"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
