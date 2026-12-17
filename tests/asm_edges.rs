@@ -242,3 +242,18 @@ fn a_long_branch_to_another_bank_says_it_is_beyond_a_16_bit_displacement() {
         );
     }
 }
+
+#[test]
+fn a_bra_that_looked_far_in_an_early_pass_is_short_once_the_layout_settles() {
+    // 200 forward `lda Far` grow by a byte each between the first two passes, so for a pass the
+    // `bra` sees a target that is 200 bytes behind it. It must not stay a `brl` for that.
+    let mut source = String::from(" .org $8000\n");
+    source.push_str(&" lda Far\n".repeat(200));
+    source.push_str(" lda Far\n beq @a\n nop\n bra @b\n@a:\n nop\n@b:\n rts\nFar = $A553\n");
+    let (bytes, errors, _) = run(&source, &Options::default());
+    assert!(errors.is_empty(), "{errors:?}");
+    // 201 absolute loads, `beq`, `nop`, a two-byte `bra`, `nop`, `rts`.
+    assert_eq!(bytes.len(), 201 * 3 + 2 + 1 + 2 + 1 + 1);
+    // `nop`, `bra` over the next `nop`, `nop`, `rts`.
+    assert_eq!(bytes[bytes.len() - 5..], [0xEA, 0x80, 0x01, 0xEA, 0x60]);
+}

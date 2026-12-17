@@ -36,6 +36,8 @@ use crate::source::SourceLoader;
 
 /// The passes after which we give up on a layout that will not settle.
 const MAX_PASSES: usize = 32;
+/// How many times the long forms of `bra` are tried short again once the layout has settled.
+const SHRINK_ROUNDS: usize = 3;
 
 /// What `pushpc` saves: the address, the `base` shift, and the free space block being filled.
 type SavedPc = (i64, i64, Option<(usize, i64)>);
@@ -376,42 +378,73 @@ fn lay_out(
     let layout = options.linking.layout.clone().unwrap_or_default();
     let mut sizes: HashMap<String, i64> = HashMap::new();
     let mut settled = false;
-    for _ in 0..MAX_PASSES {
-        let bases = options.linking.layout.as_ref().map(|l| l.bases(&sizes));
-        let pass = Pass::run(&stmts, &symbols, &mut floors, config.clone(), false, bases);
-        let mut free = FreeState {
-            pos: Vec::new(),
-            len: pass.free_len.clone(),
-            rom: None,
-            label_block: pass.label_block.clone(),
-        };
-        free.len.resize(pass.free_count, 0);
-        if pass.profile.placement.patch_rom && pass.free_count + pass.free_events.len() > 0 {
-            let original = options.inputs.rom.as_deref().unwrap_or(&[]);
-            let plan = crate::freespace::plan(original, &pass.free_events, &free.len);
-            free.pos = plan.pos;
-            free.rom = Some(plan.rom);
-        }
-        let free_settled = free == config.free;
-        let moved = free.pos != config.free.pos;
-        config.free = free;
-        let placed = std::rc::Rc::new(pass.sec.plan().unwrap_or_default());
-        let placed_settled = placed == config.placed;
-        config.placed = placed;
-        settled = free_settled
-            && placed_settled
-            && pass.symbols == symbols
-            && !pass.grew
-            && pass.sizes == sizes;
-        symbols = pass.symbols;
-        sizes = pass.sizes;
-        if moved {
-            // Code that moved may be nearer or farther than it was: sizes start again.
-            floors.iter_mut().for_each(|f| *f = 0);
+    let mut shrinks = 0;
+    let mut tried: Option<usize> = None;
+    'rounds: loop {
+        for _ in 0..MAX_PASSES {
+            let bases = options.linking.layout.as_ref().map(|l| l.bases(&sizes));
+            let pass = Pass::run(&stmts, &symbols, &mut floors, config.clone(), false, bases);
+            let mut free = FreeState {
+                pos: Vec::new(),
+                len: pass.free_len.clone(),
+                rom: None,
+                label_block: pass.label_block.clone(),
+            };
+            free.len.resize(pass.free_count, 0);
+            if pass.profile.placement.patch_rom && pass.free_count + pass.free_events.len() > 0 {
+                let original = options.inputs.rom.as_deref().unwrap_or(&[]);
+                let plan = crate::freespace::plan(original, &pass.free_events, &free.len);
+                free.pos = plan.pos;
+                free.rom = Some(plan.rom);
+            }
+            let free_settled = free == config.free;
+            let moved = free.pos != config.free.pos;
+            config.free = free;
+            let placed = std::rc::Rc::new(pass.sec.plan().unwrap_or_default());
+            let placed_settled = placed == config.placed;
+            config.placed = placed;
+            settled = free_settled
+                && placed_settled
+                && pass.symbols == symbols
+                && !pass.grew
+                && pass.sizes == sizes;
+            symbols = pass.symbols;
+            sizes = pass.sizes;
+            if moved {
+                // Code that moved may be nearer or farther than it was: sizes start again.
+                floors.iter_mut().for_each(|f| *f = 0);
+            }
+            if settled {
+                break;
+            }
         }
         if settled {
-            break;
+            // A `bra` that looked too far in an early pass (when the symbols it reads were older than
+            // the code before it) keeps its long form, since floors only go up. Now that the symbols
+            // are right, try each short again; those that do not fit grow back. Repeat while that
+            // helps.
+            let long: Vec<usize> = stmts
+                .iter()
+                .enumerate()
+                .filter(|(i, stmt)| {
+                    floors[*i] > 0
+                        && matches!(&stmt.item, Item::Instr(instr)
+                        if instr.mnemonic == Mnemonic::BRA && instr.suffix.is_none())
+                })
+                .map(|(i, _)| i)
+                .collect();
+            let helped = tried.is_none_or(|before| long.len() < before);
+            if !long.is_empty() && helped && shrinks < SHRINK_ROUNDS {
+                shrinks += 1;
+                tried = Some(long.len());
+                for i in long {
+                    floors[i] = 0;
+                }
+                settled = false;
+                continue 'rounds;
+            }
         }
+        break;
     }
     if !settled {
         sink.report(Diagnostic::error(

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+* **A short forward `bra` is no longer left as `BRL`.** In a large program a `bra` could look out
+  of range in an early layout pass (the symbols it reads were older than the code before it) and
+  keep its long form for good, since sizes only grew. Once the layout settles, each promoted `bra`
+  is now tried short again, and only those that do not fit grow back. The flat and object builds
+  of one source now agree.
 * **`--symbols` with `--omf`.** `build --omf --symbols file` writes each label as
   `SEGMENT:OFFSET name`, so a debugger or test harness can find labels in a relocatable build.
   `--symbol-format segment` names it; with `--omf` it is the only format, and `link --omf --symbols`
