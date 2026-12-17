@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.9.7 - 2026-12-17
+
+* **`.org` in an object file points at the fix.** E0021 now says to write `ds ADDR - *` to put
+  something at a fixed offset in the section, and the README's OMF section explains it: the
+  padding gives the same offsets in a flat and a relocatable build (#30).
+
 ## 0.9.6 - 2026-12-17
 
 * **`disk add` takes files over 128 KB.** A file of more than 256 blocks is written as a ProDOS

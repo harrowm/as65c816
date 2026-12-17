@@ -257,3 +257,32 @@ fn a_bra_that_looked_far_in_an_early_pass_is_short_once_the_layout_settles() {
     // `nop`, `bra` over the next `nop`, `nop`, `rts`.
     assert_eq!(bytes[bytes.len() - 5..], [0xEA, 0x80, 0x01, 0xEA, 0x60]);
 }
+
+#[test]
+fn org_in_an_object_file_says_to_pad_with_ds_and_that_padding_works() {
+    let mut options = Options::default();
+    options.linking.object = true;
+    let (_, errors, _) = run(".segment CODE\n nop\n.org $10\n", &options);
+    assert_eq!(errors.len(), 1);
+    assert_eq!(errors[0].0, "E0021");
+    assert!(errors[0].1.contains("ds ADDR - *"), "{}", errors[0].1);
+    // The padding the message suggests puts the next label at that offset, as `.org` does in a
+    // flat build.
+    let mut loader = MemoryLoader::new();
+    loader.insert(
+        "o.s",
+        b".segment CODE\n nop\n ds $10 - *\nHere: rts\n .word Here\n".as_slice(),
+    );
+    let mut sink = Diagnostics::new();
+    let assembly = assemble("o.s", &loader, &mut sink, &options);
+    assert!(assembly.succeeded());
+    let section = &assembly.object.unwrap().sections[0];
+    assert_eq!(section.bytes.len(), 0x10 + 1 + 2);
+    assert_eq!(section.bytes[0x10], 0x60);
+    assert_eq!(section.relocs.len(), 1, "`.word Here` is relocated");
+    let flat = ".org $2000\n nop\n ds $2010 - *\nHere: rts\n .word Here\n";
+    let (bytes, errors, _) = run(flat, &Options::default());
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(bytes.len(), 0x10 + 1 + 2);
+    assert_eq!(bytes[0x10], 0x60);
+}
