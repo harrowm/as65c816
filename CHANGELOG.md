@@ -1,11 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.9.6 - 2026-12-17
 
 * **`disk add` takes files over 128 KB.** A file of more than 256 blocks is written as a ProDOS
   tree file (storage type 3: a master index block of index blocks), as GS/OS and ProDOS 8 write
   them, up to 16 MB less a byte. The 143 KB program of #31 no longer needs compact relocations to
-  fit. The tests read the files back with a separate reader that follows the format description.
+  fit. The tests read the files back with a separate reader that follows the format description, and
+  GS/OS 6.0.2 in the apple2gs-rs emulator loaded and ran a 180 KB S16 written this way.
 
 ## 0.9.5 - 2026-12-17
 
