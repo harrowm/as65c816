@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.9.4 - 2026-12-17
 
 * **A short forward `bra` is no longer left as `BRL`.** In a large program a `bra` could look out
   of range in an early layout pass (the symbols it reads were older than the code before it) and
