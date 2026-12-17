@@ -224,6 +224,8 @@ pub struct Assembly {
     pub errors: usize,
     /// With [`Options::object`]: what the linker needs (and `image` is empty).
     pub object: Option<Object>,
+    /// With [`Options::object`]: each label's section name and offset in it.
+    pub label_places: BTreeMap<String, (String, i64)>,
     /// With [`Options::asar`]: the ROM file, patched (`image` is empty).
     pub rom: Option<Vec<u8>>,
     /// The unit tests of the program.
@@ -331,6 +333,7 @@ fn lay_out(
         files: lowered.files,
         errors: lowered.errors,
         object: None,
+        label_places: BTreeMap::new(),
         rom: None,
         tests: Vec::new(),
     };
@@ -454,6 +457,15 @@ fn lay_out(
             let file = &result.files[loc.file.0 as usize];
             let (line, _) = file.line_col(loc.range.start().into());
             object.sections[section].relocs[index].at = format!("{}:{line}", file.name);
+        }
+        for (name, &section) in &last.sec_of_label {
+            if let (Some(sec), Some(&offset)) =
+                (object.sections.get(section), last.symbols.get(name))
+            {
+                result
+                    .label_places
+                    .insert(name.clone(), (sec.name.clone(), offset));
+            }
         }
         result.object = Some(object);
     }

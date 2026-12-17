@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+* **`--symbols` with `--omf`.** `build --omf --symbols file` writes each label as
+  `SEGMENT:OFFSET name`, so a debugger or test harness can find labels in a relocatable build.
+  `--symbol-format segment` names it; with `--omf` it is the only format, and `link --omf --symbols`
+  is now an error instead of being ignored.
+
 ## 0.9.3 - 2026-12-16
 
 * **E0040 names the routine that nothing calls.** When a routine's width is unknown only because
