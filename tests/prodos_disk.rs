@@ -171,3 +171,105 @@ fn a_disk_read_back_lists_the_same_things() {
     assert!(again.list("game").is_err(), "a file is not a folder");
     assert!(Volume::open(vec![0; 300 * BLOCK]).is_err());
 }
+
+/// The block number at `i` of an index block (low bytes, then high bytes).
+fn pointer(image: &[u8], index: usize, i: usize) -> usize {
+    usize::from(image[index * BLOCK + i]) | usize::from(image[index * BLOCK + 256 + i]) << 8
+}
+
+/// A file read the way ProDOS reads it, from its directory entry at `entry`: the storage type
+/// says how the key block is used (data, an index of data, or an index of indexes), and the end
+/// of file says how much of the last block counts.
+fn read_file(image: &[u8], entry: usize) -> Vec<u8> {
+    let storage = image[entry] >> 4;
+    let key = w(image, entry + 0x11);
+    let size = w(image, entry + 0x15) | usize::from(image[entry + 0x17]) << 16;
+    let mut data = Vec::new();
+    match storage {
+        1 => data.extend_from_slice(&image[key * BLOCK..(key + 1) * BLOCK]),
+        2 | 3 => {
+            let indexes: Vec<usize> = if storage == 2 {
+                vec![key]
+            } else {
+                (0..128).map(|i| pointer(image, key, i)).collect()
+            };
+            for index in indexes {
+                for i in 0..256 {
+                    if data.len() >= size {
+                        break;
+                    }
+                    let b = pointer(image, index, i);
+                    data.extend_from_slice(&image[b * BLOCK..(b + 1) * BLOCK]);
+                }
+            }
+        }
+        other => panic!("storage type {other}"),
+    }
+    data.truncate(size);
+    data
+}
+
+/// Bytes that differ from one block to the next and from one file size to another.
+fn pattern(len: usize) -> Vec<u8> {
+    (0..len)
+        .map(|i| (i.wrapping_mul(31) ^ (i >> 9) ^ (i >> 17)) as u8)
+        .collect()
+}
+
+#[test]
+fn a_file_over_128_kb_is_a_tree_that_reads_back_whole() {
+    // The sizes either side of each boundary: one block, 256 blocks (the largest sapling),
+    // one byte more (the smallest tree), the 143 KB of the report, and a few indexes' worth.
+    for len in [512, 513, 131_072, 131_073, 143 * 1024, 700_000, 3_000_000] {
+        let mut v = Volume::blank(20_000, "t").unwrap();
+        let content = pattern(len);
+        v.add("big", &content, 0xB3, 0).unwrap();
+        let image = v.bytes();
+        let entry = find(image, 2, "BIG").unwrap();
+        let storage = image[entry] >> 4;
+        let data = len.div_ceil(BLOCK);
+        let expected = match len {
+            0..=512 => 1,
+            513..=131_072 => 2,
+            _ => 3,
+        };
+        assert_eq!(storage, expected, "{len} bytes");
+        assert_eq!(read_file(image, entry), content, "{len} bytes");
+        // Blocks used: the data, its index blocks and (for a tree) the master.
+        let used = match storage {
+            1 => 1,
+            2 => data + 1,
+            _ => data + data.div_ceil(256) + 1,
+        };
+        assert_eq!(w(image, entry + 0x13), used, "{len} bytes: blocks used");
+        let listed = &v.list("").unwrap()[0];
+        assert_eq!((listed.size, listed.blocks), (len, used));
+        // A second file of the same size lands on blocks of its own, and both read back.
+        v.add("two", &content, 0xB3, 0).unwrap();
+        let image = v.bytes();
+        assert_eq!(read_file(image, find(image, 2, "BIG").unwrap()), content);
+        assert_eq!(read_file(image, find(image, 2, "TWO").unwrap()), content);
+    }
+}
+
+#[test]
+fn the_largest_file_is_16_mb_less_a_byte() {
+    let mut v = Volume::blank(65535, "t").unwrap();
+    let content = vec![7u8; 0xFF_FFFF];
+    v.add("max", &content, 6, 0).unwrap();
+    let image = v.bytes();
+    let entry = find(image, 2, "MAX").unwrap();
+    assert_eq!(image[entry] >> 4, 3);
+    assert_eq!(read_file(image, entry), content);
+    let mut v = Volume::blank(65535, "t").unwrap();
+    assert!(v.add("max", &vec![7u8; 0x100_0000], 6, 0).is_err());
+}
+
+#[test]
+fn a_tree_that_does_not_fit_leaves_the_disk_alone() {
+    let mut v = Volume::blank(1600, "t").unwrap();
+    let before = v.bytes().to_vec();
+    assert!(v.add("big", &pattern(900 * 1024), 6, 0).is_err());
+    assert_eq!(v.bytes(), before.as_slice());
+    v.add("fits", &pattern(700 * 1024), 6, 0).unwrap();
+}

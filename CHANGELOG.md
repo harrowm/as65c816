@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+* **`disk add` takes files over 128 KB.** A file of more than 256 blocks is written as a ProDOS
+  tree file (storage type 3: a master index block of index blocks), as GS/OS and ProDOS 8 write
+  them, up to 16 MB less a byte. The 143 KB program of #31 no longer needs compact relocations to
+  fit. The tests read the files back with a separate reader that follows the format description.
+
 ## 0.9.5 - 2026-12-17
 
 * **A struct field defined later no longer loses its offset in a relocated address inside a
