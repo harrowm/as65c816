@@ -305,6 +305,11 @@ an address times two, or a branch to another segment cannot be relocated and is 
 the line. The writer's output is checked by reading it back with a separate loader and comparing
 the bytes with what `link` puts at the same addresses.
 
+`.org` is an error here (E0021), since the loader places the segment. Code that must sit at a fixed
+offset in its segment, so that labels match a flat build, is padded up to it instead: `ds ADDR - *`
+reserves the bytes up to offset `ADDR` and means the same in both builds. With `align=bank` on the
+segment, the offset is the low 16 bits of the loaded address.
+
 Options: `--omf-segment NAME=kind,attributes,...` (kinds `code`, `data`, `jump-table`, `pathname`,
 `init`, `dp-stack`; attributes `dynamic`, `private`, `position-independent`, `reloadable`,
 `absolute-bank`, `no-special-memory`, `bank-relative`, `skip`; also `align=none|page|bank`,

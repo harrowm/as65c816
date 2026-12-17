@@ -1330,7 +1330,7 @@ impl<'a> Pass<'a> {
             }
             Item::Org(_) if self.object => self.error(
                 "E0021",
-                "`.org` cannot be used in an object file: the linker's layout says where a section goes",
+                "`.org` cannot be used in an object file: the linker places sections; to put something at a fixed offset in the section, write `ds ADDR - *`",
                 loc,
             ),
             Item::Org(_) if self.segment.is_some() => self.error(
