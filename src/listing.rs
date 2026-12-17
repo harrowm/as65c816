@@ -135,3 +135,32 @@ pub fn labels_of(assembly: &Assembly) -> Vec<(String, u32)> {
     labels.sort_by(|a, b| (a.1, &a.0).cmp(&(b.1, &b.0)));
     labels
 }
+
+/// The labels of an object-mode assembly as `(segment, offset, name)`, for a symbol file of a
+/// relocatable build (the loader decides the address, so the file gives where in the segment).
+/// Sorted by segment, then offset, then name.
+pub fn segment_labels_of(assembly: &Assembly) -> Vec<(String, i64, String)> {
+    let mut labels: Vec<(String, i64, String)> = assembly
+        .label_places
+        .iter()
+        .filter(|(name, _)| !name.contains('~') && assembly.labels.contains(*name))
+        .map(|(name, (segment, offset))| {
+            // A front end may carry a segment description after the name (`name\u{1}...`).
+            let shown = segment.split('\u{1}').next().unwrap_or_default();
+            (shown.to_string(), *offset, name.clone())
+        })
+        .collect();
+    labels.sort();
+    labels
+}
+
+/// `SEGMENT:OFFSET name` lines (the offset in hex), for a relocatable build.
+pub fn write_segment_symbols(
+    labels: &[(String, i64, String)],
+    out: &mut dyn Write,
+) -> io::Result<()> {
+    for (segment, offset, name) in labels {
+        writeln!(out, "{segment}:{offset:04X} {name}")?;
+    }
+    Ok(())
+}

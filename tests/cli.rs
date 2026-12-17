@@ -1268,3 +1268,59 @@ fn fmt_write_refuses_to_change_most_of_a_long_file_without_force() {
         .assert()
         .success();
 }
+
+#[test]
+fn omf_build_writes_symbols_as_segment_and_offset() {
+    let dir = Scratch::new("omf-symbols");
+    let source = dir.file(
+        "p.s",
+        ".segment CODE\nStart:\n    lda #1\nLoop:\n    bra Loop\n.segment DATA\nTable:\n    .byte 1, 2\nTail:\n    .byte 3\n",
+    );
+    let symbols = dir.0.join("p.sym");
+    as65c816()
+        .arg("build")
+        .arg(&source)
+        .arg("--omf")
+        .arg("--symbols")
+        .arg(&symbols)
+        .assert()
+        .success();
+    assert_eq!(
+        std::fs::read_to_string(&symbols).unwrap(),
+        "CODE:0000 Start\nCODE:0002 Loop\nDATA:0000 Table\nDATA:0002 Tail\n"
+    );
+    // Another format has no addresses to give, and the segment format needs `--omf`.
+    as65c816()
+        .arg("build")
+        .arg(&source)
+        .arg("--omf")
+        .arg("--symbols")
+        .arg(&symbols)
+        .args(["--symbol-format", "plain"])
+        .assert()
+        .code(2);
+    as65c816()
+        .arg("build")
+        .arg(&source)
+        .arg("--object")
+        .arg("--symbols")
+        .arg(&symbols)
+        .args(["--symbol-format", "segment"])
+        .assert()
+        .code(2);
+    // `link --omf` has no labels to list, and says so instead of ignoring the option.
+    as65c816()
+        .arg("build")
+        .arg(&source)
+        .arg("--object")
+        .assert()
+        .success();
+    as65c816()
+        .arg("link")
+        .arg(dir.0.join("p.o"))
+        .arg("--omf")
+        .arg("--symbols")
+        .arg(&symbols)
+        .assert()
+        .code(2);
+}

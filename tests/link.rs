@@ -304,7 +304,6 @@ fn mistakes_in_an_object_are_reported() {
     assert_eq!(code(".export nowhere\n"), ["E0011"]);
     assert_eq!(code(".import x\nx: nop\n"), ["E0010"]);
     assert_eq!(code(".import x\n .mvn x, 1\n").len(), 1);
-    assert_eq!(code(".import x\n mvn x, 1\n"), ["E0003"]);
     assert_eq!(code(".export a: huge\n"), ["E0003"]);
     assert_eq!(code(".export\n"), ["E0003"]);
     assert_eq!(code(".export a b\n"), ["E0003"]);
@@ -404,14 +403,31 @@ fn each_kind_of_operand_leaves_its_own_kind_of_hole() {
 }
 
 #[test]
-fn a_block_move_in_an_object_needs_constant_banks() {
-    let ok = object("a.s", ".segment \"CODE\"\n mvn $12,$34\n");
-    assert!(ok.is_ok());
-    let error = object(
-        "a.s",
-        ".import b: abs\n.segment \"CODE\"\nhere:\n mvn here,$34\n",
+fn a_block_move_takes_its_banks_from_the_linker() {
+    // Constant banks need nothing; a `^label` is a one-byte hole, the destination's first.
+    assert!(object("a.s", ".segment \"CODE\"\n mvn $12,$34\n").is_ok());
+    let main = ".import table\n.segment \"CODE\"\n mvn ^table,$02\n mvp $03,^table\n mvn ^table,^here\nhere:\n";
+    let lib = ".export table\n.segment \"DATA\"\ntable: .db 1\n";
+    let mut layout = rom();
+    layout.areas.push(Area {
+        name: "BANK5".into(),
+        start: 0x05_8000,
+        size: 0x100,
+        ..Default::default()
+    });
+    layout.segments[1].1 = "BANK5".into();
+    let result = linked(&[("main.s", main), ("lib.s", lib)], layout);
+    let code = result
+        .image
+        .segments()
+        .iter()
+        .find(|s| s.address == 0x8000)
+        .unwrap();
+    // `mvn src,dst` is written opcode, destination, source.
+    assert_eq!(
+        code.bytes,
+        [0x54, 0x02, 0x05, 0x44, 0x05, 0x03, 0x54, 0x00, 0x05]
     );
-    assert_eq!(error.unwrap_err(), ["E0003"]);
 }
 
 #[test]

@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.9.4 - 2026-12-17
+
+* **A short forward `bra` is no longer left as `BRL`.** In a large program a `bra` could look out
+  of range in an early layout pass (the symbols it reads were older than the code before it) and
+  keep its long form for good, since sizes only grew. Once the layout settles, each promoted `bra`
+  is now tried short again, and only those that do not fit grow back. The flat and object builds
+  of one source now agree.
+* **`--symbols` with `--omf`.** `build --omf --symbols file` writes each label as
+  `SEGMENT:OFFSET name`, so a debugger or test harness can find labels in a relocatable build.
+  `--symbol-format segment` names it; with `--omf` it is the only format, and `link --omf --symbols`
+  is now an error instead of being ignored.
+* **`mvn`/`mvp` with `^label` banks in an object file.** A bank the linker or loader decides is now
+  a one-byte relocation (`mvp ^Src,^Dst`), as `lda #^Label` already was, instead of E0003. This
+  keeps relocatable code free of start-up patching.
+
 ## 0.9.3 - 2026-12-16
 
 * **E0040 names the routine that nothing calls.** When a routine's width is unknown only because

@@ -314,8 +314,9 @@ Options: `--omf-segment NAME=kind,attributes,...` (kinds `code`, `data`, `jump-t
 none|compact|super` for `RELOC`/`INTERSEG` (every loader), `cRELOC`/`cINTERSEG`, or `SUPER`
 records (GS/OS 5 and later; the smallest). Sections named `DATA`, `BSS` and `RODATA` are data
 segments, the rest code. The file is plain OMF: the ProDOS file type (`$B3` for an S16
-application) is set when you copy it to a disk image, which `as65c816 disk` does (below). Not written: symbol records,
-library files, or a symbol file from `link` (`--symbols` is ignored with `--omf`).
+application) is set when you copy it to a disk image, which `as65c816 disk` does (below). `build --omf --symbols file` writes the labels
+as `SEGMENT:OFFSET name` (hex offset), since the loader decides the address; `link --omf` cannot
+write one. Not written: symbol records or library files.
 
 ### A disk image with the program and its icon
 

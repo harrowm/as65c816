@@ -10,7 +10,9 @@ use as65c816::diag::Diagnostics;
 use as65c816::disasm::{DisasmOptions, disassemble_bytes};
 use as65c816::format::format_source;
 use as65c816::ihex::IntelHex;
-use as65c816::listing::{Bsnes, Plain, SymbolFormat, labels_of, listing_with};
+use as65c816::listing::{
+    Bsnes, Plain, SymbolFormat, labels_of, listing_with, segment_labels_of, write_segment_symbols,
+};
 use as65c816::output::{OutputFormat, RawBinary};
 use as65c816::report::{render, render_snippet};
 use as65c816::snes::{MapMode, SnesRom};
@@ -86,6 +88,8 @@ enum SymbolKind {
     Bsnes,
     /// `name = $ADDRESS`, which can be `.include`d.
     Plain,
+    /// `SEGMENT:OFFSET name`, for an `--omf` build (the loader decides the address).
+    Segment,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -273,9 +277,9 @@ struct BuildArgs {
     /// Write a symbol file of the labels.
     #[arg(long)]
     symbols: Option<PathBuf>,
-    /// The symbol file format.
-    #[arg(long, value_enum, default_value = "bsnes")]
-    symbol_format: SymbolKind,
+    /// The symbol file format (default `bsnes`; `segment` with `--omf`).
+    #[arg(long, value_enum)]
+    symbol_format: Option<SymbolKind>,
     /// Write a listing (address, bytes, source line).
     #[arg(long)]
     listing: Option<PathBuf>,
@@ -426,9 +430,9 @@ struct LinkArgs {
     /// Write a symbol file of the exported names.
     #[arg(long)]
     symbols: Option<PathBuf>,
-    /// The symbol file format.
-    #[arg(long, value_enum, default_value = "bsnes")]
-    symbol_format: SymbolKind,
+    /// The symbol file format (default `bsnes`; `segment` with `--omf`).
+    #[arg(long, value_enum)]
+    symbol_format: Option<SymbolKind>,
 }
 
 fn parse_byte(text: &str) -> Result<u8, String> {
@@ -619,6 +623,10 @@ fn link(args: &LinkArgs) -> ExitCode {
         }
     }
     if args.omf.omf {
+        if args.symbols.is_some() {
+            eprintln!("error: `link --omf` cannot write `--symbols`; use `build --omf --symbols`");
+            return ExitCode::from(2);
+        }
         let output = args
             .output
             .clone()
@@ -688,9 +696,13 @@ fn link(args: &LinkArgs) -> ExitCode {
         return code;
     }
     if let Some(path) = &args.symbols {
-        let symbols: &dyn SymbolFormat = match args.symbol_format {
+        let symbols: &dyn SymbolFormat = match args.symbol_format.unwrap_or(SymbolKind::Bsnes) {
             SymbolKind::Bsnes => &Bsnes,
             SymbolKind::Plain => &Plain,
+            SymbolKind::Segment => {
+                eprintln!("error: `--symbol-format segment` is for `build --omf`");
+                return ExitCode::from(2);
+            }
         };
         let mut labels: Vec<(String, u32)> = linked
             .symbols
@@ -891,14 +903,30 @@ fn build(args: &BuildArgs) -> ExitCode {
     }
 
     if let Some(path) = &args.symbols {
-        let symbols: &dyn SymbolFormat = match args.symbol_format {
-            SymbolKind::Bsnes => &Bsnes,
-            SymbolKind::Plain => &Plain,
-        };
         let mut text = Vec::new();
-        symbols
-            .write(&labels_of(&assembly), &mut text)
-            .expect("writing to a Vec cannot fail");
+        if args.omf.omf {
+            if args
+                .symbol_format
+                .is_some_and(|f| !matches!(f, SymbolKind::Segment))
+            {
+                eprintln!("error: with `--omf`, `--symbols` writes `--symbol-format segment` only");
+                return ExitCode::from(2);
+            }
+            write_segment_symbols(&segment_labels_of(&assembly), &mut text)
+                .expect("writing to a Vec cannot fail");
+        } else {
+            let symbols: &dyn SymbolFormat = match args.symbol_format.unwrap_or(SymbolKind::Bsnes) {
+                SymbolKind::Bsnes => &Bsnes,
+                SymbolKind::Plain => &Plain,
+                SymbolKind::Segment => {
+                    eprintln!("error: `--symbol-format segment` needs `--omf`");
+                    return ExitCode::from(2);
+                }
+            };
+            symbols
+                .write(&labels_of(&assembly), &mut text)
+                .expect("writing to a Vec cannot fail");
+        }
         if let Err(code) = write_file(path, &text) {
             return code;
         }
