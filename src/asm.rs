@@ -2147,17 +2147,6 @@ impl<'a> Pass<'a> {
             );
             return;
         }
-        if self.object
-            && let Operand::BlockMove(a, b) = &instr.operand
-            && (self.mentions_address(a) || self.mentions_address(b))
-        {
-            self.error(
-                "E0003",
-                "the banks of a block move must be constants in an object file",
-                loc,
-            );
-            return;
-        }
         if self.profile.sizing.size_by_spelling
             && chosen.mode == Mode::Immediate8
             && let Operand::Immediate(expr) = &instr.operand
@@ -2229,6 +2218,17 @@ impl<'a> Pass<'a> {
                 _ => RelocKind::Value,
             };
             self.relocate(1, size, kind, ex, loc);
+        }
+        if self.object
+            && let Operand::BlockMove(source, destination) = &instr.operand
+        {
+            // A bank the linker decides (`^Label`): a one-byte hole each, destination first.
+            for (at, expr) in [(1, destination), (2, source)] {
+                if self.mentions_address(expr) {
+                    let ex = self.to_ex(expr);
+                    self.relocate(at, 1, RelocKind::Value, ex, loc);
+                }
+            }
         }
         let time =
             crate::cycles::of_opcode(encoded.as_slice()[0], m8, x8, self.cpu != CpuLevel::W65C816);

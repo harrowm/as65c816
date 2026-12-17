@@ -901,3 +901,10 @@ fn every_segment_option_is_read() {
     let (_, spec) = SegmentSpec::parse("A=align=none").unwrap();
     assert_eq!(spec.align, Some(0));
 }
+
+#[test]
+fn block_move_banks_that_the_loader_decides_are_relocated() {
+    let main = ".import table\n.segment \"CODE\"\nstart: mvn ^table,^start\n mvp $03,^table\n";
+    let objects = [object("main.s", main), object("lib.s", LIB)];
+    all_modes(&objects, &[("CODE", 0x02_2000), ("DATA", 0x05_3400)]);
+}

@@ -6,6 +6,9 @@
   `SEGMENT:OFFSET name`, so a debugger or test harness can find labels in a relocatable build.
   `--symbol-format segment` names it; with `--omf` it is the only format, and `link --omf --symbols`
   is now an error instead of being ignored.
+* **`mvn`/`mvp` with `^label` banks in an object file.** A bank the linker or loader decides is now
+  a one-byte relocation (`mvp ^Src,^Dst`), as `lda #^Label` already was, instead of E0003. This
+  keeps relocatable code free of start-up patching.
 
 ## 0.9.3 - 2026-12-16
 
