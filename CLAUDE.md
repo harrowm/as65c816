@@ -49,13 +49,20 @@ annotated tag, `gh release create --notes-file` (notes from the CHANGELOG sectio
 Stale binary after `cargo build`: `cargo clean -p as65c816`. BSD `sed -i` needs a suffix; use python for
 edits. Never leave `*.bak` files in the tree. `ASAR_TESTS_DIR` is the checkout root, not `tests/`.
 
-## State at 0.9.3 (2026-12-16)
+## State at 0.9.7 (2026-12-18)
 
-Released 0.8.0 to 0.9.3 (decimal equates, `pi`/`tau`/`e`/`sqrt2`, `disk` subcommand with Finder icons,
-W0046, `proc` width fix, W0042 `pea`/pull fix, E0040 names an uncalled caller). Open: `plan.md`
-(audit `if`/`macro` keywords per dialect, SPC700/Super FX gaps, asar 2.0 mode, file upstream issues,
-WLA-DX first). Known limits: `pea L-1` + direct `jmp Sub` is not followed as a call (only indirect
-jumps); the default LDA/JMP icon from `disk` has not been seen in a real Finder.
+Released 0.8.0 to 0.9.7. 0.9.4 to 0.9.7 closed the issues filed by the same external user (`harrowm`):
+`build --omf --symbols` (`SEGMENT:OFFSET name`), `^label` banks in `mvn`/`mvp` in object files, a
+`bra` left as `BRL` (shrink rounds after the layout settles, `SHRINK_ROUNDS` in `src/asm.rs`), forward
+scoped struct fields lost in relocations (`Asm::candidate`), ProDOS tree files for `disk add` over
+128 KB (checked in the sibling emulator `../apple2gs-rs` under GS/OS 6.0.2), and E0021 pointing at
+`ds ADDR - *`. No open GitHub issues. Open: `plan.md` (audit `if`/`macro` keywords per dialect,
+SPC700/Super FX gaps, asar 2.0 mode, file upstream issues, WLA-DX first). Known limits: `pea L-1` +
+direct `jmp Sub` is not followed as a call (only indirect jumps); the default LDA/JMP icon from `disk`
+has not been seen in a real Finder; `--omf --symbols` lists labels per section (a segment built from
+several sections or objects needs linker data); the #25 fix was reproduced synthetically, not on the
+reporter's game; tree files are untested on real hardware or Cadius (not installed). The asar/WLA
+corpora were not built in the scratchpad during 0.9.4 to 0.9.7, so those tests were skipped locally.
 
 ## Commands
 
