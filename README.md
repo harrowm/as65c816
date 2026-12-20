@@ -497,7 +497,8 @@ line (`lda #$4200` `tcd`, or `lda #$80` `pha` `plb`) and warns, `W0045`, when it
 Test code in the same file, on the CPU model: `.test "name"` starts one, `.endtest` ends it, and
 `.expect` checks what the code left (`a x y s d p dbr pbr pc carry zero`, or `.expect mem, addr,
 value` / `mem16`). The test runs from the `.test` until the CPU reaches `.endtest`, in native mode
-with 8-bit registers; `as65c816 test FILE` runs them all and exits 1 if one fails. The test code
+with 8-bit registers (`.test "name", wide` starts with 16-bit A, X and Y, and the assembler sizes
+the test's immediates to match); `as65c816 test FILE` runs them all and exits 1 if one fails. The test code
 is part of the image, so keep it in a `.if`, or its own file, when it should not be shipped.
 
 ## The formatter

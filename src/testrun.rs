@@ -30,7 +30,11 @@ fn one(assembly: &Assembly, test: &TestCase) -> Outcome {
     }
     let mut cpu = Cpu::new();
     cpu.regs.e = false;
-    cpu.regs.p = flags::MEMORY | flags::INDEX;
+    cpu.regs.p = if test.wide {
+        0
+    } else {
+        flags::MEMORY | flags::INDEX
+    };
     cpu.regs.s = 0x01FF;
     cpu.regs.pbr = (test.start >> 16) as u8;
     cpu.regs.pc = (test.start & 0xFFFF) as u16;

@@ -208,6 +208,8 @@ pub struct TestCase {
     pub start: u32,
     pub end: u32,
     pub expects: Vec<Expectation>,
+    /// Does it start with 16-bit A, X and Y?
+    pub wide: bool,
     pub(crate) loc: Loc,
 }
 
@@ -1403,12 +1405,13 @@ impl<'a> Pass<'a> {
                     _ => (self.assume_dp, self.assume_dbr) = (None, None),
                 }
             }
-            Item::TestStart(name) if self.last => {
+            Item::TestStart(name, wide) if self.last => {
                 self.tests.push(TestCase {
                     name: name.clone(),
                     start: u32::try_from(self.pc).unwrap_or(0),
                     end: u32::MAX,
                     expects: Vec::new(),
+                    wide: *wide,
                     loc,
                 });
             }
@@ -1429,7 +1432,7 @@ impl<'a> Pass<'a> {
                     _ => self.error("E0003", "`.expect` is only inside a `.test`", loc),
                 }
             }
-            Item::TestStart(_) | Item::TestEnd | Item::Expect(..) => {}
+            Item::TestStart(..) | Item::TestEnd | Item::Expect(..) => {}
             Item::Org(expr) => {
                 self.end_block();
                 if let Some((value, _)) = self.eval(expr, loc) {

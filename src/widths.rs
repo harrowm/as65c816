@@ -639,6 +639,11 @@ impl Analysis<'_> {
     /// Carry the state over one statement.
     fn step(&self, index: usize, first: usize, state: &mut State) {
         match &self.stmts[index].item {
+            // A test starts on a fresh CPU, whatever the code above left: 8 bits, or 16 if `wide`.
+            Item::TestStart(_, wide) => {
+                state.m = Flag::Is(!wide);
+                state.x = Flag::Is(!wide);
+            }
             Item::Width(change) => match change {
                 WidthChange::A8 => state.m = Flag::Is(true),
                 WidthChange::A16 => state.m = Flag::Is(false),

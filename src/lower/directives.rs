@@ -76,7 +76,7 @@ impl Lowerer<'_> {
             | ".padlong" | ".paddword" => (1, 1),
             ".assert" => (1, usize::MAX),
             ".assume" => (1, 2),
-            ".test" => (1, 1),
+            ".test" => (1, 2),
             ".endtest" => (0, 0),
             ".expect" => (2, 3),
             ".pushpc" | ".pullpc" | ".warnings" | ".check" | ".asar" | ".optimize" | ".warn"
@@ -292,7 +292,22 @@ impl Lowerer<'_> {
             }
             ".test" => {
                 let title = self.string(&args[0])?;
-                Some(Item::TestStart(title))
+                let wide = match args
+                    .get(1)
+                    .map(|a| a.text().to_string().trim().to_ascii_lowercase())
+                {
+                    None => false,
+                    Some(word) if word == "wide" => true,
+                    Some(_) => {
+                        self.error(
+                            "E0003",
+                            "`.test` is `.test \"name\"`, or `.test \"name\", wide` to start with 16-bit A, X and Y",
+                            Some(loc),
+                        );
+                        return None;
+                    }
+                };
+                Some(Item::TestStart(title, wide))
             }
             ".endtest" => Some(Item::TestEnd),
             ".expect" => {

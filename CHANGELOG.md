@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+* **`.test "name", wide`** starts a test with 16-bit A, X and Y, and sizes its immediates to match
+  (#39). Every `.test` now also sets the assembler's widths to what the test's CPU starts with
+  (8 bits, or 16 with `wide`) instead of inheriting them from the code above.
 * **`SnesRom` and `--format snes` set the chipset, RAM size and map byte** (#42): `chipset`
   (with `snes::chipset` constants and names such as `sa1-ram`), `ram_kib`, `map_byte` (`0x23` for
   the SA-1) and `expansion_ram` (Super FX, `$FFBD`); `--chipset`, `--ram-kib`, `--map-byte`,

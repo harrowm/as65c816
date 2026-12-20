@@ -1164,6 +1164,25 @@ fn unit_tests_run_on_the_cpu_model() {
 }
 
 #[test]
+fn a_wide_test_starts_with_16_bit_registers() {
+    // Issue #39: no `rep #$30` to begin every test; the immediates are sized to match too.
+    let dir = Scratch::new("unitwide");
+    let source = dir.file(
+        "w.s",
+        ".setcpu \"65816\"\n.org $8000\n.test \"wide\", wide\n lda #$1234\n ldx #$4000\n.expect a, $1234\n.expect x, $4000\n.expect p, 0\n.endtest\n.test \"narrow\"\n lda #$12\n.expect a, $12\n.expect p, $30\n.endtest\n",
+    );
+    let out = as65c816().arg("test").arg(&source).assert().success();
+    let text = String::from_utf8(out.get_output().stdout.clone()).unwrap();
+    assert!(text.contains("2 passed, 0 failed"), "{text}");
+    let bad = dir.file(
+        "b.s",
+        ".setcpu \"65816\"\n.org $8000\n.test \"t\", huge\n.endtest\n",
+    );
+    let assert = as65c816().arg("test").arg(&bad).assert().failure();
+    assert!(stderr_of(&assert).contains("`.test` is `.test"));
+}
+
+#[test]
 fn unit_tests_check_every_register_and_report_runaways() {
     let dir = Scratch::new("unit2");
     let source = dir.file(

@@ -435,7 +435,8 @@ pub(crate) enum Item {
     /// `.assume dp, X` / `.assume dbr, X` / `.assume off`: what the direct page register and the
     /// data bank register hold, so that addresses are sized and encoded to match.
     Assume(String, Option<Expr>),
-    TestStart(String),
+    /// With `wide`, the test starts with 16-bit A, X and Y.
+    TestStart(String, bool),
     /// `.endtest`: the test's code ends here; the CPU stops when it gets to this address.
     TestEnd,
     /// `.expect reg, value` (or `.expect mem, address, value`): what a test checks at its end.
