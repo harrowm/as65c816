@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use as65c816::diag::Diagnostics;
-use as65c816::disasm::{DisasmOptions, Symbols, disassemble_with};
+use as65c816::disasm::{DisasmOptions, Guide, Map as CodeMap, Symbols, disassemble_with};
 use as65c816::format::format_source;
 use as65c816::ihex::IntelHex;
 use as65c816::listing::{
@@ -191,6 +191,14 @@ struct DisasmArgs {
     /// starts at them, and names in `jsr`, `jmp`, `jsl`, `jml` and branch operands.
     #[arg(long)]
     symbols: Option<PathBuf>,
+    /// Which ranges are code and which data, one `START-END KIND` per line (hex, both ends
+    /// included; KIND is code, bytes, words or string). Data is written as `.db` / `.dw`.
+    #[arg(long)]
+    map: Option<PathBuf>,
+    /// Where code starts (repeatable). With any, only what is reached from them by following
+    /// branches, jumps and calls, and what `--map` says is code, is decoded; the rest is data.
+    #[arg(long, value_parser = parse_address)]
+    entry: Vec<u32>,
     /// Write the source here (default: standard output).
     #[arg(short, long)]
     output: Option<PathBuf>,
@@ -1027,7 +1035,47 @@ fn disasm(args: &DisasmArgs) -> ExitCode {
             }
         }
     };
-    let text = disassemble_with(&data[skip..end], &options, &symbols);
+    let map = match &args.map {
+        None => CodeMap::default(),
+        Some(path) => {
+            let text = match std::fs::read_to_string(path) {
+                Ok(text) => text,
+                Err(e) => {
+                    eprintln!("error: cannot read `{}`: {e}", path.display());
+                    return ExitCode::from(2);
+                }
+            };
+            match CodeMap::parse(&text, args.origin) {
+                Ok(map) => map,
+                Err(e) => {
+                    eprintln!("error: {}: {e}", path.display());
+                    return ExitCode::from(2);
+                }
+            }
+        }
+    };
+    let size = (end - skip) as u32;
+    for &entry in &args.entry {
+        let at = if entry <= 0xFFFF {
+            (args.origin & 0xFF_0000) | entry
+        } else {
+            entry
+        };
+        if at.wrapping_sub(args.origin) & 0xFF_FFFF >= size {
+            eprintln!(
+                "error: --entry ${entry:X} is outside the bytes (${:X} to ${:X})",
+                args.origin,
+                args.origin.wrapping_add(size.saturating_sub(1)) & 0xFF_FFFF
+            );
+            return ExitCode::from(2);
+        }
+    }
+    let guide = Guide {
+        symbols,
+        map,
+        entries: args.entry.clone(),
+    };
+    let text = disassemble_with(&data[skip..end], &options, &guide);
     match &args.output {
         Some(path) => match write_file(path, text.as_bytes()) {
             Ok(()) => ExitCode::SUCCESS,

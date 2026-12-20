@@ -52,10 +52,6 @@ server cover the 65816, SPC700 and Super FX.
 
 ## Parked (wanted, not started)
 
-Disassembler (issue #38): `--map FILE` marking ranges as code, bytes, words or strings, and
-`--entry ADDR` (recursive descent from entry points and jump targets, so data is not decoded as
-code). `--arch 6502|65c02` and `--symbols FILE` are done.
-
 Branch relaxation; width scopes (`with a16`); `.pstr` and fixed-point data; macro default and named
 arguments; target symbols (`__SNES__`); PNG to tile conversion and compression hooks; emulator
 symbol files and language-server inlay hints; usage reports and dependency files; an ORCA/M reader.

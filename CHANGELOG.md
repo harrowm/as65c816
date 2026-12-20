@@ -7,7 +7,11 @@
   `.pc02`), and **`disasm --symbols FILE`** (`ADDRESS NAME` per line, or `BB:AAAA`) writes labels at
   those addresses and the names in `jsr`/`jmp`/`jsl`/`jml`/branch operands, with `NAME = $ADDR` for
   a name outside the code (#38). `DisasmOptions` has a new `cpu` field; `disassemble_with` and
-  `Symbols` are new. A code/data map and entry points are not done (see `plan.md`).
+  `Symbols` are new. **`--map FILE`** (`START-END code|bytes|words|string`, hex) writes data as `.db "text", $00` or
+  `.dw` instead of instructions, and **`--entry ADDR`** (repeatable) decodes only what is reached
+  from the entry points by following branches, jumps and calls (each path with its own `REP`/`SEP`
+  widths), leaving the rest as data. `Guide` bundles `Symbols`, `Map` and the entries for
+  `disassemble_with`. A label that code only reaches from elsewhere gets `.a8`/`.a16` after it.
 * **16-bit-only programs** (#41, #37): `--wide`, `width = 16` in the project file and
   `Checks::wide` start every routine at 16 bits (a callerless handler needs no `a16`/`i16`) and
   make `sep` of M or X, `.a8` and `.i8` an error, E0041. `.require wide` / `.require any` do it

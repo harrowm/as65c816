@@ -486,6 +486,63 @@ fn disassembles_a_6502_program_with_a_symbol_file_and_it_assembles_back() {
 }
 
 #[test]
+fn disassembles_with_a_map_and_entry_points_and_it_assembles_back() {
+    // Issue #38: a string and two words in the middle of code, and code only a call reaches.
+    let dir = Scratch::new("disasmmap");
+    let bin = dir.0.join("p.bin");
+    let bytes = [
+        0x20, 0x10, 0x80, 0x4C, 0x13, 0x80, 0x48, 0x65, 0x6C, 0x6C, 0x6F, 0x00, 0x34, 0x12, 0x78,
+        0x56, 0xA9, 0x01, 0x60, 0x60,
+    ];
+    std::fs::write(&bin, bytes).unwrap();
+    let map = dir.file("p.map", "8006-800B string\n800C-800F words ; a table\n");
+    let sym = dir.file("p.sym", "8010 Sub\n8013 End\n");
+    for entry in [&["--entry", "0x8000"][..], &[][..]] {
+        let out = as65c816()
+            .arg("disasm")
+            .arg(&bin)
+            .args(["--origin", "0x8000", "--map"])
+            .arg(&map)
+            .arg("--symbols")
+            .arg(&sym)
+            .args(entry)
+            .assert()
+            .success();
+        let text = String::from_utf8(out.get_output().stdout.clone()).unwrap();
+        assert!(
+            text.contains(".db \"Hello\", $00") && text.contains(".dw $1234, $5678"),
+            "{text}"
+        );
+        let source = dir.file("p.s", &text);
+        as65c816()
+            .arg("build")
+            .arg(&source)
+            .arg("-o")
+            .arg(dir.0.join("again.bin"))
+            .assert()
+            .success();
+        assert_eq!(std::fs::read(dir.0.join("again.bin")).unwrap(), bytes);
+    }
+    // An entry outside the bytes, and a bad map, are refused.
+    let assert = as65c816()
+        .arg("disasm")
+        .arg(&bin)
+        .args(["--origin", "0x8000", "--entry", "0x9000"])
+        .assert()
+        .failure();
+    assert!(stderr_of(&assert).contains("--entry $9000 is outside the bytes"));
+    let bad = dir.file("bad.map", "8000-8fff stuff\n");
+    let assert = as65c816()
+        .arg("disasm")
+        .arg(&bin)
+        .arg("--map")
+        .arg(&bad)
+        .assert()
+        .failure();
+    assert!(stderr_of(&assert).contains("not one of code"));
+}
+
+#[test]
 fn disassembles_a_binary_and_the_result_assembles_back() {
     let dir = Scratch::new("disasm");
     let bin = dir.0.join("p.bin");

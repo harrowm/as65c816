@@ -7,7 +7,7 @@ use std::collections::HashMap;
 
 use as65c816::arch::Arch;
 use as65c816::diag::Diagnostics;
-use as65c816::disasm::{DisasmOptions, disassemble_bytes};
+use as65c816::disasm::{DisasmOptions, Guide, disassemble_bytes, disassemble_with};
 use as65c816::format::format_source;
 use as65c816::output::{OutputFormat, RawBinary};
 use as65c816::source::MemoryLoader;
@@ -119,7 +119,16 @@ fn random_bytes_disassemble_and_what_comes_out_assembles_back() {
                 CpuLevel::Nmos6502,
             ][round % 4],
         };
-        let text = disassemble_bytes(&bytes, &options);
+        // Some rounds start from an entry point instead of sweeping everything.
+        let guide = Guide {
+            entries: if round % 6 == 0 && len > 0 {
+                vec![options.origin]
+            } else {
+                Vec::new()
+            },
+            ..Default::default()
+        };
+        let text = disassemble_with(&bytes, &options, &guide);
         if !options.annotate
             && let Some(back) = assembled(&text)
         {

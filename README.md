@@ -57,6 +57,9 @@ as65c816 build game.s --format snes --map lorom --title "MY GAME" --symbols game
 as65c816 build prog.s --omf                 # Apple IIgs: prog.s16
 as65c816 disasm game.bin --origin '$8000' --annotate
 as65c816 disasm bbc.bin --arch 6502 --origin 0x1900 --symbols bbc.sym   # `ADDRESS NAME` per line
+as65c816 disasm game.bin --origin '$8000' --entry '$8000' --entry '$FFEA' --map game.map
+#   --entry: decode only what is reached from there (branches, jumps, calls); the rest is data
+#   --map: `START-END code|bytes|words|string` per line (hex, both ends included)
 as65c816 fmt --write src/*.s
 as65c816 test game.s                        # run the .test blocks
 as65c816 lsp                                # the language server, on stdin/stdout
