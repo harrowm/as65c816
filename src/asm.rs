@@ -62,6 +62,7 @@ struct Config {
     width_hints: bool,
     bank_relative: bool,
     linear_widths: bool,
+    wide: bool,
     warn_unused: bool,
     object: bool,
     profile: Profile,
@@ -154,6 +155,9 @@ pub struct Checks {
     /// Warn about every label that nothing uses (W0043) and every variable that is only written
     /// (W0044), not only the `@local` labels. Default off.
     pub warn_unused: bool,
+    /// Every routine starts with 16-bit A, X and Y, and `sep`, `.a8` and `.i8` are errors (E0041),
+    /// as if the program began with `.require wide`. Default off.
+    pub wide: bool,
 }
 
 impl Default for Language {
@@ -175,6 +179,7 @@ impl Default for Checks {
             width_hints: true,
             linear_widths: false,
             warn_unused: false,
+            wide: false,
         }
     }
 }
@@ -358,6 +363,7 @@ fn lay_out(
         width_hints: options.checks.width_hints,
         bank_relative: options.linking.bank_relative_labels,
         linear_widths: options.checks.linear_widths || options.profile().sizing.linear_widths,
+        wide: options.checks.wide,
         warn_unused: options.checks.warn_unused,
         object: options.linking.object,
         profile: options.profile(),
@@ -552,6 +558,8 @@ struct Pass<'a> {
     known_a: Option<i64>,
     known_push: Option<i64>,
     known_a8: Option<i64>,
+    /// `.require wide` is in force (or the whole program is `wide`).
+    require_wide: bool,
     assume_dp: Option<i64>,
     assume_dbr: Option<i64>,
     /// The cycles of the instruction being placed, for its listing row.
@@ -721,6 +729,7 @@ impl<'a> Pass<'a> {
             width_hints,
             bank_relative,
             linear_widths,
+            wide,
             warn_unused,
             object,
             profile,
@@ -742,6 +751,7 @@ impl<'a> Pass<'a> {
             known_a: None,
             known_push: None,
             known_a8: None,
+            require_wide: wide,
             assume_dp: None,
             assume_dbr: None,
             pending_cycles: None,
@@ -820,7 +830,7 @@ impl<'a> Pass<'a> {
         pass.stored_after = stores_after(stmts);
         pass.widths = vec![(true, true); stmts.len()];
         if profile.sizing.track_widths {
-            let found = crate::widths::analyse(stmts, symbols_in, !linear_widths, cpu);
+            let found = crate::widths::analyse(stmts, symbols_in, !linear_widths, cpu, wide);
             pass.widths = found.before;
             if last {
                 for (i, code, message) in found.warnings {
@@ -828,6 +838,9 @@ impl<'a> Pass<'a> {
                 }
                 for (i, code, message) in crate::unused::check(stmts, warn_unused, symbols_in) {
                     pass.warning(code, message, stmts[i].loc);
+                }
+                for (i, message) in found.forbidden {
+                    pass.error("E0041", message, stmts[i].loc);
                 }
                 for (i, message) in found.errors {
                     // A width declared with `.a8`, `.i16` and so on that differs from the one that
@@ -1405,13 +1418,14 @@ impl<'a> Pass<'a> {
                     _ => (self.assume_dp, self.assume_dbr) = (None, None),
                 }
             }
+            Item::Require(on) => self.require_wide = *on,
             Item::TestStart(name, wide) if self.last => {
                 self.tests.push(TestCase {
                     name: name.clone(),
                     start: u32::try_from(self.pc).unwrap_or(0),
                     end: u32::MAX,
                     expects: Vec::new(),
-                    wide: *wide,
+                    wide: *wide || self.require_wide,
                     loc,
                 });
             }

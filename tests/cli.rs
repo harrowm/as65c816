@@ -1183,6 +1183,39 @@ fn a_wide_test_starts_with_16_bit_registers() {
 }
 
 #[test]
+fn wide_mode_is_a_flag_and_a_project_setting() {
+    let dir = Scratch::new("widemode");
+    let source = dir.file(
+        "w.s",
+        ".org $8000\n clc\n xce\n rep #$30\n sep #$20\n rts\n",
+    );
+    as65c816().arg("build").arg(&source).assert().success();
+    let assert = as65c816()
+        .arg("build")
+        .arg(&source)
+        .arg("--wide")
+        .assert()
+        .failure();
+    assert!(stderr_of(&assert).contains("E0041"));
+    // A `.test` in a wide program starts wide too.
+    let tests = dir.file(
+        "t.s",
+        ".org $8000\n.test \"t\"\n lda #$1234\n.expect a, $1234\n.endtest\n",
+    );
+    as65c816()
+        .arg("test")
+        .arg(&tests)
+        .arg("--wide")
+        .assert()
+        .success();
+    let other = Scratch::new("widemode2");
+    other.file("as65c816.toml", "width = 16\n");
+    let source = other.file("w.s", ".org $8000\n clc\n xce\n sep #$30\n rts\n");
+    let assert = as65c816().arg("build").arg(&source).assert().failure();
+    assert!(stderr_of(&assert).contains("E0041"));
+}
+
+#[test]
 fn unit_tests_check_every_register_and_report_runaways() {
     let dir = Scratch::new("unit2");
     let source = dir.file(

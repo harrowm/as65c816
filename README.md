@@ -168,9 +168,17 @@ no `php`, `xce` from an unknown mode, a `rep` operand that is not a constant), a
 depends on the width is **error E0040**, saying which paths disagree. Settle it by naming the width:
 `.a8`, `.a16`, `.i8` or `.i16` at the top of a block states what arrives there, and every branch that
 arrives the other way is an error. Code with no label after a `jmp`, `bra` or `rts` is unreachable and
-carries on from the code above. `--ca65-sizing` (and `ca65_sizing = true`) instead follows `rep` and
+carries on from the code above. A routine that ends in an indirect `jmp` leaves what it returns with
+unknown (E0040 names it; `.a16` and the like settle it), and `.a8`... written just before a label
+count as written at it. `--ca65-sizing` (and `ca65_sizing = true`) instead follows `rep` and
 `sep` in source order, as ca65's smart mode does, and checks nothing; asar's dialect sizes by the
 digits written.
+
+**16-bit-only programs.** `--wide` (or `width = 16` in the project file) makes every routine start
+at 16 bits, so no `a16`/`i16` is needed at an interrupt handler or any entry nothing calls, and makes
+`sep` of M or X, `.a8` and `.i8` **error E0041**. `.require wide` does the same from that line on,
+and `.require any` ... `.require wide` opens an exception (a routine that needs 8-bit accesses).
+A `.test` in a wide program starts with 16-bit registers, as `.test "name", wide` does.
 
 **Sizes.** Direct page, absolute or long is chosen from the *digits written* when the value is a
 plain number (`$12`, `$0012`, `$000012`), otherwise from the value, and never smaller than
@@ -241,6 +249,7 @@ one run, so the command line and the editor assemble it the same way:
 entry = "src/main.s"      # the file that includes the others
 cpu = "65c816"            # 6502, 65c02 or 65c816
 include = ["inc", "lib"]  # for .include and .incbin, relative to this file
+width = 16                # 16-bit-only program: see "16-bit-only programs"
 ca65_sizing = false       # size operands as ca65 does (by value; labels are bank-relative)
 
 [defines]                 # like -D

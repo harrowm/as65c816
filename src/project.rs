@@ -51,6 +51,8 @@ struct Settings {
     ca65_sizing: bool,
     #[serde(default)]
     warn_unused: bool,
+    /// `16`: every routine starts with 16-bit registers and 8-bit ones are errors.
+    width: Option<u8>,
     #[serde(default = "yes")]
     dotless: bool,
     #[serde(default)]
@@ -67,6 +69,8 @@ pub struct Project {
     pub include: Vec<String>,
     pub ca65_sizing: bool,
     pub warn_unused: bool,
+    /// `width = 16` in the file: see `Checks::wide`.
+    pub wide: bool,
     pub dotless: bool,
     pub defines: Vec<(String, i64)>,
     pub layout: Option<Layout>,
@@ -115,6 +119,13 @@ impl Project {
                 .collect(),
             ca65_sizing: settings.ca65_sizing,
             warn_unused: settings.warn_unused,
+            wide: match settings.width {
+                None | Some(8) => false,
+                Some(16) => true,
+                Some(other) => {
+                    return Err(format!("`width = {other}` is not 8 or 16"));
+                }
+            },
             dotless: settings.dotless,
             defines: settings.defines.into_iter().collect(),
             layout: (!layout.areas.is_empty() || !layout.segments.is_empty()).then_some(layout),
@@ -165,6 +176,7 @@ impl Project {
         options.checks.linear_widths = self.ca65_sizing;
         options.language.dotless = self.dotless;
         options.checks.warn_unused = self.warn_unused;
+        options.checks.wide = self.wide;
         options
     }
 }
@@ -175,6 +187,14 @@ mod tests {
 
     fn parse(text: &str) -> Result<Project, String> {
         Project::parse(text, Path::new("/p"))
+    }
+
+    #[test]
+    fn the_width_is_a_setting() {
+        assert!(parse("width = 16\n").unwrap().options().checks.wide);
+        assert!(!parse("width = 8\n").unwrap().options().checks.wide);
+        assert!(!parse("").unwrap().options().checks.wide);
+        assert!(parse("width = 12\n").unwrap_err().contains("not 8 or 16"));
     }
 
     #[test]

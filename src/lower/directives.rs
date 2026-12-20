@@ -78,6 +78,7 @@ impl Lowerer<'_> {
             ".assume" => (1, 2),
             ".test" => (1, 2),
             ".endtest" => (0, 0),
+            ".require" => (1, 1),
             ".expect" => (2, 3),
             ".pushpc" | ".pullpc" | ".warnings" | ".check" | ".asar" | ".optimize" | ".warn"
             | ".print" | ".pushbase" | ".pullbase" => (0, usize::MAX),
@@ -310,6 +311,24 @@ impl Lowerer<'_> {
                 Some(Item::TestStart(title, wide))
             }
             ".endtest" => Some(Item::TestEnd),
+            ".require" => match args[0]
+                .text()
+                .to_string()
+                .trim()
+                .to_ascii_lowercase()
+                .as_str()
+            {
+                "wide" => Some(Item::Require(true)),
+                "any" => Some(Item::Require(false)),
+                _ => {
+                    self.error(
+                        "E0003",
+                        "`.require` is `.require wide` (16-bit registers only, from here) or `.require any` (no limit)",
+                        Some(loc),
+                    );
+                    None
+                }
+            },
             ".expect" => {
                 let word = args[0].text().to_string().trim().to_ascii_lowercase();
                 let regs = [

@@ -145,6 +145,8 @@ pub(crate) struct Widths {
     pub errors: Vec<(usize, String)>,
     /// Things that are probably wrong but are not an error: the statement and what.
     pub warnings: Vec<(usize, &'static str, String)>,
+    /// 8-bit registers asked for where `.require wide` forbids them: the statement and what.
+    pub forbidden: Vec<(usize, String)>,
 }
 
 /// Does this instruction's size depend on M (`Some(true)`) or X (`Some(false)`) when it takes an
@@ -185,6 +187,8 @@ struct Analysis<'a> {
     opaque: std::collections::HashSet<usize>,
     /// For each statement: is the CPU a 65816? (A 6502 or 65C02 has no widths.)
     is816: Vec<bool>,
+    /// For each statement: is `.require wide` in force?
+    wide_at: Vec<bool>,
 }
 
 /// Work out the widths at every statement of a 65816 program.
@@ -196,6 +200,7 @@ pub(crate) fn analyse(
     symbols: &HashMap<String, i64>,
     strict: bool,
     cpu: m65c816_isa::level::CpuLevel,
+    wide: bool,
 ) -> Widths {
     let mut analysis = Analysis {
         stmts,
@@ -205,12 +210,14 @@ pub(crate) fn analyse(
         returns: HashMap::new(),
         opaque: std::collections::HashSet::new(),
         is816: Vec::new(),
+        wide_at: Vec::new(),
     };
     if stmts.is_empty() {
         return Widths {
             before: Vec::new(),
             errors: Vec::new(),
             warnings: Vec::new(),
+            forbidden: Vec::new(),
         };
     }
     let mut current = cpu == m65c816_isa::level::CpuLevel::W65C816;
@@ -223,12 +230,25 @@ pub(crate) fn analyse(
             current
         })
         .collect();
-    if !strict {
-        return analysis.linear();
-    }
-    analysis.split();
-    analysis.link();
-    analysis.solve()
+    let mut required = wide;
+    analysis.wide_at = stmts
+        .iter()
+        .map(|s| {
+            if let Item::Require(on) = &s.item {
+                required = *on;
+            }
+            required
+        })
+        .collect();
+    let mut found = if strict {
+        analysis.split();
+        analysis.link();
+        analysis.solve()
+    } else {
+        analysis.linear()
+    };
+    found.forbidden = analysis.forbidden();
+    found
 }
 
 impl Analysis<'_> {
@@ -237,6 +257,38 @@ impl Analysis<'_> {
             Item::Instr(i) => Some(i),
             _ => None,
         }
+    }
+
+    /// Where `.require wide` is in force and 8-bit registers are asked for: a `sep` of M or X,
+    /// `.a8`, `.i8`.
+    fn forbidden(&self) -> Vec<(usize, String)> {
+        let mut found = Vec::new();
+        for (i, stmt) in self.stmts.iter().enumerate() {
+            if !self.wide_at[i] || !self.is816[i] {
+                continue;
+            }
+            let what = match &stmt.item {
+                Item::Width(WidthChange::A8) => Some("`.a8`"),
+                Item::Width(WidthChange::I8) => Some("`.i8`"),
+                Item::Instr(instr) if instr.mnemonic == Mnemonic::SEP => {
+                    match self.constant(instr) {
+                        Some(bits) if bits & 0x30 != 0 => Some("`sep` of M or X"),
+                        Some(_) => None,
+                        None => Some("`sep` with an operand that is not a constant"),
+                    }
+                }
+                _ => None,
+            };
+            if let Some(what) = what {
+                found.push((
+                    i,
+                    format!(
+                        "{what} asks for 8-bit registers, but 16-bit ones are required here (`.require wide`, `--wide` or `width = 16`); open an exception with `.require any` ... `.require wide`"
+                    ),
+                ));
+            }
+        }
+        found
     }
 
     /// The widths following the statements in order.
@@ -260,6 +312,7 @@ impl Analysis<'_> {
             before,
             errors: Vec::new(),
             warnings: Vec::new(),
+            forbidden: Vec::new(),
         }
     }
 
@@ -539,7 +592,7 @@ impl Analysis<'_> {
     }
 
     /// The state arriving by one way into a block.
-    fn arriving(&self, pred: Pred, exits: &[State]) -> State {
+    fn arriving(&self, pred: Pred, exits: &[State], wide_here: bool) -> State {
         let routine_return = |p: usize| -> State {
             let Some(target) = self.blocks[p].target else {
                 // A routine this program does not hold: assume it leaves the widths as they were.
@@ -569,6 +622,7 @@ impl Analysis<'_> {
                 emulation: Some(true),
                 ..State::new(Flag::Is(true), Flag::Is(true))
             },
+            Pred::External if wide_here => State::new(Flag::Is(false), Flag::Is(false)),
             Pred::External => State::new(
                 Flag::Unknown(EXTERNAL.into()),
                 Flag::Unknown(EXTERNAL.into()),
@@ -593,7 +647,7 @@ impl Analysis<'_> {
         let from: Vec<(State, String)> = self.preds[b]
             .iter()
             .map(|&p| {
-                let mut state = self.arriving(p, exits);
+                let mut state = self.arriving(p, exits, self.wide_at[self.blocks[b].start]);
                 if !matches!(p, Pred::External) {
                     let why = self.describe(p);
                     for flag in [&mut state.m, &mut state.x] {
@@ -641,6 +695,7 @@ impl Analysis<'_> {
         match &self.stmts[index].item {
             // A test starts on a fresh CPU, whatever the code above left: 8 bits, or 16 if `wide`.
             Item::TestStart(_, wide) => {
+                let wide = *wide || self.wide_at[index];
                 state.m = Flag::Is(!wide);
                 state.x = Flag::Is(!wide);
             }
@@ -752,6 +807,7 @@ impl Analysis<'_> {
             before: vec![(true, true); self.stmts.len()],
             errors: Vec::new(),
             warnings: Vec::new(),
+            forbidden: Vec::new(),
         };
         for b in 0..n {
             let mut state = entries[b].clone();
@@ -1098,7 +1154,7 @@ impl Analysis<'_> {
                     self.blocks[p].end - 1
                 }
             };
-            let arriving = self.arriving(pred, exits);
+            let arriving = self.arriving(pred, exits, false);
             if !arriving.reached {
                 continue;
             }

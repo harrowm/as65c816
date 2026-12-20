@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+* **16-bit-only programs** (#41, #37): `--wide`, `width = 16` in the project file and
+  `Checks::wide` start every routine at 16 bits (a callerless handler needs no `a16`/`i16`) and
+  make `sep` of M or X, `.a8` and `.i8` an error, E0041. `.require wide` / `.require any` do it
+  for a stretch of the source, which is the way to allow an exception. A `.test` is wide in a wide
+  program.
 * **`.test "name", wide`** starts a test with 16-bit A, X and Y, and sizes its immediates to match
   (#39). Every `.test` now also sets the assembler's widths to what the test's CPU starts with
   (8 bits, or 16 with `wide`) instead of inheriting them from the code above.

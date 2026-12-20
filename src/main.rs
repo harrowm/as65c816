@@ -236,6 +236,10 @@ struct BuildArgs {
     /// (W0044). Labels with an `@` are always checked.
     #[arg(long)]
     warn_unused: bool,
+    /// 16-bit-only program: every routine starts with 16-bit A, X and Y, and `sep`, `.a8` and
+    /// `.i8` are errors (E0041). `.require any` opens an exception.
+    #[arg(long)]
+    wide: bool,
     /// Let native syntax use the ROM-patching directives too (`.freespace`, `.pushpc`, `.lorom`,
     /// `.base` ...), which are otherwise asar's.
     #[arg(long)]
@@ -819,6 +823,7 @@ fn assemble_args(args: &BuildArgs) -> Result<as65c816::asm::Assembly, ExitCode> 
         options.checks.linear_widths = true;
     }
     options.checks.warn_unused |= args.warn_unused;
+    options.checks.wide |= args.wide;
     options.language.rom_directives = args.rom_directives;
     options.language.dialect = match (args.dialect, args.asar) {
         (Some(dialect), false) => dialect,
