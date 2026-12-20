@@ -18,7 +18,9 @@ your code, runs unit tests on it, and talks to your editor.
   28 programs from WLA-DX's suite build byte for byte like `wla-65816` + `wlalink`.
 * **A complete SNES build in one command.** `--format snes --map lorom` writes the header and
   checksum and pads the ROM; `--symbols` writes a bsnes symbol file; `.macpack snes` names the PPU,
-  CPU and DMA registers and gives you DMA, VRAM and screen helpers.
+  CPU and DMA registers and gives you DMA, VRAM and screen helpers. For a cartridge with a
+  coprocessor, `--chipset sa1-ram --map-byte 0x23 --ram-kib 8` (or `super-fx-ram`, `dsp`...) fills
+  the header's chipset, map and RAM size bytes; `SnesRom` has the same fields.
 * **The rest of the console's CPUs.** SPC700 (the audio chip) and Super FX code assemble too, in
   the same file as your 65816 code.
 * **Unit-test your routines.** `.test` / `.expect` blocks run on a built-in CPU model
@@ -54,6 +56,10 @@ as65c816 build game.s                       # -> game.bin
 as65c816 build game.s --format snes --map lorom --title "MY GAME" --symbols game.sym
 as65c816 build prog.s --omf                 # Apple IIgs: prog.s16
 as65c816 disasm game.bin --origin '$8000' --annotate
+as65c816 disasm bbc.bin --arch 6502 --origin 0x1900 --symbols bbc.sym   # `ADDRESS NAME` per line
+as65c816 disasm game.bin --origin '$8000' --entry '$8000' --entry '$FFEA' --map game.map
+#   --entry: decode only what is reached from there (branches, jumps, calls); the rest is data
+#   --map: `START-END code|bytes|words|string` per line (hex, both ends included)
 as65c816 fmt --write src/*.s
 as65c816 test game.s                        # run the .test blocks
 as65c816 lsp                                # the language server, on stdin/stdout
@@ -166,9 +172,17 @@ no `php`, `xce` from an unknown mode, a `rep` operand that is not a constant), a
 depends on the width is **error E0040**, saying which paths disagree. Settle it by naming the width:
 `.a8`, `.a16`, `.i8` or `.i16` at the top of a block states what arrives there, and every branch that
 arrives the other way is an error. Code with no label after a `jmp`, `bra` or `rts` is unreachable and
-carries on from the code above. `--ca65-sizing` (and `ca65_sizing = true`) instead follows `rep` and
+carries on from the code above. A routine that ends in an indirect `jmp` leaves what it returns with
+unknown (E0040 names it; `.a16` and the like settle it), and `.a8`... written just before a label
+count as written at it. `--ca65-sizing` (and `ca65_sizing = true`) instead follows `rep` and
 `sep` in source order, as ca65's smart mode does, and checks nothing; asar's dialect sizes by the
 digits written.
+
+**16-bit-only programs.** `--wide` (or `width = 16` in the project file) makes every routine start
+at 16 bits, so no `a16`/`i16` is needed at an interrupt handler or any entry nothing calls, and makes
+`sep` of M or X, `.a8` and `.i8` **error E0041**. `.require wide` does the same from that line on,
+and `.require any` ... `.require wide` opens an exception (a routine that needs 8-bit accesses).
+A `.test` in a wide program starts with 16-bit registers, as `.test "name", wide` does.
 
 **Sizes.** Direct page, absolute or long is chosen from the *digits written* when the value is a
 plain number (`$12`, `$0012`, `$000012`), otherwise from the value, and never smaller than
@@ -239,6 +253,7 @@ one run, so the command line and the editor assemble it the same way:
 entry = "src/main.s"      # the file that includes the others
 cpu = "65c816"            # 6502, 65c02 or 65c816
 include = ["inc", "lib"]  # for .include and .incbin, relative to this file
+width = 16                # 16-bit-only program: see "16-bit-only programs"
 ca65_sizing = false       # size operands as ca65 does (by value; labels are bank-relative)
 
 [defines]                 # like -D
@@ -458,7 +473,7 @@ The syntax is asar's. A direct page operand is chosen by value (known and under 
 is read as asar, which goes by how the number is written (`$12` is short, `$0012` is long, a name is
 long); `.b` and `.w` after the mnemonic force either. A Super FX `move` picks `ibt` or `iwt`, `lms` or
 `lm` the same way. In an asar patch, `spcblock` writes the SPC upload blocks (a length and an address, then
-code that runs at that address). The disassembler, formatter and language server know the 65816 only.
+code that runs at that address). `disasm --arch spc700|superfx|6502|65c02` disassembles those CPUs (a 6502 has no `REP`/`SEP`; opcodes it lacks become `.db`) (and `--annotate` works); the formatter and the language server follow the `.arch` directive in the source.
 
 ## Math in expressions
 
@@ -495,7 +510,8 @@ line (`lda #$4200` `tcd`, or `lda #$80` `pha` `plb`) and warns, `W0045`, when it
 Test code in the same file, on the CPU model: `.test "name"` starts one, `.endtest` ends it, and
 `.expect` checks what the code left (`a x y s d p dbr pbr pc carry zero`, or `.expect mem, addr,
 value` / `mem16`). The test runs from the `.test` until the CPU reaches `.endtest`, in native mode
-with 8-bit registers; `as65c816 test FILE` runs them all and exits 1 if one fails. The test code
+with 8-bit registers (`.test "name", wide` starts with 16-bit A, X and Y, and the assembler sizes
+the test's immediates to match); `as65c816 test FILE` runs them all and exits 1 if one fails. The test code
 is part of the image, so keep it in a `.if`, or its own file, when it should not be shipped.
 
 ## The formatter

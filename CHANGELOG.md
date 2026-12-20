@@ -1,5 +1,55 @@
 # Changelog
 
+## 0.10.0 - 2026-12-20
+
+Closes issues #36 to #43.
+
+| Issue | Kind | What changed |
+|---|---|---|
+| #40 | Fix | A `jsr` to a routine ending in an indirect `jmp` no longer hides what follows: the widths there are unknown (E0040 names the routine) instead of silently 8-bit. `.a16`/`.i16` settle them. |
+| #43 | Fix | `.a8`/`.a16`/`.i8`/`.i16` written just before a label apply at that label, so an interrupt handler needs no `sep`. |
+| #36 | Docs | The README no longer says the disassembler, formatter and language server know only the 65816. |
+| #42 | Feature | `SnesRom` and `--format snes` set the chipset, RAM size, map byte and Super FX expansion RAM (`--chipset`, `--ram-kib`, `--map-byte`, `--expansion-ram`). |
+| #39 | Feature | `.test "name", wide` starts a test with 16-bit A, X and Y. Every `.test` now sets the assembler's widths to what its CPU starts with. |
+| #41 | Feature | `--wide`, `width = 16` in `as65c816.toml` and `Checks::wide` start every routine at 16 bits. |
+| #37 | Feature | In wide mode `sep` of M or X, `.a8` and `.i8` are errors (E0041); `.require wide` / `.require any` set the mode for a stretch of source. |
+| #38 | Feature | `disasm` takes `--arch 6502\|65c02`, `--symbols FILE`, `--map FILE` and `--entry ADDR`. |
+
+Library API: `DisasmOptions` has a new `cpu` field, and `disassemble_with`, `Guide`, `Symbols` and
+`Map` are new in `disasm`; `SnesRom` has new public fields; `Checks` has `wide`.
+
+### Details
+
+* **`disasm --arch 6502|65c02`** decodes a 6502 or 65C02 program (no `REP`/`SEP`, so `$C2` and `$E2`
+  are not read as width changes; opcodes the CPU lacks become `.db`; the text starts with `.p02` or
+  `.pc02`), and **`disasm --symbols FILE`** (`ADDRESS NAME` per line, or `BB:AAAA`) writes labels at
+  those addresses and the names in `jsr`/`jmp`/`jsl`/`jml`/branch operands, with `NAME = $ADDR` for
+  a name outside the code (#38). `DisasmOptions` has a new `cpu` field; `disassemble_with` and
+  `Symbols` are new. **`--map FILE`** (`START-END code|bytes|words|string`, hex) writes data as `.db "text", $00` or
+  `.dw` instead of instructions, and **`--entry ADDR`** (repeatable) decodes only what is reached
+  from the entry points by following branches, jumps and calls (each path with its own `REP`/`SEP`
+  widths), leaving the rest as data. `Guide` bundles `Symbols`, `Map` and the entries for
+  `disassemble_with`. A label that code only reaches from elsewhere gets `.a8`/`.a16` after it.
+* **16-bit-only programs** (#41, #37): `--wide`, `width = 16` in the project file and
+  `Checks::wide` start every routine at 16 bits (a callerless handler needs no `a16`/`i16`) and
+  make `sep` of M or X, `.a8` and `.i8` an error, E0041. `.require wide` / `.require any` do it
+  for a stretch of the source, which is the way to allow an exception. A `.test` is wide in a wide
+  program.
+* **`.test "name", wide`** starts a test with 16-bit A, X and Y, and sizes its immediates to match
+  (#39). Every `.test` now also sets the assembler's widths to what the test's CPU starts with
+  (8 bits, or 16 with `wide`) instead of inheriting them from the code above.
+* **`SnesRom` and `--format snes` set the chipset, RAM size and map byte** (#42): `chipset`
+  (with `snes::chipset` constants and names such as `sa1-ram`), `ram_kib`, `map_byte` (`0x23` for
+  the SA-1) and `expansion_ram` (Super FX, `$FFBD`); `--chipset`, `--ram-kib`, `--map-byte`,
+  `--expansion-ram`. The checksum already covered the header.
+* **README: the disassembler, formatter and language server follow the CPU**, not the 65816 only (#36).
+* **A routine that ends in an indirect `jmp` no longer hides what follows its call** (#40). The
+  code after `jsr Dispatch` was treated as unreachable and its widths defaulted to 8 bits with no
+  diagnostic. The widths are now unknown there (E0040 names the routine), and `.a16`/`.i16`
+  settle them.
+* **`.a8`, `.a16`, `.i8`, `.i16` written just before a label apply at that label** (#43), so an
+  interrupt handler needs no `sep`.
+
 ## 0.9.7 - 2026-12-17
 
 * **`.org` in an object file points at the fix.** E0021 now says to write `ds ADDR - *` to put

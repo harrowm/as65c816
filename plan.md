@@ -9,8 +9,8 @@ behind behaviour that tests pin down are in `docs/decisions.md`; everything that
 
 Five input languages (native, ca65, asar, WLA-DX, Merlin 32) lower to one set of items and share one back end;
 `tests/architecture.rs` keeps the layers apart. Each language is held against its real tool (ca65 by
-differential tests, asar and WLA-DX by their own test suites). Disassembler, formatter and language
-server cover the 65816; SPC700 and Super FX are assembled as well.
+differential tests, asar and WLA-DX by their own test suites). Assembler, disassembler, formatter and language
+server cover the 65816, SPC700 and Super FX.
 
 ## Open
 

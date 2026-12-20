@@ -33,6 +33,7 @@ pub const DIRECTIVES: &[(&str, DirectiveGroup)] = &[
     (".assume", DirectiveGroup::Ours),
     (".test", DirectiveGroup::Ours),
     (".endtest", DirectiveGroup::Ours),
+    (".require", DirectiveGroup::Ours),
     (".expect", DirectiveGroup::Ours),
     (".base", DirectiveGroup::Rom),
     (".pad", DirectiveGroup::Rom),

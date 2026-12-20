@@ -49,9 +49,13 @@ annotated tag, `gh release create --notes-file` (notes from the CHANGELOG sectio
 Stale binary after `cargo build`: `cargo clean -p as65c816`. BSD `sed -i` needs a suffix; use python for
 edits. Never leave `*.bak` files in the tree. `ASAR_TESTS_DIR` is the checkout root, not `tests/`.
 
-## State at 0.9.7 (2026-12-18)
+## State at 0.10.0 (2026-12-20)
 
-Released 0.8.0 to 0.9.7. 0.9.4 to 0.9.7 closed the issues filed by the same external user (`harrowm`):
+0.10.0 closed issues #36 to #43 (width fixes #40/#43, `--wide` and `.require` #37/#41, `.test ..., wide` #39,
+`SnesRom` chipset fields #42, disasm 6502/symbols/map/entry #38); no open issues. What follows is the
+0.9.x history.
+
+Released 0.8.0 to 0.10.0. 0.9.4 to 0.9.7 closed the issues filed by the same external user (`harrowm`):
 `build --omf --symbols` (`SEGMENT:OFFSET name`), `^label` banks in `mvn`/`mvp` in object files, a
 `bra` left as `BRL` (shrink rounds after the layout settles, `SHRINK_ROUNDS` in `src/asm.rs`), forward
 scoped struct fields lost in relocations (`Asm::candidate`), ProDOS tree files for `disk add` over

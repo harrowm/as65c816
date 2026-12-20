@@ -7,11 +7,12 @@ use std::collections::HashMap;
 
 use as65c816::arch::Arch;
 use as65c816::diag::Diagnostics;
-use as65c816::disasm::{DisasmOptions, disassemble_bytes};
+use as65c816::disasm::{DisasmOptions, Guide, disassemble_bytes, disassemble_with};
 use as65c816::format::format_source;
 use as65c816::output::{OutputFormat, RawBinary};
 use as65c816::source::MemoryLoader;
 use as65c816::{Options, assemble};
+use m65c816_isa::level::CpuLevel;
 
 /// A small deterministic generator (no dependency, the same run every time).
 struct Rng(u64);
@@ -110,8 +111,24 @@ fn random_bytes_disassemble_and_what_comes_out_assembles_back() {
             track: round % 5 != 0,
             annotate: round % 7 == 0,
             arch: Arch::W65816,
+            // Half the rounds are the 65816; the rest a 65C02 or a 6502.
+            cpu: [
+                CpuLevel::W65C816,
+                CpuLevel::Cmos65C02,
+                CpuLevel::W65C816,
+                CpuLevel::Nmos6502,
+            ][round % 4],
         };
-        let text = disassemble_bytes(&bytes, &options);
+        // Some rounds start from an entry point instead of sweeping everything.
+        let guide = Guide {
+            entries: if round % 6 == 0 && len > 0 {
+                vec![options.origin]
+            } else {
+                Vec::new()
+            },
+            ..Default::default()
+        };
+        let text = disassemble_with(&bytes, &options, &guide);
         if !options.annotate
             && let Some(back) = assembled(&text)
         {

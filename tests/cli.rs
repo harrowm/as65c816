@@ -236,6 +236,37 @@ fn builds_a_lorom_with_header_checksum_and_vectors() {
 }
 
 #[test]
+fn the_header_can_say_what_coprocessor_the_cartridge_has() {
+    let dir = Scratch::new("sa1");
+    let source = dir.file("game.s", GAME);
+    as65c816()
+        .arg("build")
+        .arg(&source)
+        .args([
+            "--format",
+            "snes",
+            "--chipset",
+            "sa1-ram",
+            "--map-byte",
+            "0x23",
+            "--ram-kib",
+            "8",
+        ])
+        .assert()
+        .success();
+    let rom = std::fs::read(dir.0.join("game.sfc")).unwrap();
+    assert_eq!(&rom[0x7FD5..0x7FD7], &[0x23, 0x34]);
+    assert_eq!(rom[0x7FD8], 3);
+    let bad = as65c816()
+        .arg("build")
+        .arg(&source)
+        .args(["--format", "snes", "--chipset", "toaster"])
+        .assert()
+        .failure();
+    assert!(stderr_of(&bad).contains("not a chipset name"));
+}
+
+#[test]
 fn the_title_defaults_to_the_file_name_and_hirom_is_available() {
     let dir = Scratch::new("hirom");
     let source = dir.file("demo.s", ".org $C00000\n nop\n");
@@ -406,6 +437,109 @@ fn a_bad_or_missing_config_is_a_usage_error() {
         .arg(dir.0.join("nope.toml"))
         .assert()
         .code(2);
+}
+
+#[test]
+fn disassembles_a_6502_program_with_a_symbol_file_and_it_assembles_back() {
+    // Issue #38: $C2 and $E2 are data here, not REP and SEP, and the names are applied.
+    let dir = Scratch::new("disasm6502");
+    let bin = dir.0.join("p.bin");
+    let bytes = [
+        0xA2, 0xC2, 0xA0, 0xE2, 0xD0, 0xFA, 0x20, 0x0C, 0x04, 0x4C, 0x00, 0x04, 0x60,
+    ];
+    std::fs::write(&bin, bytes).unwrap();
+    let sym = dir.file("p.sym", "0400 Start\n040C Done ; the rts\n");
+    let out = as65c816()
+        .arg("disasm")
+        .arg(&bin)
+        .args(["--arch", "6502", "--origin", "0x400", "--symbols"])
+        .arg(&sym)
+        .assert()
+        .success();
+    let text = String::from_utf8(out.get_output().stdout.clone()).unwrap();
+    assert!(
+        text.starts_with(".p02\n.org $0400\nStart:\n    ldx #$c2\n    ldy #$e2\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("jsr Done") && text.contains("jmp Start") && text.contains("bne Start"),
+        "{text}"
+    );
+    let source = dir.file("p.s", &text);
+    as65c816()
+        .arg("build")
+        .arg(&source)
+        .arg("-o")
+        .arg(dir.0.join("again.bin"))
+        .assert()
+        .success();
+    assert_eq!(std::fs::read(dir.0.join("again.bin")).unwrap(), bytes);
+    let bad = dir.file("bad.sym", "0400\n");
+    let assert = as65c816()
+        .arg("disasm")
+        .arg(&bin)
+        .arg("--symbols")
+        .arg(&bad)
+        .assert()
+        .failure();
+    assert!(stderr_of(&assert).contains("expected `ADDRESS NAME`"));
+}
+
+#[test]
+fn disassembles_with_a_map_and_entry_points_and_it_assembles_back() {
+    // Issue #38: a string and two words in the middle of code, and code only a call reaches.
+    let dir = Scratch::new("disasmmap");
+    let bin = dir.0.join("p.bin");
+    let bytes = [
+        0x20, 0x10, 0x80, 0x4C, 0x13, 0x80, 0x48, 0x65, 0x6C, 0x6C, 0x6F, 0x00, 0x34, 0x12, 0x78,
+        0x56, 0xA9, 0x01, 0x60, 0x60,
+    ];
+    std::fs::write(&bin, bytes).unwrap();
+    let map = dir.file("p.map", "8006-800B string\n800C-800F words ; a table\n");
+    let sym = dir.file("p.sym", "8010 Sub\n8013 End\n");
+    for entry in [&["--entry", "0x8000"][..], &[][..]] {
+        let out = as65c816()
+            .arg("disasm")
+            .arg(&bin)
+            .args(["--origin", "0x8000", "--map"])
+            .arg(&map)
+            .arg("--symbols")
+            .arg(&sym)
+            .args(entry)
+            .assert()
+            .success();
+        let text = String::from_utf8(out.get_output().stdout.clone()).unwrap();
+        assert!(
+            text.contains(".db \"Hello\", $00") && text.contains(".dw $1234, $5678"),
+            "{text}"
+        );
+        let source = dir.file("p.s", &text);
+        as65c816()
+            .arg("build")
+            .arg(&source)
+            .arg("-o")
+            .arg(dir.0.join("again.bin"))
+            .assert()
+            .success();
+        assert_eq!(std::fs::read(dir.0.join("again.bin")).unwrap(), bytes);
+    }
+    // An entry outside the bytes, and a bad map, are refused.
+    let assert = as65c816()
+        .arg("disasm")
+        .arg(&bin)
+        .args(["--origin", "0x8000", "--entry", "0x9000"])
+        .assert()
+        .failure();
+    assert!(stderr_of(&assert).contains("--entry $9000 is outside the bytes"));
+    let bad = dir.file("bad.map", "8000-8fff stuff\n");
+    let assert = as65c816()
+        .arg("disasm")
+        .arg(&bin)
+        .arg("--map")
+        .arg(&bad)
+        .assert()
+        .failure();
+    assert!(stderr_of(&assert).contains("not one of code"));
 }
 
 #[test]
@@ -1130,6 +1264,58 @@ fn unit_tests_run_on_the_cpu_model() {
         ".setcpu \"65816\"\n.org $8000\n.test \"x\"\n ldx #4\n.expect x, 4\n.endtest\n",
     );
     as65c816().arg("test").arg(&good).assert().success();
+}
+
+#[test]
+fn a_wide_test_starts_with_16_bit_registers() {
+    // Issue #39: no `rep #$30` to begin every test; the immediates are sized to match too.
+    let dir = Scratch::new("unitwide");
+    let source = dir.file(
+        "w.s",
+        ".setcpu \"65816\"\n.org $8000\n.test \"wide\", wide\n lda #$1234\n ldx #$4000\n.expect a, $1234\n.expect x, $4000\n.expect p, 0\n.endtest\n.test \"narrow\"\n lda #$12\n.expect a, $12\n.expect p, $30\n.endtest\n",
+    );
+    let out = as65c816().arg("test").arg(&source).assert().success();
+    let text = String::from_utf8(out.get_output().stdout.clone()).unwrap();
+    assert!(text.contains("2 passed, 0 failed"), "{text}");
+    let bad = dir.file(
+        "b.s",
+        ".setcpu \"65816\"\n.org $8000\n.test \"t\", huge\n.endtest\n",
+    );
+    let assert = as65c816().arg("test").arg(&bad).assert().failure();
+    assert!(stderr_of(&assert).contains("`.test` is `.test"));
+}
+
+#[test]
+fn wide_mode_is_a_flag_and_a_project_setting() {
+    let dir = Scratch::new("widemode");
+    let source = dir.file(
+        "w.s",
+        ".org $8000\n clc\n xce\n rep #$30\n sep #$20\n rts\n",
+    );
+    as65c816().arg("build").arg(&source).assert().success();
+    let assert = as65c816()
+        .arg("build")
+        .arg(&source)
+        .arg("--wide")
+        .assert()
+        .failure();
+    assert!(stderr_of(&assert).contains("E0041"));
+    // A `.test` in a wide program starts wide too.
+    let tests = dir.file(
+        "t.s",
+        ".org $8000\n.test \"t\"\n lda #$1234\n.expect a, $1234\n.endtest\n",
+    );
+    as65c816()
+        .arg("test")
+        .arg(&tests)
+        .arg("--wide")
+        .assert()
+        .success();
+    let other = Scratch::new("widemode2");
+    other.file("as65c816.toml", "width = 16\n");
+    let source = other.file("w.s", ".org $8000\n clc\n xce\n sep #$30\n rts\n");
+    let assert = as65c816().arg("build").arg(&source).assert().failure();
+    assert!(stderr_of(&assert).contains("E0041"));
 }
 
 #[test]

@@ -430,3 +430,109 @@ fn a_routine_nothing_calls_is_named_when_it_makes_a_width_unknown() {
         e.1
     );
 }
+
+const DISPATCH: &str = "    org $2000\nStart:\n    clc\n    xce\n    rep #$30\n    jsr Dispatch\n    jsr After\n    stp\nDispatch:\n    jmp (Table,x)\nTable:\n    word Handler\nHandler:\n    rts\nAfter:\n";
+
+#[test]
+fn a_call_of_a_routine_that_ends_in_an_indirect_jump_leaves_the_width_unknown() {
+    // Nothing the analysis can see returns from `Dispatch`, so what it leaves is not known: say
+    // so, rather than size `ldx #0` as 8 bits (issue #40).
+    let (_, errors) = run(&format!("{DISPATCH}    ldx #0\n    rts\n"));
+    let e = errors.iter().find(|(c, _)| *c == "E0040").expect("E0040");
+    assert!(e.1.contains("`Dispatch` ends in a jump"), "{}", e.1);
+}
+
+#[test]
+fn a_declared_width_wins_after_a_call_that_cannot_be_followed() {
+    let (bytes, errors) = run(&format!(
+        "{DISPATCH}    a16\n    i16\n    ldx #0\n    rts\n"
+    ));
+    assert!(errors.is_empty(), "{errors:?}");
+    assert!(bytes.ends_with(&[0xA2, 0x00, 0x00, 0x60]), "{bytes:02X?}");
+}
+
+#[test]
+fn a_routine_that_never_returns_is_still_silent() {
+    let (_, errors) = run(
+        "    org $8000\nStart:\n    rep #$30\n    jsr Halt\n    lda #1\n    rts\nHalt:\n    bra Halt\n",
+    );
+    assert!(errors.is_empty(), "{errors:?}");
+}
+
+#[test]
+fn widths_written_just_before_a_label_apply_at_it() {
+    // An interrupt handler nothing calls: the directives above its label say what it starts with
+    // (issue #43).
+    let source = "    .org $8000\n    clc\n    xce\n    .a8\n    .i8\n    lda #$00\nl:  bra l\n\n    .org $8100\n    .a8\n    .i8\nirq: lda #$40\n    rti\n";
+    let (_, errors) = run(source);
+    assert!(errors.is_empty(), "{errors:?}");
+    let wide = source.replace(".a8\n    .i8\nirq", ".a16\n    .i16\nirq");
+    let (bytes, errors) = run(&wide);
+    assert!(errors.is_empty(), "{errors:?}");
+    assert!(bytes.windows(3).any(|w| w == [0xA9, 0x40, 0x00]));
+}
+
+/// Like `run`, with the whole program 16-bit only (`--wide`, `width = 16`).
+fn run_wide(source: &str) -> (Vec<u8>, Vec<(&'static str, String)>) {
+    let mut loader = MemoryLoader::new();
+    loader.insert("main.s", source.as_bytes());
+    let mut sink = Diagnostics::new();
+    let mut options = Options::default();
+    options.checks.wide = true;
+    let assembly = assemble("main.s", &loader, &mut sink, &options);
+    let mut out = Vec::new();
+    if assembly.succeeded() {
+        RawBinary { fill: 0 }
+            .write(&assembly.image, &mut out)
+            .unwrap();
+    }
+    let errors = sink
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .map(|d| (d.code, d.message.clone()))
+        .collect();
+    (out, errors)
+}
+
+#[test]
+fn a_wide_program_starts_every_routine_at_16_bits() {
+    // Issue #41: no `a16`/`i16` at the entry of a routine nothing calls (an interrupt handler).
+    let source = "    org $8000\nStart:\n    clc\n    xce\n    rep #$30\n    rts\nIrq:\n    lda #$1234\n    ldx #1\n    rti\n";
+    let (_, errors) = run(source);
+    assert!(errors.iter().any(|(c, _)| *c == "E0040"), "{errors:?}");
+    let (bytes, errors) = run_wide(source);
+    assert!(errors.is_empty(), "{errors:?}");
+    assert!(
+        bytes.ends_with(&[0xA9, 0x34, 0x12, 0xA2, 0x01, 0x00, 0x40]),
+        "{bytes:02X?}"
+    );
+}
+
+#[test]
+fn a_wide_program_refuses_8_bit_registers() {
+    // Issue #37: `sep`, `.a8` and `.i8` are errors (E0041); `rep` and a `sep` of other flags are not.
+    let source = "    org $8000\n    clc\n    xce\n    rep #$30\n    sep #$20\n    .i8\n    sep #$01\n    rts\n";
+    let (_, errors) = run_wide(source);
+    let found: Vec<_> = errors.iter().filter(|(c, _)| *c == "E0041").collect();
+    assert_eq!(found.len(), 2, "{errors:?}");
+    assert!(found[0].1.contains("`sep` of M or X"), "{}", found[0].1);
+    assert!(found[1].1.contains("`.i8`"), "{}", found[1].1);
+    assert!(run(source).1.iter().all(|(c, _)| *c != "E0041"));
+}
+
+#[test]
+fn require_wide_starts_at_the_directive_and_any_opens_an_exception() {
+    let source = "    org $8000\n    clc\n    xce\n    sep #$30\n    lda #1\n    .require wide\n    rep #$30\n    lda #$1234\n    .require any\n    sep #$20\n    lda #5\n    rep #$20\n    .require wide\n    sep #$10\n    rts\n";
+    let (_, errors) = run(source);
+    let found: Vec<_> = errors.iter().filter(|(c, _)| *c == "E0041").collect();
+    assert_eq!(found.len(), 1, "{errors:?}");
+    let (_, errors) = run(&source.replace(".require wide\n    sep", ".require any\n    sep"));
+    assert!(errors.is_empty(), "{errors:?}");
+    let (_, errors) = run("    .require tall\n");
+    assert!(
+        errors
+            .iter()
+            .any(|(c, m)| *c == "E0003" && m.contains("`.require`")),
+        "{errors:?}"
+    );
+}

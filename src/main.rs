@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use as65c816::diag::Diagnostics;
-use as65c816::disasm::{DisasmOptions, disassemble_bytes};
+use as65c816::disasm::{DisasmOptions, Guide, Map as CodeMap, Symbols, disassemble_with};
 use as65c816::format::format_source;
 use as65c816::ihex::IntelHex;
 use as65c816::listing::{
@@ -52,6 +52,12 @@ impl From<Cpu> for CpuLevel {
 enum ArchName {
     #[value(name = "65816")]
     W65816,
+    /// The NMOS 6502 (a BBC Micro, an Apple II...): no REP or SEP.
+    #[value(name = "6502")]
+    Nmos6502,
+    /// The 65C02.
+    #[value(name = "65c02")]
+    Cmos65C02,
     Spc700,
     Superfx,
 }
@@ -59,7 +65,9 @@ enum ArchName {
 impl From<ArchName> for as65c816::arch::Arch {
     fn from(arch: ArchName) -> Self {
         match arch {
-            ArchName::W65816 => as65c816::arch::Arch::W65816,
+            ArchName::W65816 | ArchName::Nmos6502 | ArchName::Cmos65C02 => {
+                as65c816::arch::Arch::W65816
+            }
             ArchName::Spc700 => as65c816::arch::Arch::Spc700,
             ArchName::Superfx => as65c816::arch::Arch::SuperFx,
         }
@@ -179,6 +187,18 @@ struct DisasmArgs {
     /// The CPU the bytes are for (default 65816).
     #[arg(long, value_enum)]
     arch: Option<ArchName>,
+    /// Names for addresses, one `ADDRESS NAME` per line (hex, or `BB:AAAA`): labels where code
+    /// starts at them, and names in `jsr`, `jmp`, `jsl`, `jml` and branch operands.
+    #[arg(long)]
+    symbols: Option<PathBuf>,
+    /// Which ranges are code and which data, one `START-END KIND` per line (hex, both ends
+    /// included; KIND is code, bytes, words or string). Data is written as `.db` / `.dw`.
+    #[arg(long)]
+    map: Option<PathBuf>,
+    /// Where code starts (repeatable). With any, only what is reached from them by following
+    /// branches, jumps and calls, and what `--map` says is code, is decoded; the rest is data.
+    #[arg(long, value_parser = parse_address)]
+    entry: Vec<u32>,
     /// Write the source here (default: standard output).
     #[arg(short, long)]
     output: Option<PathBuf>,
@@ -236,6 +256,10 @@ struct BuildArgs {
     /// (W0044). Labels with an `@` are always checked.
     #[arg(long)]
     warn_unused: bool,
+    /// 16-bit-only program: every routine starts with 16-bit A, X and Y, and `sep`, `.a8` and
+    /// `.i8` are errors (E0041). `.require any` opens an exception.
+    #[arg(long)]
+    wide: bool,
     /// Let native syntax use the ROM-patching directives too (`.freespace`, `.pushpc`, `.lorom`,
     /// `.base` ...), which are otherwise asar's.
     #[arg(long)]
@@ -407,6 +431,19 @@ struct OutputArgs {
     /// SNES: the ROM version in the header.
     #[arg(long = "rom-version", default_value = "0")]
     rom_version: u8,
+    /// SNES: the chipset in the header, a byte or a name (none, ram, ram-battery, dsp, super-fx,
+    /// super-fx-ram, sa1, sa1-ram, sa1-ram-battery...).
+    #[arg(long, value_parser = parse_chipset)]
+    chipset: Option<u8>,
+    /// SNES: the cartridge RAM in KiB (rounded up to a power of two).
+    #[arg(long, default_value = "0")]
+    ram_kib: u32,
+    /// SNES: the whole map-mode byte, when it is not the plain LoROM/HiROM one (`0x23` for the SA-1).
+    #[arg(long, value_parser = parse_byte)]
+    map_byte: Option<u8>,
+    /// SNES: the Super FX expansion RAM size code.
+    #[arg(long, default_value = "0", value_parser = parse_byte)]
+    expansion_ram: u8,
 }
 
 #[derive(Args)]
@@ -441,6 +478,16 @@ fn parse_byte(text: &str) -> Result<u8, String> {
         None => text.parse(),
     };
     parsed.map_err(|_| format!("`{text}` is not a byte (0..255, or 0x00..0xff)"))
+}
+
+fn parse_chipset(text: &str) -> Result<u8, String> {
+    as65c816::snes::chipset::named(text)
+        .map_or_else(|| parse_byte(text), Ok)
+        .map_err(|_| {
+            format!(
+                "`{text}` is not a chipset name (none, ram, dsp, super-fx, sa1-ram...) or a byte"
+            )
+        })
 }
 
 fn parse_define(text: &str) -> Result<(String, i64), String> {
@@ -599,6 +646,10 @@ fn make_format(out: &OutputArgs, input: &Path) -> Box<dyn OutputFormat> {
             rom.region = out.region;
             rom.version = out.rom_version;
             rom.fill = out.fill;
+            rom.chipset = out.chipset.unwrap_or(0);
+            rom.ram_kib = out.ram_kib;
+            rom.map_byte = out.map_byte;
+            rom.expansion_ram = out.expansion_ram;
             Box::new(rom)
         }
     }
@@ -792,6 +843,7 @@ fn assemble_args(args: &BuildArgs) -> Result<as65c816::asm::Assembly, ExitCode> 
         options.checks.linear_widths = true;
     }
     options.checks.warn_unused |= args.warn_unused;
+    options.checks.wide |= args.wide;
     options.language.rom_directives = args.rom_directives;
     options.language.dialect = match (args.dialect, args.asar) {
         (Some(dialect), false) => dialect,
@@ -958,8 +1010,72 @@ fn disasm(args: &DisasmArgs) -> ExitCode {
         track: !args.no_track,
         annotate: args.annotate,
         arch: args.arch.map_or_else(Default::default, Into::into),
+        cpu: match args.arch {
+            Some(ArchName::Nmos6502) => m65c816_isa::level::CpuLevel::Nmos6502,
+            Some(ArchName::Cmos65C02) => m65c816_isa::level::CpuLevel::Cmos65C02,
+            _ => m65c816_isa::level::CpuLevel::W65C816,
+        },
     };
-    let text = disassemble_bytes(&data[skip..end], &options);
+    let symbols = match &args.symbols {
+        None => Symbols::default(),
+        Some(path) => {
+            let text = match std::fs::read_to_string(path) {
+                Ok(text) => text,
+                Err(e) => {
+                    eprintln!("error: cannot read `{}`: {e}", path.display());
+                    return ExitCode::from(2);
+                }
+            };
+            match Symbols::parse(&text, args.origin) {
+                Ok(symbols) => symbols,
+                Err(e) => {
+                    eprintln!("error: {}: {e}", path.display());
+                    return ExitCode::from(2);
+                }
+            }
+        }
+    };
+    let map = match &args.map {
+        None => CodeMap::default(),
+        Some(path) => {
+            let text = match std::fs::read_to_string(path) {
+                Ok(text) => text,
+                Err(e) => {
+                    eprintln!("error: cannot read `{}`: {e}", path.display());
+                    return ExitCode::from(2);
+                }
+            };
+            match CodeMap::parse(&text, args.origin) {
+                Ok(map) => map,
+                Err(e) => {
+                    eprintln!("error: {}: {e}", path.display());
+                    return ExitCode::from(2);
+                }
+            }
+        }
+    };
+    let size = (end - skip) as u32;
+    for &entry in &args.entry {
+        let at = if entry <= 0xFFFF {
+            (args.origin & 0xFF_0000) | entry
+        } else {
+            entry
+        };
+        if at.wrapping_sub(args.origin) & 0xFF_FFFF >= size {
+            eprintln!(
+                "error: --entry ${entry:X} is outside the bytes (${:X} to ${:X})",
+                args.origin,
+                args.origin.wrapping_add(size.saturating_sub(1)) & 0xFF_FFFF
+            );
+            return ExitCode::from(2);
+        }
+    }
+    let guide = Guide {
+        symbols,
+        map,
+        entries: args.entry.clone(),
+    };
+    let text = disassemble_with(&data[skip..end], &options, &guide);
     match &args.output {
         Some(path) => match write_file(path, text.as_bytes()) {
             Ok(()) => ExitCode::SUCCESS,
