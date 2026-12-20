@@ -1,6 +1,24 @@
 # Changelog
 
-## Unreleased
+## 0.10.0 - 2026-12-20
+
+Closes issues #36 to #43.
+
+| Issue | Kind | What changed |
+|---|---|---|
+| #40 | Fix | A `jsr` to a routine ending in an indirect `jmp` no longer hides what follows: the widths there are unknown (E0040 names the routine) instead of silently 8-bit. `.a16`/`.i16` settle them. |
+| #43 | Fix | `.a8`/`.a16`/`.i8`/`.i16` written just before a label apply at that label, so an interrupt handler needs no `sep`. |
+| #36 | Docs | The README no longer says the disassembler, formatter and language server know only the 65816. |
+| #42 | Feature | `SnesRom` and `--format snes` set the chipset, RAM size, map byte and Super FX expansion RAM (`--chipset`, `--ram-kib`, `--map-byte`, `--expansion-ram`). |
+| #39 | Feature | `.test "name", wide` starts a test with 16-bit A, X and Y. Every `.test` now sets the assembler's widths to what its CPU starts with. |
+| #41 | Feature | `--wide`, `width = 16` in `as65c816.toml` and `Checks::wide` start every routine at 16 bits. |
+| #37 | Feature | In wide mode `sep` of M or X, `.a8` and `.i8` are errors (E0041); `.require wide` / `.require any` set the mode for a stretch of source. |
+| #38 | Feature | `disasm` takes `--arch 6502\|65c02`, `--symbols FILE`, `--map FILE` and `--entry ADDR`. |
+
+Library API: `DisasmOptions` has a new `cpu` field, and `disassemble_with`, `Guide`, `Symbols` and
+`Map` are new in `disasm`; `SnesRom` has new public fields; `Checks` has `wide`.
+
+### Details
 
 * **`disasm --arch 6502|65c02`** decodes a 6502 or 65C02 program (no `REP`/`SEP`, so `$C2` and `$E2`
   are not read as width changes; opcodes the CPU lacks become `.db`; the text starts with `.p02` or
