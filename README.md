@@ -458,7 +458,7 @@ The syntax is asar's. A direct page operand is chosen by value (known and under 
 is read as asar, which goes by how the number is written (`$12` is short, `$0012` is long, a name is
 long); `.b` and `.w` after the mnemonic force either. A Super FX `move` picks `ibt` or `iwt`, `lms` or
 `lm` the same way. In an asar patch, `spcblock` writes the SPC upload blocks (a length and an address, then
-code that runs at that address). The disassembler, formatter and language server know the 65816 only.
+code that runs at that address). `disasm --arch spc700|superfx` disassembles either chip (and `--annotate` works); the formatter and the language server follow the `.arch` directive in the source.
 
 ## Math in expressions
 
