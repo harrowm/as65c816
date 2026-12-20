@@ -56,6 +56,7 @@ as65c816 build game.s                       # -> game.bin
 as65c816 build game.s --format snes --map lorom --title "MY GAME" --symbols game.sym
 as65c816 build prog.s --omf                 # Apple IIgs: prog.s16
 as65c816 disasm game.bin --origin '$8000' --annotate
+as65c816 disasm bbc.bin --arch 6502 --origin 0x1900 --symbols bbc.sym   # `ADDRESS NAME` per line
 as65c816 fmt --write src/*.s
 as65c816 test game.s                        # run the .test blocks
 as65c816 lsp                                # the language server, on stdin/stdout
@@ -469,7 +470,7 @@ The syntax is asar's. A direct page operand is chosen by value (known and under 
 is read as asar, which goes by how the number is written (`$12` is short, `$0012` is long, a name is
 long); `.b` and `.w` after the mnemonic force either. A Super FX `move` picks `ibt` or `iwt`, `lms` or
 `lm` the same way. In an asar patch, `spcblock` writes the SPC upload blocks (a length and an address, then
-code that runs at that address). `disasm --arch spc700|superfx` disassembles either chip (and `--annotate` works); the formatter and the language server follow the `.arch` directive in the source.
+code that runs at that address). `disasm --arch spc700|superfx|6502|65c02` disassembles those CPUs (a 6502 has no `REP`/`SEP`; opcodes it lacks become `.db`) (and `--annotate` works); the formatter and the language server follow the `.arch` directive in the source.
 
 ## Math in expressions
 

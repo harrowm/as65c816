@@ -440,6 +440,52 @@ fn a_bad_or_missing_config_is_a_usage_error() {
 }
 
 #[test]
+fn disassembles_a_6502_program_with_a_symbol_file_and_it_assembles_back() {
+    // Issue #38: $C2 and $E2 are data here, not REP and SEP, and the names are applied.
+    let dir = Scratch::new("disasm6502");
+    let bin = dir.0.join("p.bin");
+    let bytes = [
+        0xA2, 0xC2, 0xA0, 0xE2, 0xD0, 0xFA, 0x20, 0x0C, 0x04, 0x4C, 0x00, 0x04, 0x60,
+    ];
+    std::fs::write(&bin, bytes).unwrap();
+    let sym = dir.file("p.sym", "0400 Start\n040C Done ; the rts\n");
+    let out = as65c816()
+        .arg("disasm")
+        .arg(&bin)
+        .args(["--arch", "6502", "--origin", "0x400", "--symbols"])
+        .arg(&sym)
+        .assert()
+        .success();
+    let text = String::from_utf8(out.get_output().stdout.clone()).unwrap();
+    assert!(
+        text.starts_with(".p02\n.org $0400\nStart:\n    ldx #$c2\n    ldy #$e2\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("jsr Done") && text.contains("jmp Start") && text.contains("bne Start"),
+        "{text}"
+    );
+    let source = dir.file("p.s", &text);
+    as65c816()
+        .arg("build")
+        .arg(&source)
+        .arg("-o")
+        .arg(dir.0.join("again.bin"))
+        .assert()
+        .success();
+    assert_eq!(std::fs::read(dir.0.join("again.bin")).unwrap(), bytes);
+    let bad = dir.file("bad.sym", "0400\n");
+    let assert = as65c816()
+        .arg("disasm")
+        .arg(&bin)
+        .arg("--symbols")
+        .arg(&bad)
+        .assert()
+        .failure();
+    assert!(stderr_of(&assert).contains("expected `ADDRESS NAME`"));
+}
+
+#[test]
 fn disassembles_a_binary_and_the_result_assembles_back() {
     let dir = Scratch::new("disasm");
     let bin = dir.0.join("p.bin");

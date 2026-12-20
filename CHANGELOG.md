@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+* **`disasm --arch 6502|65c02`** decodes a 6502 or 65C02 program (no `REP`/`SEP`, so `$C2` and `$E2`
+  are not read as width changes; opcodes the CPU lacks become `.db`; the text starts with `.p02` or
+  `.pc02`), and **`disasm --symbols FILE`** (`ADDRESS NAME` per line, or `BB:AAAA`) writes labels at
+  those addresses and the names in `jsr`/`jmp`/`jsl`/`jml`/branch operands, with `NAME = $ADDR` for
+  a name outside the code (#38). `DisasmOptions` has a new `cpu` field; `disassemble_with` and
+  `Symbols` are new. A code/data map and entry points are not done (see `plan.md`).
 * **16-bit-only programs** (#41, #37): `--wide`, `width = 16` in the project file and
   `Checks::wide` start every routine at 16 bits (a callerless handler needs no `a16`/`i16`) and
   make `sep` of M or X, `.a8` and `.i8` an error, E0041. `.require wide` / `.require any` do it

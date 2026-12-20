@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use as65c816::diag::Diagnostics;
-use as65c816::disasm::{DisasmOptions, disassemble_bytes};
+use as65c816::disasm::{DisasmOptions, Symbols, disassemble_with};
 use as65c816::format::format_source;
 use as65c816::ihex::IntelHex;
 use as65c816::listing::{
@@ -52,6 +52,12 @@ impl From<Cpu> for CpuLevel {
 enum ArchName {
     #[value(name = "65816")]
     W65816,
+    /// The NMOS 6502 (a BBC Micro, an Apple II...): no REP or SEP.
+    #[value(name = "6502")]
+    Nmos6502,
+    /// The 65C02.
+    #[value(name = "65c02")]
+    Cmos65C02,
     Spc700,
     Superfx,
 }
@@ -59,7 +65,9 @@ enum ArchName {
 impl From<ArchName> for as65c816::arch::Arch {
     fn from(arch: ArchName) -> Self {
         match arch {
-            ArchName::W65816 => as65c816::arch::Arch::W65816,
+            ArchName::W65816 | ArchName::Nmos6502 | ArchName::Cmos65C02 => {
+                as65c816::arch::Arch::W65816
+            }
             ArchName::Spc700 => as65c816::arch::Arch::Spc700,
             ArchName::Superfx => as65c816::arch::Arch::SuperFx,
         }
@@ -179,6 +187,10 @@ struct DisasmArgs {
     /// The CPU the bytes are for (default 65816).
     #[arg(long, value_enum)]
     arch: Option<ArchName>,
+    /// Names for addresses, one `ADDRESS NAME` per line (hex, or `BB:AAAA`): labels where code
+    /// starts at them, and names in `jsr`, `jmp`, `jsl`, `jml` and branch operands.
+    #[arg(long)]
+    symbols: Option<PathBuf>,
     /// Write the source here (default: standard output).
     #[arg(short, long)]
     output: Option<PathBuf>,
@@ -990,8 +1002,32 @@ fn disasm(args: &DisasmArgs) -> ExitCode {
         track: !args.no_track,
         annotate: args.annotate,
         arch: args.arch.map_or_else(Default::default, Into::into),
+        cpu: match args.arch {
+            Some(ArchName::Nmos6502) => m65c816_isa::level::CpuLevel::Nmos6502,
+            Some(ArchName::Cmos65C02) => m65c816_isa::level::CpuLevel::Cmos65C02,
+            _ => m65c816_isa::level::CpuLevel::W65C816,
+        },
     };
-    let text = disassemble_bytes(&data[skip..end], &options);
+    let symbols = match &args.symbols {
+        None => Symbols::default(),
+        Some(path) => {
+            let text = match std::fs::read_to_string(path) {
+                Ok(text) => text,
+                Err(e) => {
+                    eprintln!("error: cannot read `{}`: {e}", path.display());
+                    return ExitCode::from(2);
+                }
+            };
+            match Symbols::parse(&text, args.origin) {
+                Ok(symbols) => symbols,
+                Err(e) => {
+                    eprintln!("error: {}: {e}", path.display());
+                    return ExitCode::from(2);
+                }
+            }
+        }
+    };
+    let text = disassemble_with(&data[skip..end], &options, &symbols);
     match &args.output {
         Some(path) => match write_file(path, text.as_bytes()) {
             Ok(()) => ExitCode::SUCCESS,

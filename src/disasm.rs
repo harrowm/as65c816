@@ -5,9 +5,11 @@
 //! `SEP` (as the assembler does) and writes `.a8`/`.a16`/`.i8`/`.i16` when the widths change
 //! other than through those. A final instruction cut short by the end of the bytes becomes `.db`.
 
+use std::collections::BTreeMap;
 use std::fmt::Write;
 
-use m65c816_isa::opcodes::{Mnemonic, OPCODES, length};
+use m65c816_isa::level::CpuLevel;
+use m65c816_isa::opcodes::{Mnemonic, Mode, OPCODES, length};
 
 use crate::arch::{Arch, spc700, superfx};
 
@@ -27,6 +29,10 @@ pub struct DisasmOptions {
     /// The CPU. The SPC700 and Super FX have no register widths to follow (`m8`, `x8` and `track`
     /// do nothing), and the text starts with `.arch` so that it assembles as it is.
     pub arch: Arch,
+    /// The 65816 family member: with a 6502 or 65C02 there are no register widths (`m8`, `x8` and
+    /// `track` do nothing: `$C2` and `$E2` are not `REP` and `SEP`), an opcode the CPU does not
+    /// have becomes `.db`, and the text starts with `.p02` or `.pc02`.
+    pub cpu: CpuLevel,
 }
 
 impl Default for DisasmOptions {
@@ -38,6 +44,7 @@ impl Default for DisasmOptions {
             track: true,
             annotate: false,
             arch: Arch::W65816,
+            cpu: CpuLevel::W65C816,
         }
     }
 }
@@ -45,12 +52,116 @@ impl Default for DisasmOptions {
 /// The text of the disassembly: a `.org`, width directives where they differ from the
 /// assembler's default of 8 bits, and one instruction per line (lower case).
 pub fn disassemble_bytes(bytes: &[u8], options: &DisasmOptions) -> String {
+    disassemble_with(bytes, options, &Symbols::default())
+}
+
+/// Names for addresses, applied to every disassembly: a label where an instruction starts at the
+/// address, and the name in place of the address in the operand of a `jsr`, `jmp`, `jsl`, `jml`
+/// or branch.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Symbols {
+    names: BTreeMap<u32, Vec<String>>,
+}
+
+impl Symbols {
+    /// Read a symbol file: one `ADDRESS NAME` per line, the address in hex (`8000`, `$8000`,
+    /// `0x8000`, or `BB:AAAA` as the emulators write it); `;` and `#` start a comment. An address
+    /// of at most `$FFFF` is in the bank of the disassembly's origin.
+    pub fn parse(text: &str, origin: u32) -> Result<Symbols, String> {
+        let mut symbols = Symbols::default();
+        let mut seen: BTreeMap<String, u32> = BTreeMap::new();
+        for (number, line) in text.lines().enumerate() {
+            let line = line.split([';', '#']).next().unwrap_or("").trim();
+            if line.is_empty() {
+                continue;
+            }
+            let bad = |what: &str| format!("symbol file line {}: {what}", number + 1);
+            let mut words = line.split_whitespace();
+            let (Some(address), Some(name), None) = (words.next(), words.next(), words.next())
+            else {
+                return Err(bad("expected `ADDRESS NAME`"));
+            };
+            let hex = address.replace(':', "");
+            let hex = hex
+                .strip_prefix('$')
+                .or_else(|| hex.strip_prefix("0x"))
+                .unwrap_or(&hex);
+            let value = u32::from_str_radix(hex, 16)
+                .ok()
+                .filter(|v| *v <= 0xFF_FFFF)
+                .ok_or_else(|| bad(&format!("`{address}` is not a hex address")))?;
+            let valid = name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+                && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+            if !valid {
+                return Err(bad(&format!("`{name}` is not a name an assembler accepts")));
+            }
+            let address = if value <= 0xFFFF && !address.contains(':') {
+                (origin & 0xFF_0000) | value
+            } else {
+                value
+            };
+            if let Some(other) = seen.insert(name.to_string(), address)
+                && other != address
+            {
+                return Err(bad(&format!("`{name}` is given two addresses")));
+            }
+            let names = symbols.names.entry(address).or_default();
+            if !names.iter().any(|n| n == name) {
+                names.push(name.to_string());
+            }
+        }
+        Ok(symbols)
+    }
+
+    fn name_at(&self, address: u32) -> Option<&str> {
+        self.names
+            .get(&address)
+            .and_then(|n| n.first())
+            .map(String::as_str)
+    }
+}
+
+/// Where a `jsr`, `jmp`, `jsl`, `jml` or branch goes, when its operand is the address itself.
+fn target_of(mnemonic: Mnemonic, mode: Mode, text: &str) -> Option<u32> {
+    let wanted = match mode {
+        Mode::Absolute => matches!(mnemonic, Mnemonic::JSR | Mnemonic::JMP),
+        Mode::Long => matches!(mnemonic, Mnemonic::JSL | Mnemonic::JML),
+        Mode::Relative | Mode::RelativeLong => true,
+        _ => false,
+    };
+    let operand = text.split_once(' ')?.1.strip_prefix('$')?;
+    (wanted && operand.chars().all(|c| c.is_ascii_hexdigit()))
+        .then(|| u32::from_str_radix(operand, 16).ok())
+        .flatten()
+}
+
+/// [`disassemble_bytes`] with names for addresses.
+pub fn disassemble_with(bytes: &[u8], options: &DisasmOptions, symbols: &Symbols) -> String {
     if options.arch != Arch::W65816 {
         return disassemble_other(bytes, options);
     }
+    let classic = options.cpu < CpuLevel::W65C816;
+    let mut head = String::new();
     let mut out = String::new();
-    let _ = writeln!(out, ".org ${:06X}", options.origin);
-    let (mut m8, mut x8) = (options.m8, options.x8);
+    // Names used as operands, and where the instructions are: a name whose address is not an
+    // instruction in the bytes is defined at the top as an equate.
+    let mut used: BTreeMap<u32, String> = BTreeMap::new();
+    let mut starts: Vec<u32> = Vec::new();
+    match options.cpu {
+        CpuLevel::Nmos6502 => head.push_str(".p02\n"),
+        CpuLevel::Cmos65C02 => head.push_str(".pc02\n"),
+        _ => {}
+    }
+    if classic {
+        let _ = writeln!(head, ".org ${:04X}", options.origin & 0xFFFF);
+    } else {
+        let _ = writeln!(head, ".org ${:06X}", options.origin);
+    }
+    let (mut m8, mut x8) = if classic {
+        (true, true)
+    } else {
+        (options.m8, options.x8)
+    };
     if !m8 {
         out.push_str(".a16\n");
     }
@@ -61,6 +172,12 @@ pub fn disassemble_bytes(bytes: &[u8], options: &DisasmOptions) -> String {
     while at < bytes.len() {
         let address = options.origin.wrapping_add(at as u32) & 0xFF_FFFF;
         let opcode = bytes[at];
+        if classic && !options.cpu.has(opcode) {
+            // Not an instruction of this CPU: a byte of data.
+            let _ = writeln!(out, "    .db ${opcode:02X}");
+            at += 1;
+            continue;
+        }
         let len = usize::from(length(opcode, m8, x8));
         if at + len > bytes.len() {
             // Cut short: the rest is data.
@@ -79,7 +196,24 @@ pub fn disassemble_bytes(bytes: &[u8], options: &DisasmOptions) -> String {
             m8,
             x8,
         );
-        let text = text.to_ascii_lowercase();
+        let mut text = text.to_ascii_lowercase();
+        starts.push(address);
+        for name in symbols.names.get(&address).into_iter().flatten() {
+            let _ = writeln!(out, "{name}:");
+        }
+        let (mnemonic, mode) = OPCODES[usize::from(opcode)];
+        if let Some(target) = target_of(mnemonic, mode, &text) {
+            // An operand of at most 16 bits is in the bank the instruction is in.
+            let target = if mode == Mode::Long {
+                target
+            } else {
+                (address & 0xFF_0000) | target
+            };
+            if let Some(name) = symbols.name_at(target) {
+                text = format!("{} {name}", text.split(' ').next().unwrap_or(""));
+                used.insert(target, name.to_string());
+            }
+        }
         if options.annotate {
             let hex: Vec<String> = bytes[at..at + len]
                 .iter()
@@ -89,8 +223,7 @@ pub fn disassemble_bytes(bytes: &[u8], options: &DisasmOptions) -> String {
         } else {
             let _ = writeln!(out, "    {text}");
         }
-        let (mnemonic, _) = OPCODES[usize::from(opcode)];
-        if matches!(mnemonic, Mnemonic::REP | Mnemonic::SEP) {
+        if !classic && matches!(mnemonic, Mnemonic::REP | Mnemonic::SEP) {
             let set = mnemonic == Mnemonic::SEP;
             let mask = bytes[at + 1];
             if options.track {
@@ -113,7 +246,12 @@ pub fn disassemble_bytes(bytes: &[u8], options: &DisasmOptions) -> String {
         }
         at += len;
     }
-    out
+    for (address, name) in &used {
+        if !starts.contains(address) {
+            let _ = writeln!(head, "{name} = ${address:06X}");
+        }
+    }
+    head + &out
 }
 
 /// The SPC700 or Super FX: a sweep with no state but the address.
@@ -170,6 +308,82 @@ mod tests {
             text,
             ".org $008000\n    clc\n    xce\n    rep #$30\n    lda #$1234\n    rts\n"
         );
+    }
+
+    #[test]
+    fn a_6502_has_no_rep_and_sep() {
+        // Issue #38: `ldx #$C2` is two bytes, and $E2 after it is not a SEP that widens anything.
+        let bytes = [0xA9, 0x01, 0xA9, 0xC2, 0xA9, 0xE2, 0xAD, 0x00, 0x20, 0x60];
+        let text = disassemble_bytes(
+            &bytes,
+            &DisasmOptions {
+                origin: 0x0400,
+                cpu: CpuLevel::Nmos6502,
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            text,
+            ".p02\n.org $0400\n    lda #$01\n    lda #$c2\n    lda #$e2\n    lda $2000\n    rts\n"
+        );
+    }
+
+    #[test]
+    fn opcodes_a_6502_lacks_are_data_and_a_65c02_has_bra() {
+        let bytes = [0x80, 0x00, 0xDA];
+        let nmos = disassemble_bytes(
+            &bytes,
+            &DisasmOptions {
+                cpu: CpuLevel::Nmos6502,
+                ..Default::default()
+            },
+        );
+        // $80 is `bra` only on a 65C02; `brk` takes its signature byte.
+        assert_eq!(nmos, ".p02\n.org $0000\n    .db $80\n    brk #$da\n");
+        let cmos = disassemble_bytes(
+            &bytes,
+            &DisasmOptions {
+                cpu: CpuLevel::Cmos65C02,
+                ..Default::default()
+            },
+        );
+        assert_eq!(cmos, ".pc02\n.org $0000\n    bra $0002\n    phx\n");
+    }
+
+    #[test]
+    fn symbols_name_labels_and_branch_and_call_targets() {
+        let symbols = Symbols::parse(
+            "; a comment\n8000 Start\n00:8002 Loop # more\n$9000 Hw\n",
+            0x8000,
+        )
+        .unwrap();
+        // Start: lda #1 / Loop: bne Loop / jsr Hw / jmp Start
+        let bytes = [0xA9, 0x01, 0xD0, 0xFE, 0x20, 0x00, 0x90, 0x4C, 0x00, 0x80];
+        let text = disassemble_with(
+            &bytes,
+            &DisasmOptions {
+                origin: 0x8000,
+                ..Default::default()
+            },
+            &symbols,
+        );
+        assert_eq!(
+            text,
+            ".org $008000\nHw = $009000\nStart:\n    lda #$01\nLoop:\n    bne Loop\n    jsr Hw\n    jmp Start\n"
+        );
+    }
+
+    #[test]
+    fn a_bad_symbol_file_is_explained() {
+        for (text, wanted) in [
+            ("8000\n", "expected `ADDRESS NAME`"),
+            ("zz name\n", "not a hex address"),
+            ("8000 1bad\n", "not a name"),
+            ("8000 a\n9000 a\n", "two addresses"),
+        ] {
+            let e = Symbols::parse(text, 0).unwrap_err();
+            assert!(e.contains(wanted) && e.contains("line"), "{e}");
+        }
     }
 
     #[test]
