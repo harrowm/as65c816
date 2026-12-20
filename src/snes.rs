@@ -67,6 +67,52 @@ pub struct SnesRom {
     pub version: u8,
     /// What fills the unwritten parts of the ROM.
     pub fill: u8,
+    /// The chipset byte (`$FFD6`): what the cartridge carries besides ROM. See [`chipset`].
+    pub chipset: u8,
+    /// The battery or work RAM on the cartridge, in KiB (`$FFD8`): rounded up to a power of two;
+    /// 0 for none.
+    pub ram_kib: u32,
+    /// The whole map-mode byte (`$FFD5`) when the cartridge's differs from the plain LoROM or
+    /// HiROM one (`$23` for the SA-1, which keeps its header at the LoROM address). The FastROM
+    /// bit is still added when `fast` is set.
+    pub map_byte: Option<u8>,
+    /// The Super FX's expansion RAM size code (`$FFBD`).
+    pub expansion_ram: u8,
+}
+
+/// Values for [`SnesRom::chipset`].
+pub mod chipset {
+    pub const NONE: u8 = 0x00;
+    pub const RAM: u8 = 0x01;
+    pub const RAM_BATTERY: u8 = 0x02;
+    pub const DSP: u8 = 0x03;
+    pub const DSP_RAM: u8 = 0x04;
+    pub const DSP_RAM_BATTERY: u8 = 0x05;
+    pub const SUPER_FX: u8 = 0x13;
+    pub const SUPER_FX_RAM: u8 = 0x14;
+    pub const SUPER_FX_RAM_BATTERY: u8 = 0x15;
+    pub const SA1: u8 = 0x33;
+    pub const SA1_RAM: u8 = 0x34;
+    pub const SA1_RAM_BATTERY: u8 = 0x35;
+
+    /// The value for a name as the command line spells it (`sa1-ram`, `super-fx`...).
+    pub fn named(name: &str) -> Option<u8> {
+        Some(match name.to_ascii_lowercase().replace('_', "-").as_str() {
+            "none" | "rom" => NONE,
+            "ram" => RAM,
+            "ram-battery" => RAM_BATTERY,
+            "dsp" | "dsp1" => DSP,
+            "dsp-ram" | "dsp1-ram" => DSP_RAM,
+            "dsp-ram-battery" | "dsp1-ram-battery" => DSP_RAM_BATTERY,
+            "super-fx" | "superfx" => SUPER_FX,
+            "super-fx-ram" | "superfx-ram" => SUPER_FX_RAM,
+            "super-fx-ram-battery" | "superfx-ram-battery" => SUPER_FX_RAM_BATTERY,
+            "sa1" | "sa-1" => SA1,
+            "sa1-ram" | "sa-1-ram" => SA1_RAM,
+            "sa1-ram-battery" | "sa-1-ram-battery" => SA1_RAM_BATTERY,
+            _ => return None,
+        })
+    }
 }
 
 impl SnesRom {
@@ -78,6 +124,10 @@ impl SnesRom {
             region: 1,
             version: 0,
             fill: 0,
+            chipset: chipset::NONE,
+            ram_kib: 0,
+            map_byte: None,
+            expansion_ram: 0,
         }
     }
 
@@ -123,14 +173,20 @@ impl SnesRom {
         let mut title = [b' '; 21];
         title[..self.title.len()].copy_from_slice(self.title.as_bytes());
         rom[h..h + 21].copy_from_slice(&title);
-        let map_byte = match self.map {
+        let map_byte = self.map_byte.unwrap_or(match self.map {
             MapMode::LoRom => 0x20,
             MapMode::HiRom => 0x21,
-        };
+        });
         rom[h + 0x15] = map_byte | if self.fast { 0x10 } else { 0 };
-        rom[h + 0x16] = 0; // ROM only
+        rom[h + 0x16] = self.chipset;
         rom[h + 0x17] = (size / 1024).ilog2() as u8;
-        rom[h + 0x18] = 0; // no SRAM
+        rom[h + 0x18] = match self.ram_kib {
+            0 => 0,
+            kib => kib.next_power_of_two().ilog2() as u8,
+        };
+        if self.expansion_ram != 0 {
+            rom[h - 3] = self.expansion_ram;
+        }
         rom[h + 0x19] = self.region;
         rom[h + 0x1A] = 0x33; // the extended header is not used; this means "look at the old fields"
         rom[h + 0x1B] = self.version;
@@ -230,6 +286,46 @@ mod tests {
         copy[0x7FC0 + 0x1C..0x7FC0 + 0x20].copy_from_slice(&[0xFF, 0xFF, 0, 0]);
         let sum = copy.iter().fold(0u16, |s, &b| s.wrapping_add(u16::from(b)));
         assert_eq!(check, sum);
+    }
+
+    #[test]
+    fn a_coprocessor_cartridge_header() {
+        // What the snes-rs tests patched in by hand (issue #42): an SA-1 with 8 KiB of RAM.
+        let mut rom = SnesRom::new(MapMode::LoRom, "TEST");
+        rom.fill = 0xFF;
+        rom.map_byte = Some(0x23);
+        rom.chipset = chipset::SA1_RAM;
+        rom.ram_kib = 8;
+        let bytes = rom.build(&image(&[(0x8000, &[0xEA])])).unwrap();
+        let h = 0x7FC0;
+        assert_eq!(
+            (bytes[h + 0x15], bytes[h + 0x16], bytes[h + 0x18]),
+            (0x23, 0x34, 3)
+        );
+        // The map byte still takes the FastROM bit; Super FX has its expansion RAM byte.
+        rom.fast = true;
+        rom.expansion_ram = 5;
+        rom.chipset = chipset::SUPER_FX_RAM;
+        rom.ram_kib = 3; // rounds up to 4 KiB
+        let bytes = rom.build(&image(&[(0x8000, &[0xEA])])).unwrap();
+        assert_eq!(
+            (bytes[h + 0x15], bytes[h + 0x16], bytes[h + 0x18]),
+            (0x33, 0x14, 2)
+        );
+        assert_eq!(bytes[h - 3], 5);
+        // The checksum covers the new fields.
+        let mut copy = bytes.clone();
+        copy[h + 0x1C..h + 0x20].copy_from_slice(&[0xFF, 0xFF, 0, 0]);
+        let sum = copy.iter().fold(0u16, |s, &b| s.wrapping_add(u16::from(b)));
+        assert_eq!(u16::from_le_bytes([bytes[h + 0x1E], bytes[h + 0x1F]]), sum);
+    }
+
+    #[test]
+    fn chipsets_are_named() {
+        assert_eq!(chipset::named("SA1-RAM"), Some(0x34));
+        assert_eq!(chipset::named("super_fx"), Some(0x13));
+        assert_eq!(chipset::named("dsp1"), Some(3));
+        assert_eq!(chipset::named("toaster"), None);
     }
 
     #[test]

@@ -407,6 +407,19 @@ struct OutputArgs {
     /// SNES: the ROM version in the header.
     #[arg(long = "rom-version", default_value = "0")]
     rom_version: u8,
+    /// SNES: the chipset in the header, a byte or a name (none, ram, ram-battery, dsp, super-fx,
+    /// super-fx-ram, sa1, sa1-ram, sa1-ram-battery...).
+    #[arg(long, value_parser = parse_chipset)]
+    chipset: Option<u8>,
+    /// SNES: the cartridge RAM in KiB (rounded up to a power of two).
+    #[arg(long, default_value = "0")]
+    ram_kib: u32,
+    /// SNES: the whole map-mode byte, when it is not the plain LoROM/HiROM one (`0x23` for the SA-1).
+    #[arg(long, value_parser = parse_byte)]
+    map_byte: Option<u8>,
+    /// SNES: the Super FX expansion RAM size code.
+    #[arg(long, default_value = "0", value_parser = parse_byte)]
+    expansion_ram: u8,
 }
 
 #[derive(Args)]
@@ -441,6 +454,16 @@ fn parse_byte(text: &str) -> Result<u8, String> {
         None => text.parse(),
     };
     parsed.map_err(|_| format!("`{text}` is not a byte (0..255, or 0x00..0xff)"))
+}
+
+fn parse_chipset(text: &str) -> Result<u8, String> {
+    as65c816::snes::chipset::named(text)
+        .map_or_else(|| parse_byte(text), Ok)
+        .map_err(|_| {
+            format!(
+                "`{text}` is not a chipset name (none, ram, dsp, super-fx, sa1-ram...) or a byte"
+            )
+        })
 }
 
 fn parse_define(text: &str) -> Result<(String, i64), String> {
@@ -599,6 +622,10 @@ fn make_format(out: &OutputArgs, input: &Path) -> Box<dyn OutputFormat> {
             rom.region = out.region;
             rom.version = out.rom_version;
             rom.fill = out.fill;
+            rom.chipset = out.chipset.unwrap_or(0);
+            rom.ram_kib = out.ram_kib;
+            rom.map_byte = out.map_byte;
+            rom.expansion_ram = out.expansion_ram;
             Box::new(rom)
         }
     }

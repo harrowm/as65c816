@@ -18,7 +18,9 @@ your code, runs unit tests on it, and talks to your editor.
   28 programs from WLA-DX's suite build byte for byte like `wla-65816` + `wlalink`.
 * **A complete SNES build in one command.** `--format snes --map lorom` writes the header and
   checksum and pads the ROM; `--symbols` writes a bsnes symbol file; `.macpack snes` names the PPU,
-  CPU and DMA registers and gives you DMA, VRAM and screen helpers.
+  CPU and DMA registers and gives you DMA, VRAM and screen helpers. For a cartridge with a
+  coprocessor, `--chipset sa1-ram --map-byte 0x23 --ram-kib 8` (or `super-fx-ram`, `dsp`...) fills
+  the header's chipset, map and RAM size bytes; `SnesRom` has the same fields.
 * **The rest of the console's CPUs.** SPC700 (the audio chip) and Super FX code assemble too, in
   the same file as your 65816 code.
 * **Unit-test your routines.** `.test` / `.expect` blocks run on a built-in CPU model

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+* **`SnesRom` and `--format snes` set the chipset, RAM size and map byte** (#42): `chipset`
+  (with `snes::chipset` constants and names such as `sa1-ram`), `ram_kib`, `map_byte` (`0x23` for
+  the SA-1) and `expansion_ram` (Super FX, `$FFBD`); `--chipset`, `--ram-kib`, `--map-byte`,
+  `--expansion-ram`. The checksum already covered the header.
+* **README: the disassembler, formatter and language server follow the CPU**, not the 65816 only (#36).
 * **A routine that ends in an indirect `jmp` no longer hides what follows its call** (#40). The
   code after `jsr Dispatch` was treated as unreachable and its widths defaulted to 8 bits with no
   diagnostic. The widths are now unknown there (E0040 names the routine), and `.a16`/`.i16`

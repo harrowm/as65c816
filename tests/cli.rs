@@ -236,6 +236,37 @@ fn builds_a_lorom_with_header_checksum_and_vectors() {
 }
 
 #[test]
+fn the_header_can_say_what_coprocessor_the_cartridge_has() {
+    let dir = Scratch::new("sa1");
+    let source = dir.file("game.s", GAME);
+    as65c816()
+        .arg("build")
+        .arg(&source)
+        .args([
+            "--format",
+            "snes",
+            "--chipset",
+            "sa1-ram",
+            "--map-byte",
+            "0x23",
+            "--ram-kib",
+            "8",
+        ])
+        .assert()
+        .success();
+    let rom = std::fs::read(dir.0.join("game.sfc")).unwrap();
+    assert_eq!(&rom[0x7FD5..0x7FD7], &[0x23, 0x34]);
+    assert_eq!(rom[0x7FD8], 3);
+    let bad = as65c816()
+        .arg("build")
+        .arg(&source)
+        .args(["--format", "snes", "--chipset", "toaster"])
+        .assert()
+        .failure();
+    assert!(stderr_of(&bad).contains("not a chipset name"));
+}
+
+#[test]
 fn the_title_defaults_to_the_file_name_and_hirom_is_available() {
     let dir = Scratch::new("hirom");
     let source = dir.file("demo.s", ".org $C00000\n nop\n");
