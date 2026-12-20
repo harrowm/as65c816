@@ -47,26 +47,35 @@ no-op once mislabelled 0.9.1), PR, wait for six green checks (`until ! gh pr che
 do sleep 20; done`; a cancelled macOS runner gets `gh run rerun --failed`), `gh pr merge --merge`,
 annotated tag, `gh release create --notes-file` (notes from the CHANGELOG section), `cargo publish`.
 Stale binary after `cargo build`: `cargo clean -p as65c816`. BSD `sed -i` needs a suffix; use python for
-edits. Never leave `*.bak` files in the tree. `ASAR_TESTS_DIR` is the checkout root, not `tests/`.
+edits (a `sed -i` slip and a stale binary both cost time in 0.10.0). Never leave `*.bak` files in the tree.
+A PR body that says `Closes #a, #b, ...` closes every issue listed on merge, so comment on them
+afterwards rather than closing. Work through several issues on one branch, commit per issue. `ASAR_TESTS_DIR` is the checkout root, not `tests/`.
 
 ## State at 0.10.0 (2026-12-20)
 
-0.10.0 closed issues #36 to #43 (width fixes #40/#43, `--wide` and `.require` #37/#41, `.test ..., wide` #39,
-`SnesRom` chipset fields #42, disasm 6502/symbols/map/entry #38); no open issues. What follows is the
-0.9.x history.
+Released 0.8.0 to 0.10.0; no open GitHub issues. The external user (`harrowm`) files issues from real
+projects (an Apple IIgs game, a SNES emulator, a BBC Micro disassembly); 0.9.4 to 0.10.0 closed all of them.
 
-Released 0.8.0 to 0.10.0. 0.9.4 to 0.9.7 closed the issues filed by the same external user (`harrowm`):
-`build --omf --symbols` (`SEGMENT:OFFSET name`), `^label` banks in `mvn`/`mvp` in object files, a
-`bra` left as `BRL` (shrink rounds after the layout settles, `SHRINK_ROUNDS` in `src/asm.rs`), forward
-scoped struct fields lost in relocations (`Asm::candidate`), ProDOS tree files for `disk add` over
-128 KB (checked in the sibling emulator `../apple2gs-rs` under GS/OS 6.0.2), and E0021 pointing at
-`ds ADDR - *`. No open GitHub issues. Open: `plan.md` (audit `if`/`macro` keywords per dialect,
-SPC700/Super FX gaps, asar 2.0 mode, file upstream issues, WLA-DX first). Known limits: `pea L-1` +
-direct `jmp Sub` is not followed as a call (only indirect jumps); the default LDA/JMP icon from `disk`
-has not been seen in a real Finder; `--omf --symbols` lists labels per section (a segment built from
-several sections or objects needs linker data); the #25 fix was reproduced synthetically, not on the
-reporter's game; tree files are untested on real hardware or Cadius (not installed). The asar/WLA
-corpora were not built in the scratchpad during 0.9.4 to 0.9.7, so those tests were skipped locally.
+0.10.0 (#36 to #43), where the code is:
+- `src/widths.rs` (M/X width analysis): `opaque` routines (no `rts`, end in an unfollowable `jmp`) leave
+  widths *unknown* after their `jsr`; `.a8`... just before a label are folded into that block's
+  `declared`; `wide_at` (per statement) holds `.require wide`/`--wide`: callerless entries start at 16
+  bits and `forbidden()` yields E0041 for `sep` of M/X, `.a8`, `.i8`. `Item::TestStart(name, wide)`
+  resets the widths to a fresh CPU's (8 bits, or 16 if wide).
+- `Checks::wide` (project `width = 16`, `--wide`); `Item::Require(bool)`; `.test "n", wide` (comma).
+- `src/snes.rs`: `SnesRom` has `chipset`, `ram_kib`, `map_byte`, `expansion_ram`; `snes::chipset` names.
+- `src/disasm.rs`: one pipeline for all runs: decode into `found` (entries first, then a linear pass
+  over code ranges), then emit; `Guide { symbols, map, entries }`, `Symbols`, `Map`, `Kind`. 6502/65C02
+  use `DisasmOptions::cpu`. A label that only other code reaches gets `.a8`/`.i8` after it.
+
+Open: `plan.md` (audit `if`/`macro` keywords per dialect, SPC700/Super FX gaps, asar 2.0 mode, file
+upstream issues, WLA-DX first). Known limits: `pea L-1` + direct `jmp Sub` is not followed as a call
+(only indirect jumps); `--entry` cannot follow indirect jumps (list their targets as entries or map
+them as code); the default LDA/JMP icon from `disk` has not been seen in a real Finder; `--omf
+--symbols` lists labels per section; the #25 fix was reproduced synthetically, not on the reporter's
+game; tree files are untested on real hardware or Cadius (not installed); the 0.10.0 disasm map/entry
+and `--wide` features were only tested on synthetic programs. The asar/WLA corpora were not built in
+the scratchpad since 0.9.4, so those tests are skipped locally (CI runs them).
 
 ## Commands
 
