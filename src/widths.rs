@@ -180,6 +180,9 @@ struct Analysis<'a> {
     preds: Vec<Vec<Pred>>,
     /// For each routine called: the blocks that return from it.
     returns: HashMap<usize, Vec<usize>>,
+    /// Routines with no `rts` that end in a jump this program cannot follow (`jmp (Table,x)`):
+    /// they do return, but not where the analysis can see.
+    opaque: std::collections::HashSet<usize>,
     /// For each statement: is the CPU a 65816? (A 6502 or 65C02 has no widths.)
     is816: Vec<bool>,
 }
@@ -200,6 +203,7 @@ pub(crate) fn analyse(
         blocks: Vec::new(),
         preds: Vec::new(),
         returns: HashMap::new(),
+        opaque: std::collections::HashSet::new(),
         is816: Vec::new(),
     };
     if stmts.is_empty() {
@@ -284,6 +288,23 @@ impl Analysis<'_> {
                         labels.entry(name).or_insert(b);
                     }
                     _ => break,
+                }
+            }
+            // `.a8`... written just before a label say what arrives at it, as they would at the
+            // top of the block with no label.
+            if start > 0 && matches!(self.stmts[start].item, Item::Label(_)) {
+                let mut first = start;
+                while first > 0 && matches!(self.stmts[first - 1].item, Item::Width(_)) {
+                    first -= 1;
+                }
+                for stmt in &self.stmts[first..start] {
+                    match &stmt.item {
+                        Item::Width(WidthChange::A8) => declared.0 = Some(true),
+                        Item::Width(WidthChange::A16) => declared.0 = Some(false),
+                        Item::Width(WidthChange::I8) => declared.1 = Some(true),
+                        Item::Width(WidthChange::I16) => declared.1 = Some(false),
+                        _ => {}
+                    }
                 }
             }
             for stmt in &self.stmts[start..end] {
@@ -395,6 +416,7 @@ impl Analysis<'_> {
             let mut seen = vec![false; n];
             let mut stack = vec![routine];
             let mut returns = Vec::new();
+            let mut unfollowed = false;
             while let Some(b) = stack.pop() {
                 if std::mem::replace(&mut seen[b], true) {
                     continue;
@@ -402,6 +424,12 @@ impl Analysis<'_> {
                 let block = &self.blocks[b];
                 if block.kind == End::Return {
                     returns.push(b);
+                }
+                if block.kind == End::Jump
+                    && block.target.is_none()
+                    && self.pushed_return(b).is_none()
+                {
+                    unfollowed = true;
                 }
                 if matches!(block.kind, End::Fall | End::Branch | End::Call) && b + 1 < n {
                     stack.push(b + 1);
@@ -413,6 +441,9 @@ impl Analysis<'_> {
                 }
             }
             returns.sort_unstable();
+            if returns.is_empty() && unfollowed {
+                self.opaque.insert(routine);
+            }
             self.returns.insert(routine, returns);
         }
     }
@@ -520,6 +551,16 @@ impl Analysis<'_> {
                 .map(|&r| (exits[r].clone(), "a return of the routine".to_string()))
                 .collect();
             let mut state = join(&from);
+            if from.is_empty() && self.opaque.contains(&target) {
+                let why = format!(
+                    "the routine `{}` ends in a jump this program cannot follow",
+                    self.blocks[target]
+                        .label
+                        .as_deref()
+                        .unwrap_or("called here")
+                );
+                state = State::new(Flag::Unknown(why.clone()), Flag::Unknown(why));
+            }
             state.stack = exits[p].stack.clone();
             state
         };

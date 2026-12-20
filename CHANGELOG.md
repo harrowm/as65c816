@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+* **A routine that ends in an indirect `jmp` no longer hides what follows its call** (#40). The
+  code after `jsr Dispatch` was treated as unreachable and its widths defaulted to 8 bits with no
+  diagnostic. The widths are now unknown there (E0040 names the routine), and `.a16`/`.i16`
+  settle them.
+* **`.a8`, `.a16`, `.i8`, `.i16` written just before a label apply at that label** (#43), so an
+  interrupt handler needs no `sep`.
+
 ## 0.9.7 - 2026-12-17
 
 * **`.org` in an object file points at the fix.** E0021 now says to write `ds ADDR - *` to put

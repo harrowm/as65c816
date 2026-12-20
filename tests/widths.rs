@@ -430,3 +430,44 @@ fn a_routine_nothing_calls_is_named_when_it_makes_a_width_unknown() {
         e.1
     );
 }
+
+const DISPATCH: &str = "    org $2000\nStart:\n    clc\n    xce\n    rep #$30\n    jsr Dispatch\n    jsr After\n    stp\nDispatch:\n    jmp (Table,x)\nTable:\n    word Handler\nHandler:\n    rts\nAfter:\n";
+
+#[test]
+fn a_call_of_a_routine_that_ends_in_an_indirect_jump_leaves_the_width_unknown() {
+    // Nothing the analysis can see returns from `Dispatch`, so what it leaves is not known: say
+    // so, rather than size `ldx #0` as 8 bits (issue #40).
+    let (_, errors) = run(&format!("{DISPATCH}    ldx #0\n    rts\n"));
+    let e = errors.iter().find(|(c, _)| *c == "E0040").expect("E0040");
+    assert!(e.1.contains("`Dispatch` ends in a jump"), "{}", e.1);
+}
+
+#[test]
+fn a_declared_width_wins_after_a_call_that_cannot_be_followed() {
+    let (bytes, errors) = run(&format!(
+        "{DISPATCH}    a16\n    i16\n    ldx #0\n    rts\n"
+    ));
+    assert!(errors.is_empty(), "{errors:?}");
+    assert!(bytes.ends_with(&[0xA2, 0x00, 0x00, 0x60]), "{bytes:02X?}");
+}
+
+#[test]
+fn a_routine_that_never_returns_is_still_silent() {
+    let (_, errors) = run(
+        "    org $8000\nStart:\n    rep #$30\n    jsr Halt\n    lda #1\n    rts\nHalt:\n    bra Halt\n",
+    );
+    assert!(errors.is_empty(), "{errors:?}");
+}
+
+#[test]
+fn widths_written_just_before_a_label_apply_at_it() {
+    // An interrupt handler nothing calls: the directives above its label say what it starts with
+    // (issue #43).
+    let source = "    .org $8000\n    clc\n    xce\n    .a8\n    .i8\n    lda #$00\nl:  bra l\n\n    .org $8100\n    .a8\n    .i8\nirq: lda #$40\n    rti\n";
+    let (_, errors) = run(source);
+    assert!(errors.is_empty(), "{errors:?}");
+    let wide = source.replace(".a8\n    .i8\nirq", ".a16\n    .i16\nirq");
+    let (bytes, errors) = run(&wide);
+    assert!(errors.is_empty(), "{errors:?}");
+    assert!(bytes.windows(3).any(|w| w == [0xA9, 0x40, 0x00]));
+}
