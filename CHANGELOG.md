@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.10.1 - 2026-12-21
+
+Closes issues #45 and #46.
+
+| Issue | Kind | What changed |
+|---|---|---|
+| #46 | Fix | SPC700: `!label` (and `!label+x`) forces the 16-bit form with the label's address; it assembled as `$0000`. |
+| #45 | Fix | A `.test` that calls (`jsr`, `jsl`) a routine placed right after its `.endtest` no longer ends on the call. |
+| - | Docs | The README lists the programs written with the assembler: bomber-snes, bomber and firebird. |
+
 ## 0.10.0 - 2026-12-20
 
 Closes issues #36 to #43.

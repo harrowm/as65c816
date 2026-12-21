@@ -47,6 +47,16 @@ your code, runs unit tests on it, and talks to your editor.
 * **A library as well as a program.** Use it from Rust to assemble in memory, patch a ROM, or build
   your own tool (see *As a library*).
 
+## Written with it
+
+Real programs built with as65c816:
+
+* [bomber-snes](https://github.com/harrowm/bomber-snes): a Scramble-style shooter for the SNES, in
+  65C816 and SPC700 assembler.
+* [bomber](https://github.com/harrowm/bomber): a native 16-bit 65C816 Scramble-style shooter for the
+  Apple IIgs.
+* [firebird](https://github.com/harrowm/firebird): a native 65C816 shooter for the Apple IIgs.
+
 ## Quick start
 
 ```sh

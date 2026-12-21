@@ -41,7 +41,10 @@ fn one(assembly: &Assembly, test: &TestCase) -> Outcome {
     let end = test.end;
     let mut failures = Vec::new();
     let mut steps = 0;
-    while (u32::from(cpu.regs.pbr) << 16 | u32::from(cpu.regs.pc)) != end {
+    // A `jsr` or `jsl` to a routine placed right after the `.endtest` lands on the marker's own
+    // address; that is a call, not the test running off its end.
+    let mut called = false;
+    while called || (u32::from(cpu.regs.pbr) << 16 | u32::from(cpu.regs.pc)) != end {
         if end == u32::MAX {
             failures.push("the test has no `.endtest`".into());
             break;
@@ -52,7 +55,10 @@ fn one(assembly: &Assembly, test: &TestCase) -> Outcome {
             ));
             break;
         }
+        let at = (u32::from(cpu.regs.pbr) << 16 | u32::from(cpu.regs.pc)) as usize;
+        let opcode = bus.memory[at];
         cpu.step(&mut bus);
+        called = matches!(opcode, 0x20 | 0x22 | 0xFC);
         steps += 1;
     }
     if failures.is_empty() {

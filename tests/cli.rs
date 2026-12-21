@@ -1242,6 +1242,19 @@ fn the_listing_can_show_cycles() {
 }
 
 #[test]
+fn a_test_may_call_a_routine_placed_right_after_its_endtest() {
+    // The routine's first instruction shares the `.endtest` address (issue #45).
+    let dir = Scratch::new("unit_call");
+    let source = dir.file(
+        "t.s",
+        ".setcpu \"65816\"\n.org $8000\n.test \"calls\", wide\n lda #1\n sta $02\n jsr Rand\n.expect a, 3\n.endtest\nRand:\n lda $02\n asl a\n eor $02\n sta $02\n rts\n",
+    );
+    let out = as65c816().arg("test").arg(&source).assert().success();
+    let text = String::from_utf8(out.get_output().stdout.clone()).unwrap();
+    assert!(text.contains("ok   calls"), "{text}");
+}
+
+#[test]
 fn unit_tests_run_on_the_cpu_model() {
     let dir = Scratch::new("unit");
     let source = dir.file(
