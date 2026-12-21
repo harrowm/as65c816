@@ -542,3 +542,19 @@ fn spc700_branches_reach_127_forward_and_128_back() {
     assert!(far(" bne $0F81").contains("bytes away"));
     assert!(far(" bbs $12.3,$1083").contains("bytes away"));
 }
+
+#[test]
+fn spc700_bang_forces_the_long_form_for_labels() {
+    // `!label` is an absolute address like `!$1234`, forward or back (issue #46).
+    let bytes = spc(
+        ".org $0200\n call !Fwd\n jmp !Fwd\n mov a,!Tab+x\n call !Back\nBack:\n ret\nFwd:\n ret\nTab:\n byte 1,2\n",
+    );
+    assert_eq!(
+        bytes,
+        [
+            0x3F, 0x0D, 0x02, 0x5F, 0x0D, 0x02, 0xF5, 0x0E, 0x02, 0x3F, 0x0C, 0x02, 0x6F, 0x6F, 1,
+            2
+        ]
+    );
+    assert_eq!(spc(".org $0200\n mov a,!$12\n"), [0xE5, 0x12, 0x00]);
+}

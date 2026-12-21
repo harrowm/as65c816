@@ -405,6 +405,14 @@ pub fn encode(
         }
         return Ok(Some(vec![Template::new(&[(n as u8) << 4 | 1], vec![])]));
     }
+    // `!addr` forces the 16-bit form (`mov a,!Tab+x`, `call !Fwd`): drop the `!` and take the long
+    // encoding, or the `!` would be read as a logical not and give 0.
+    let forced = operands.iter().any(|a| a.starts_with('!'));
+    let operands: Vec<String> = operands
+        .into_iter()
+        .map(|a| a.strip_prefix('!').map_or(a.clone(), str::to_string))
+        .collect();
+    let suffix = if forced { Some(2) } else { suffix };
     let alu;
     let rows: Box<dyn Iterator<Item = &Row>> = match ALU.iter().find(|(name, _)| *name == mnemonic)
     {
