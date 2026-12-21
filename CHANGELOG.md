@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.10.1 - 2026-12-21
+
+Closes issues #45 and #46.
 
 | Issue | Kind | What changed |
 |---|---|---|
