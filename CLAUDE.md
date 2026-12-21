@@ -51,6 +51,28 @@ edits (a `sed -i` slip and a stale binary both cost time in 0.10.0). Never leave
 A PR body that says `Closes #a, #b, ...` closes every issue listed on merge, so comment on them
 afterwards rather than closing. Work through several issues on one branch, commit per issue. `ASAR_TESTS_DIR` is the checkout root, not `tests/`.
 
+## How the owner likes to work
+
+- Push, merge, tag, release and `cargo publish` only when asked, each time (usually "push and release
+  X on github and crates"). Work and commit on a branch, report, then ask.
+- "Do them all" means all: never park part of an approved plan on your own judgment; if something
+  cannot be done, say so before starting. Show a plan before code changes for a batch of issues, and
+  give a short progress note between issues.
+- Prove behaviour end to end. For disk images and OMF loading, boot it in the sibling emulator
+  `~/apple2gs-rs` (headless `disk_run` example, a copy of `disks/harddisk.po` in the scratchpad, never
+  modified in place) with a corrupted negative control. Never change files in `apple2gs-rs`.
+- Bug reports come from the external user (`harrowm`): reproduce with a synthetic program, write the
+  failing test first, fix, and ask the reporter to confirm on their project.
+- Comment on and close issues after the release (PR bodies must not say `Closes`).
+- The owner's programs built with this assembler (listed in the README): `bomber-snes`, `bomber` and
+  `firebird` on their GitHub; real-world sources to test against.
+- A scratch dir other than the repo for repro files (`t.s`/`t.bin` in the root are old tracked files).
+
+## State at 0.10.1 (2026-12-21)
+
+0.10.1 fixed #45 (`.test` ending on a `jsr` to a routine right after `.endtest`: `testrun.rs` ignores
+the end address after a call) and #46 (SPC700 `!label` forces the 16-bit form). No open issues.
+
 ## State at 0.10.0 (2026-12-20)
 
 Released 0.8.0 to 0.10.0; no open GitHub issues. The external user (`harrowm`) files issues from real
